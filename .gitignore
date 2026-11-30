@@ -1,0 +1,59 @@
+# Local Project Plan docs
+.project-plans
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# --- Private material (this repository is public) ---------------------------
+# Device backups, configuration exports, personal configs, GPS logs, and any
+# other sensitive artifact live under private/. Only its README is tracked so
+# the convention survives a fresh clone. See private/README.md.
+/private/*
+!/private/README.md
+
+# Defense in depth: flash images and raw firmware dumps can contain device
+# private keys (e.g. MeshCore identity). They belong in private/ or a download
+# cache, never in Git. If a small synthetic fixture is ever needed, add a
+# narrow negation (e.g. !tests/fixtures/**/*.bin) alongside the test.
+*.bin
+*.img
+*.elf
+*.map
+
+# Local secrets. Commit only sanitized *.example files.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Downloaded upstream firmware/app artifacts (re-fetchable via manifest).
+/.cache/
+/downloads/
+
+# Python tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Embedded build output (PlatformIO / ESP-IDF)
+.pio/
+sdkconfig.old
+managed_components/
+
+# Editors and local tool settings
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json
