@@ -368,7 +368,7 @@ Under Launcher, firmwares share one `spiffs` data partition by label. **MeshCore
 
 ## Sources
 
-Accessed 2026-11-30. Full research notes, with file:line citations, are kept locally in `.project-plans/research/02-launcher-flash-recovery.md` and `03-meshcore-cardputer.md`.
+Accessed 2026-11-30. Full research notes, with file:line citations, are kept locally in `.project-plans/research/2026-11-30_m5launcher-flash-layout-and-recovery.md` and `2026-11-30_meshcore-cardputer-storage-and-identity.md`.
 
 1. zbruceli/meshcore_cardputer, tag v0.5.0 (`a06ed3ac10977ea53f1c337c759d14ec924903c6`), release asset `meshcore-cardputer-v0.5.0.bin` sha256 `f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676`. https://github.com/zbruceli/meshcore_cardputer
 2. meshcore-dev/MeshCore @ `81dbae592ffad40b4212bc0b37e82b38da08f4bc` (companion-v1.18.0): `examples/companion_radio/{MyMesh,DataStore}.cpp`, `src/helpers/IdentityStore.cpp`. https://github.com/meshcore-dev/MeshCore

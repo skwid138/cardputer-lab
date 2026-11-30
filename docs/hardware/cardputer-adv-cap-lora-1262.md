@@ -135,7 +135,7 @@ With the side switch **off**, hold **G0**, connect USB-C, then release G0 [V] [1
 
 ## Sources
 
-Accessed 2026-11-30. Detailed notes, schematic hashes and further sources are kept locally in `.project-plans/research/01-hardware-adv-cap.md`.
+Accessed 2026-11-30. Detailed notes, schematic hashes and further sources are kept locally in `.project-plans/research/2026-11-30_cardputer-adv-cap-lora-hardware.md`.
 
 1. M5Stack docs, Cardputer-Adv (K132-Adv). https://docs.m5stack.com/en/core/Cardputer-Adv
 2. M5Stack docs, Cardputer (original). https://docs.m5stack.com/en/core/Cardputer

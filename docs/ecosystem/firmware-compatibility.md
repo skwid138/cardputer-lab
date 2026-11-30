@@ -84,4 +84,4 @@ Labels: **[V]** verified in upstream source, release asset or official docs · *
 - Scripting: https://github.com/m5stack/uiflow-micropython · https://github.com/echo-lalia/MicroHydra · https://github.com/jblanked/Picoware · https://github.com/adafruit/circuitpython
 - Launcher: https://github.com/bmorcelli/Launcher
 
-Detailed notes, asset hashes and per-claim sources are kept locally in `.project-plans/research/04-radio-mesh-gps-ecosystem.md` and `05-general-firmware-ecosystem.md`.
+Detailed notes, asset hashes and per-claim sources are kept locally in `.project-plans/research/2026-11-30_radio-mesh-gnss-ecosystem.md` and `2026-11-30_general-firmware-ecosystem.md`.
