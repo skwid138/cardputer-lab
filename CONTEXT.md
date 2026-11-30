@@ -1,77 +1,115 @@
-# CONTEXT: current state of cardputer-lab
+# Cardputer Lab
 
-Last updated: 2026-11-30 (end of the discovery phase).
+An engineering lab for one M5Stack Cardputer ADV with a Cap LoRa-1262. It covers firmware management and recovery, the firmware ecosystem, radio and hardware diagnostics, and original applications. Above all, it avoids losing the device's MeshCore identity.
 
-## Where things stand
+This file is the domain glossary. Status lives in [README.md](README.md), approved work in GitHub issues, and decisions in [docs/adr/](docs/adr/).
 
-- **Phase:** discovery complete. The prioritized backlog is awaiting owner approval. No GitHub issues exist yet: they are created only for approved items. No code has been written.
-- **Device state (owner-reported 2026-11-30, not verified by tooling):**
-  - The Cardputer ADV + Cap LoRa-1262 runs zbruceli/meshcore_cardputer v0.5.0 with an established identity, contacts and a private channel shared with a Heltec T114 MeshCore node.
-  - It has **not** been migrated to M5Launcher.
-  - **The owner has taken a full 8 MiB flash image** (esptool 5.7.0, single read, sha256 recorded, stored outside the repository), plus MeshCore app and config exports for both devices. The image has **not yet been verified offline** (runbook L2), and **no MAC has been recorded** for the restore gate.
-  - A 16 GB microSD card is prepared and empty: MBR, FAT32, 8 KB clusters. Spotlight indexing is still enabled on it.
-- **Hardware validation performed:** none. Everything in `docs/` is desk research labelled by confidence.
+## Language
 
-## Key findings (details in docs/)
+### Devices
 
-1. **Identity preservation is the gating risk** ([runbook](docs/guides/meshcore-identity-backup.md)).
-   - All MeshCore state is in one SPIFFS partition (`0x670000`, `0x180000`).
-   - There is no key export.
-   - If storage is lost, the firmware silently generates a new identity (the onboarding screen is the only sign).
-   - Installing M5Launcher, the web installer's erase, factory resets, or installing Meshtastic/Bruce would all lose the identity unless it is restored from a full flash image.
-2. **M5Launcher 3.0.0 is hostile to this firmware's data** (sources in the runbook).
-   - It rewrites the partition table, erases NVS on install, and gives new firmwares a default 448 KB data partition. For an image with an empty data payload, that holds regardless of label (verified in `sd_functions.cpp`).
-   - It shares one `spiffs` data partition across firmwares. Different filesystems on that partition (MeshCore SPIFFS vs Bruce/Meshtastic LittleFS) format each other.
-   - **With a verified full image, migration becomes a reversible trial:** install Launcher, install MeshCore from SD without completing onboarding, resize `spiffs` to 0x180000, transplant the SPIFFS image, and prove the identity with the T114. The rollback is a full-image restore.
-   - Coexistence with LittleFS firmwares needs a label-isolated MeshCore build.
-3. **Hardware** ([reference](docs/hardware/cardputer-adv-cap-lora-1262.md)):
-   - ESP32-S3FN8, 8 MB flash, no PSRAM.
-   - The SD card and LoRa radio share one SPI bus.
-   - The Cap uses the whole EXT header; only Grove G1/G2 stays free.
-   - Cap GNSS is always powered (~33 mA).
-   - The 5 V boost is always on.
-   - The RF switch must be enabled through IO-expander 0x43 P0.
-   - The Cap's front end covers 862–928 MHz. The kit antenna is labelled 868 MHz: a likely modest efficiency loss at 915 MHz, unlikely to cause damage.
-   - TCXO voltage is inconsistent across firmwares (1.8 V vs 3.0 V) [HW].
-4. **Ecosystem** ([matrix](docs/ecosystem/firmware-compatibility.md)):
-   - Meshtastic has first-class ADV + Cap support but cannot talk to MeshCore.
-   - ESP32 Bit Pirate is the best hardware-hacking tool.
-   - Bruce 1.17 has ADV memory regressions.
-   - UIFlow2 has an open unauthenticated cloud-REPL issue.
-   - Most LoRa defaults are EU868.
-   - M5Burner and LauncherHub publish no checksums.
-5. **Toolchain recommendation** (pending approval): Arduino-ESP32 3.3.13 on the pioarduino platform `55.03.313` via PlatformIO Core 6.2.0, with M5Unified/M5GFX 0.3.1, M5Cardputer 1.2.0 and RadioLib 8.0.0. Host tooling in Python ≥ 3.12 with `uv`, standard library first, plus pytest/ruff/mypy. Native ESP-IDF only when power management or footprint demands it; Rust later, as a learning track.
-6. **Infrastructure companion:** worthwhile only in a narrow form. That means an offline outage reference plus a few credential-free read-only probes (DNS comparison, NUT UPS status, an aggregated status JSON). The device does not outlast a phone; it spares it. Tailscale on ESP32 exists only as unofficial clients and is unverified on this no-PSRAM device. Shutdown features should not be built.
+**Cardputer**:
+The lab's M5Stack Cardputer ADV (ESP32-S3FN8, 8 MB flash, no PSRAM).
+_Avoid_: "original Cardputer" (a different, earlier model), handheld
 
-## Decisions
+**Cap**:
+The Cap LoRa-1262 module (SX1262 radio plus GNSS) attached to the Cardputer's EXT header.
+_Avoid_: hat, shield, LoRa module
 
-| ADR | Decision | Status |
-|---|---|---|
-| [0001](docs/adr/0001-public-repo-privacy-model.md) | Public-repo privacy model: `private/`, ignored binaries, sanitized examples | Accepted |
+**Peer node**:
+The owner's Heltec T114 (nRF52840) MeshCore node, used as the other end of every identity check.
+_Avoid_: T114 procedures borrowed from ESP32 (they do not apply)
 
-## Pending owner decisions
+### Firmware
 
-1. Approve or adjust the backlog and the first milestone.
-2. Who verifies the existing image (L2): the owner, the agent with redacted output, or the agent only through a purpose-built redacting tool.
-3. Multi-firmware ambition: MeshCore plus apps that don't touch `spiffs` under Launcher, coexistence via a label-isolated build, or a second development device.
-4. Repository license.
-5. RF: buy a 915 MHz RP-SMA antenna, or reuse one from another US radio if the connector matches.
+**zbruceli MeshCore**:
+`zbruceli/meshcore_cardputer`, the standalone MeshCore firmware for the Cardputer that currently holds the lab's identity.
+_Avoid_: "Bruce's MeshCore", "Bruce" (see Flagged ambiguities)
 
-## Validation status
+**Bruce**:
+The BruceDevs multi-tool security firmware. It is unrelated to zbruceli MeshCore.
 
-| Artifact | Implementation | Automated checks | Hardware validation |
-|---|---|---|---|
-| Hardware reference | Written | n/a | Not started (see its open-questions list) |
-| Identity backup runbook | Draft, independently reviewed; blocks paste-tested in zsh | n/a | **Not run as written.** The owner's own full image exists; L2 verification and MAC capture are pending |
-| Owner's full flash image | Exists (single read, sha256 at rest) | n/a | Not structurally verified (L2) |
-| microSD card | Formatted (MBR/FAT32), empty | n/a | Not yet tested in the device |
-| Compatibility matrix | Written (snapshot 2026-11-30) | n/a | None installed |
+**MeshCore**:
+The LoRa mesh protocol and firmware family that the Cardputer and the peer node use to talk to each other.
+_Avoid_: Meshtastic (a different, non-interoperable mesh)
 
-## How to resume
+**Launcher**:
+`bmorcelli/Launcher` (M5Launcher), the on-device manager that installs firmwares from SD into flash and switches between them.
+_Avoid_: bootloader (Launcher ships one, but is not one), LauncherHub (its online catalog), M5Burner (M5Stack's desktop flasher)
 
-1. Read [CLAUDE.md](CLAUDE.md) (working agreement), then this file, then the open GitHub issues.
-2. Local working notes, if present on this machine, are in `.project-plans/`:
-   - `research/00–07` (raw research with per-claim sources);
-   - `discovery-summary.md` (backlog proposal).
-   - They are git-ignored, so a fresh clone will not have them. The tracked docs above hold the promoted findings.
-3. Before any hardware step, check the validation status above and the runbook.
+**Release binary**:
+A firmware file published by its upstream project, identified by version and digest.
+_Avoid_: firmware dump, a download of unknown origin (M5Burner/LauncherHub entries are sometimes dumps)
+
+### Identity and data
+
+**Identity**:
+A MeshCore node's Ed25519 key pair; its public key is the node's address on the mesh.
+_Avoid_: account, profile, node name
+
+**Node name**:
+The human-readable label a node advertises. It is not the identity.
+
+**Node data**:
+Everything a MeshCore node stores: identity, contacts, channel secrets, preferences and messages.
+_Avoid_: settings, config
+
+**Data partition**:
+A flash region holding a filesystem (SPIFFS, LittleFS or FAT) that a firmware mounts at boot, found either by its label or as the first partition of its subtype.
+_Avoid_: "the spiffs" (ambiguous between label and filesystem)
+
+**Storage collision**:
+Two firmwares mounting the same data partition, so that one formats or corrupts the other's data.
+_Avoid_: conflict (too vague)
+
+### Backups and recovery
+
+**Flash image**:
+A byte-for-byte copy of the Cardputer's entire 8 MiB flash, valid only for the device it was read from.
+_Avoid_: dump (as a noun), firmware, backup (unqualified)
+
+**Config export**:
+A file of selected settings exported by a MeshCore app or firmware; zbruceli MeshCore compiles key export out, so it is not expected to hold the private key.
+_Avoid_: backup (unqualified)
+
+**Partition image**:
+A copy of a single partition, cut from a flash image or read from the device.
+
+**Device MAC**:
+The Cardputer's factory MAC address, recorded with every flash image to prove which device it belongs to.
+
+**Restore**:
+Writing a flash image or partition image back to the same device it came from, after the device MAC matches.
+_Avoid_: reflash (implies a release binary)
+
+**Transplant**:
+Restoring a partition image into a different partition layout on the same device, for example into a Launcher-managed data partition.
+
+**Clone**:
+Placing one device's identity on another device. This is never done.
+
+**Identity check**:
+The proof that an identity survived a change: the node's public key is unchanged, direct messages are acknowledged in both directions with the peer node, and the private channel still works.
+
+## Relationships
+
+- A **Flash image** belongs to exactly one **Cardputer**, proven by its **Device MAC**.
+- A **Flash image** contains zero or more **Data partitions**. On zbruceli MeshCore, one **Data partition** holds all **Node data**, including the **Identity**.
+- A **Config export** holds part of the **Node data** and cannot replace a **Flash image** for recovery.
+- **Launcher** installs one or more firmwares; two firmwares that select the same **Data partition** create a **Storage collision**.
+- A **Restore** or **Transplant** is complete only after an **Identity check** with the **Peer node** passes.
+- Writing an **Identity** to any device other than its own is a **Clone**, which is forbidden.
+
+## Example dialogue
+
+> **Dev:** "If we install **Launcher** and then reinstall **zbruceli MeshCore** from SD, do we keep the **Identity**?"
+> **Owner:** "No. **Launcher** gives it a new, smaller **Data partition**, so the firmware formats it and creates a new **Identity**. We'd **Transplant** the partition image cut from our **Flash image**, then run the **Identity check** with the **Peer node**."
+> **Dev:** "And if **Bruce** is installed too?"
+> **Owner:** "**Bruce** mounts LittleFS on the same label, so that's a **Storage collision**. One of them formats the other's data. Fix that before co-installing anything."
+
+## Flagged ambiguities
+
+- **"Bruce's MeshCore"** referred to zbruceli MeshCore, which is unrelated to the **Bruce** firmware. Resolved: say **zbruceli MeshCore**.
+- **"backup"** was used for a **Flash image**, a **Config export**, and Launcher's `/bkp` partition copies. Resolved: always name which one.
+- **"companion"** meant two things: the MeshCore phone app/companion firmware (BLE link), and the charter's "infrastructure companion" (an offline homelab reference app). Resolved: say **MeshCore companion app**, or **infrastructure reference** for the lab app idea.
+- **"spiffs"** is both a filesystem type and the default partition label; Launcher labels LittleFS partitions `spiffs` too. Resolved: say "label `spiffs`" or "SPIFFS filesystem" explicitly.
