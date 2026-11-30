@@ -15,7 +15,7 @@ Git ignore rules are easy to get wrong. A file that is already tracked stays tra
 
 ## Decision
 
-1. **One private location.** All sensitive material lives under `private/`. Git ignores everything there except `private/README.md`, which documents the convention so it survives a fresh clone.
+1. **One private location.** Inside the working tree, sensitive material lives only under `private/`. Git ignores everything there except `private/README.md`, which documents the convention so it survives a fresh clone. Keeping such material outside the repository entirely is equally acceptable, and preferable for flash images.
 2. **Defense in depth.** `*.bin`, `*.img`, `*.elf` and `*.map` are ignored repo-wide, so a stray flash dump outside `private/` is still not staged. Small synthetic fixtures, when needed, get a narrow negation next to their tests.
 3. **Sanitized examples only.** Reusable code ships `*.example` configs and synthetic fixtures. Real configs live in `private/config/`. Code must not embed personal topology.
 4. **No secrets in derived artifacts.** That covers issues, PR bodies, logs, screenshots, review artifacts and test fixtures. Tools that inspect backups print hashes, sizes and public identifiers by default, never key material.
