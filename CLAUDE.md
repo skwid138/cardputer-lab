@@ -1,6 +1,12 @@
 # CLAUDE.md: agent instructions for cardputer-lab
 
-An experimental engineering lab for the M5Stack Cardputer ADV and its CAP LoRa-1262 module. Read [CONTEXT.md](CONTEXT.md) first for current state, decisions and open work. [README.md](README.md) covers purpose and layout.
+An experimental engineering lab for the M5Stack Cardputer ADV and its Cap LoRa-1262 module.
+
+Start here:
+- [README.md](README.md): status, validation table, layout.
+- [CONTEXT.md](CONTEXT.md): domain glossary. Use its terms.
+- Open GitHub issues: approved scope.
+- On the owner's machine, `.project-plans/2026-11-30_cardputer-development-roadmap.md`: direction and sequencing.
 
 ## Roles
 
@@ -20,17 +26,45 @@ Product approval is not permission to operate hardware or live infrastructure. D
 ## Privacy (this repository is public)
 
 - Never commit or publish private keys, channel secrets, config exports, flash images, messages, GPS tracks, credentials, or real network inventory/topology. That covers code, docs, fixtures, logs, screenshots, issues, PR bodies and review artifacts.
-- Private material goes in `private/` (ignored; see [private/README.md](private/README.md)). Use sanitized `*.example` configs and synthetic fixtures.
+- Inside this working tree, private material goes only in `private/` (ignored; see [private/README.md](private/README.md)). Storing it outside the repository entirely is also fine. Use sanitized `*.example` configs and synthetic fixtures.
 - Before every commit, inspect the staged diff. A gitleaks pre-commit hook may exist locally, but don't rely on it.
 - Never clone one MeshCore device's private key onto another device.
 - The Heltec T114 peer node is nRF52840. ESP32 tooling and procedures do not apply to it.
 
-## Evidence and documentation
+## Evidence
 
 - Label material technical claims: **[V]** verified against a cited primary source, **[S]** secondary/community source, **[I]** inference, **[HW]** needs physical validation, **[?]** unresolved. Cite URLs plus versions or commit SHAs and a date. Earlier conversations are not evidence.
 - Never claim a physical test passed based on compilation or simulation.
-- Update affected docs in the same change as the code. Use ADRs in `docs/adr/` for consequential decisions.
-- `.project-plans/` (ignored, local only) holds research notes, working plans and drafts. Archive superseded plans in `.project-plans/archive/`. Promote validated findings into tracked docs so they survive a fresh clone.
+
+## Planning and documentation
+
+- **Local planning** goes in `.project-plans/` (git-ignored).
+  - Name files `yyyy-mm-dd_descriptive-kebab-name.md`, using the creation date. Never re-date a file when you update it.
+  - Research goes in `research/`. Move completed or superseded plans to `archive/`.
+- **The roadmap** (`.project-plans/2026-11-30_cardputer-development-roadmap.md`) is the living plan. Update it whenever priorities, findings, decisions, experiment outcomes or progress change.
+- **Implementation plans:** persist one for meaningful work, not for trivial tasks.
+- **Where knowledge lives:**
+  - `CONTEXT.md` is a glossary only: Language, Relationships, Example dialogue, Flagged ambiguities. One-sentence definitions of domain terms. No status, specs or notes. Edit existing entries when meaning sharpens; never duplicate a term.
+  - Status and validation state go in `README.md`.
+  - Approved scope and progress go in GitHub issues.
+  - Validated findings are promoted to `docs/`.
+- **ADRs** (`docs/adr/NNNN-slug.md`) only when all three gates pass: hard to reverse, surprising without context, and the result of a real trade-off. Keep them short. Never delete an ADR; mark it superseded.
+- Update affected docs in the same change as the code.
+
+## Scripts and tooling
+
+- **Read the owner's conventions first.** Before writing a substantial script, read `~/code/scripts/docs/{CONVENTIONS,EXIT-CODES,ADDING-A-SCRIPT}.md`.
+- **Reference repos are read-only.** Treat `~/code/scripts`, `~/code/opencode-*`, `~/code/ai-dev-bootstrap-mac` and `~/.config/opencode` as references. Never modify them without approval, and don't copy OpenCode's agent-orchestration rules here.
+- **CLI contract:**
+  - `-h/--help` prints to stdout and exits 0.
+  - Machine output is JSON on stdout with top-level `"version": 1`. Logs and errors go to stderr.
+  - Exit codes: 0 success, 1 soft "no", 2 usage, 3 missing dependency, 4 unauthenticated, 5 upstream failure.
+  - Commands are read-only by default. Any device, SD or remote write needs an explicit off-by-default flag and offers a dry-run preview.
+- **Shell:** `#!/usr/bin/env bash`, `set -uo pipefail` (not `-e`), bash 3.2-portable, `shfmt -i 2 -ci`, shellcheck and bats.
+  - Command blocks meant for the owner to paste must be zsh-safe: no inline comments, no word-split variables, absolute output paths.
+- **Ownership:**
+  - Cardputer-specific tooling stays here: firmware management, flash inspection, identity validation, Launcher compatibility, SD sync, deployment.
+  - Propose generally useful utilities for `~/code/scripts` instead.
 
 ## Engineering
 
@@ -53,7 +87,7 @@ Do not close hardware-dependent issues because code builds.
 ## Git workflow
 
 - Conventional Commits, small and atomic (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `ci:`, `refactor:`).
-- Branch from `main` as `<type>/<issue>-<slug>`, e.g. `feat/12-firmware-manifest`. Merge via PR without squashing multi-commit work, so history stays bisectable.
+- Branch from `main` as `<type>/<issue>-<slug>`, e.g. `feat/12-firmware-manifest`. Merge via PR without squashing multi-commit work, so history stays bisectable. This deliberately differs from the owner's squash-only package repos.
 - No force pushes or history rewrites without approval. Preserve unrelated changes.
 
 ## Review
