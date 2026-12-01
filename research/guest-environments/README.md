@@ -88,8 +88,8 @@ python3 -I crypto_model.py
 3. **The 2026-12-01 independent review raised four items:**
    1. **In-place re-programming** (`repersist()`) re-programs the authoritative record in place, and the model gives that operation no torn variant. That rests on an unverified physical assumption. **Investigated:** P depends on it. It is now an explicit, testable *premise R*; see below.
    2. **Corrupt generations:** `find_committed()` and `check_inv3()` don't exclude generations marked corrupt. A capture that can't be recovered could be reused, or counted as a valid copy. **Addressed;** see [Changes since the baseline](#changes-since-the-baseline).
-   3. **SD durability:** the SD generation commit (file write plus A/B manifest) is modelled as atomic. FAT32, `fsync`/`close`/`rename` and SD-controller durability across abrupt power loss are unvalidated.
-   4. **The crypto model is symbolic.** It labels key-derivation inputs and nonces to find (key, nonce) reuse scenarios. It is not a cryptographic implementation and not a proof. Any implementation needs specialist review, real test vectors, interoperability tests and an offline-recovery rehearsal.
+   3. **SD durability:** the SD generation commit (file write plus A/B manifest) is modelled as atomic. FAT32, `fsync`/`close`/`rename` and SD-controller durability across abrupt power loss are unvalidated. **Still an explicit, unvalidated assumption;** see below.
+   4. **The crypto model is symbolic.** It labels key-derivation inputs and nonces to find (key, nonce) reuse scenarios. It is not a cryptographic implementation and not a proof. Any implementation needs specialist review, real test vectors, interoperability tests and an offline-recovery rehearsal. **This scope is now stated in the model's header;** see below.
 
 ## Changes since the baseline
 
@@ -209,4 +209,51 @@ A pre-check before the rollback record was dropped as equivalent once INV4 exemp
 - no invalid RP;
 - untorn scrub;
 - untorn `write_record` erase.
+
+### Review item 3: SD durability (assumption kept, not modelled)
+
+**What the model assumes.** A capture is `sd-file` (the generation file, written and read back) followed by `sd-commit` (an atomic A/B manifest/head update). In other words:
+1. a file that was synced, closed and read back survives a later power cut;
+2. an interrupted manifest update leaves either the old or the new manifest valid;
+3. a power cut while writing one file never damages files that were already committed.
+
+**What the sources say, read 2026-12-01:**
+
+- **FatFs application note, "Critical Section"** (<https://elm-chan.org/fsw/ff/doc/appnote.html>) [V].
+  - An interrupted write "can break" the FAT structure. A cross link can lose the object being changed.
+  - Otherwise: file data being rewritten can collapse; an appended file returns to its initial state; a new file is gone or left empty.
+  - "Each case does not affect any file not opened in write mode". That is a filesystem-level claim; it assumes the medium itself behaves.
+- **`f_sync`** (<https://elm-chan.org/fsw/ff/doc/sync.html>) [V]: flushes cached file information and "minimizes the risk". Data after the last sync is lost.
+- **`f_rename`** (<https://elm-chan.org/fsw/ff/doc/rename.html>) [V]:
+  - The documentation makes no atomicity promise.
+  - In ESP-IDF v5.5.4's FatFs R0.15 (`ff.c`, `f_rename`), it registers the new entry, removes the old one, then `sync_fs()`. That's a non-atomic critical section: an interruption can leave both entries or a cross link.
+  - **So a write-then-rename commit is not atomic on FatFs** [V code].
+- **SD cards** [S, by analogy; no SD-card-specific study found]:
+  - A card's controller can lose or corrupt data *other* than the sector being written when power fails mid-write. Examples: paired pages in MLC/TLC NAND, or mapping-table updates.
+  - Sources: US patent 8,473,814, "MLC self-RAID flash data protection scheme" (paired pages); and arXiv:1805.00140, "Investigating Power Outage Effects on Reliability of Solid-State Drives" (previously completed writes corrupted by a power fault, on SSDs).
+- **No SD-card or FatFs guarantee** was found that a synced and read-back file survives a power cut during a *later* write [?].
+
+**Consequences for P:**
+- **Ordering:** P orders "SD commit (P4) before STAGING (P5) before overwriting the outgoing data (P6)". That's necessary, but it doesn't make the SD copy durable.
+- **G3c re-verifies g′ at every STAGING session start.** That detects a capture lost to a power cut *before* the outgoing data is overwritten (and re-captures it while the data is still live).
+- **The window that stays open:** a later write (another capture or a manifest update) damages an already-committed generation after the outgoing data is gone.
+
+**Status:** an explicit, unvalidated assumption.
+- **Mitigations:**
+  - keep a host replica;
+  - use A/B manifests with CRC and seq, not rename;
+  - never write to the SD card while an un-replicated generation is the only copy;
+  - prefer USB power for switches.
+- **Validation:**
+  - **Host:** FatFs on a file-backed disk with power-cut injection between sector writes.
+  - **[HW]:** a power-cut rig on the actual card type.
+
+### Review item 4: scope of the crypto model
+
+- **`crypto_model.py` now opens with a scope statement:**
+  - symbolic labels only;
+  - no encryption;
+  - no proof about any real construction, encoding, RNG or implementation.
+  It also lists what a real design needs. The model's output is unchanged.
+- **Tracked SHA-256 after this change:** `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0`. The original was `9ced170a…fc13`; the only difference is the docstring.
 

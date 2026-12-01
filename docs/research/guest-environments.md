@@ -130,6 +130,26 @@ An independent review of the models raised four items. Details and mutation resu
   - **Without premise R, P fails at two faults.** A torn RP degrades ACTIVE, the older STAGING record wins while the guest's magic reads 0xE9, the stock keyboot boots the guest, and Launcher later re-stages over its writes [model].
 - **Premise R must be validated on a sacrificial device, or designed out, before P could be adopted** [HW]. Candidate design-outs: hold-up for in-flight writes, or a redundant commit decision.
 
+### SD durability (item 3): an explicit, unvalidated assumption
+
+- **What the model assumes:** a synced, read-back generation file and an A/B manifest update survive later power cuts.
+- **Why that isn't established:**
+  - FatFs documents that an interrupted write can break the FAT structure [V appnote].
+  - FatFs `f_rename` (ESP-IDF v5.5.4, R0.15) is a non-atomic register-then-remove sequence [V code].
+  - Flash media can corrupt previously written data on power loss [S, by analogy from SSD/MLC sources; no SD-card-specific study found].
+- **What still holds:** P's ordering and the G3c re-verification catch a capture lost *before* the outgoing data is overwritten.
+- **What doesn't:** a committed generation damaged *afterwards* can be lost without a host replica.
+- **Validate** with host fault injection on FatFs, then a power-cut rig on the real card type [HW].
+
+### Crypto model scope (item 4)
+
+- **The crypto model is symbolic,** and its header now says so. It finds (key, nonce) reuse scenarios.
+- **It is not an implementation or a proof.** Implementation would need:
+  - specialist review;
+  - real test vectors;
+  - interoperability tests;
+  - a rehearsed offline recovery.
+
 ## Finding 3: bootloader changes
 
 | Layout | Keyboot change needed | Size |

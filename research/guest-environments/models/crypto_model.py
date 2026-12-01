@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """Throwaway model: (key, nonce) reuse in chunked AEAD under restores and retries.
 
+SCOPE (added 2026-12-01 after independent review): this is a *symbolic* model.
+Keys are tuples of labels standing for KDF inputs, nonces are (index, last-flag)
+labels, and plaintexts are strings.  It finds scenarios in which one (key input,
+nonce) pair would encrypt two different plaintexts.  It is NOT a cryptographic
+implementation, performs no encryption, and proves nothing about a real
+construction, its encodings, its RNG or its implementation.  A real design needs
+specialist review, published test vectors (e.g. cross-checked with tink-py),
+interoperability tests and a rehearsed offline recovery.  Do not build a bespoke
+protocol because this model reports "ok".
+
 Each SD file is encrypted in STREAM style: chunk i uses nonce = i || last-flag under
 a per-file key.  The ledger maps (key_input, nonce) -> plaintext chunk ever written
 to *any* medium (card, host replica, card remanence after delete).  A reuse with a
