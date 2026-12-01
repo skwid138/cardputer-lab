@@ -5,7 +5,9 @@
   goes to stderr;
 - exit codes: 0 all checks passed, 1 a check failed or an internal error occurred,
   2 usage error or unreadable input;
-- every command is read-only.
+- nothing is written to a device or SD card. Two commands write local files on purpose
+  (`image extract-spiffs`, `spiffs pack`); both refuse to overwrite anything and keep their
+  output private (0700 directories, 0600 files).
 """
 
 import argparse
@@ -15,7 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import image
+from cardlab import image, spiffsgen, transplant
+from cardlab.partitions import PartitionTableError
 
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
 
@@ -30,6 +33,31 @@ def _hex_prefix(value: str) -> str:
     if not re.fullmatch(r"[0-9a-fA-F]{2,64}", value):
         raise argparse.ArgumentTypeError("expected 2-64 hexadecimal characters")
     return value.lower()
+
+
+def _size(value: str) -> int:
+    try:
+        size = int(value, 0)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a size such as 0x70000") from error
+    if size <= 0:
+        raise argparse.ArgumentTypeError("size must be positive")
+    return size
+
+
+def _command(
+    parent: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    name: str,
+    summary: str,
+    description: str,
+) -> argparse.ArgumentParser:
+    return parent.add_parser(
+        name,
+        help=summary,
+        description=description,
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -76,6 +104,56 @@ def _parser() -> argparse.ArgumentParser:
     )
     compare.add_argument("first", type=Path)
     compare.add_argument("second", type=Path)
+
+    extract = _command(
+        commands,
+        "extract-spiffs",
+        "write a SPIFFS partition's files into a new private directory",
+        "Write every file of the image's SPIFFS partition into OUTPUT, a new directory "
+        "(0700, files 0600) that must be outside any git work tree. Refuses damaged volumes "
+        "and unsafe file names, and prints only counts, sizes and known file names.",
+    )
+    extract.add_argument("image", type=Path)
+    extract.add_argument("--partition", required=True, help="partition label, e.g. spiffs")
+    extract.add_argument("--output", type=Path, required=True, help="new directory to create")
+
+    spiffs_group = groups.add_parser("spiffs", help="build and check SPIFFS partition images")
+    spiffs_commands = spiffs_group.add_subparsers(dest="command", required=True)
+    volume_verify = _command(
+        spiffs_commands,
+        "verify",
+        "prove a repacked volume holds exactly an image partition's files",
+        "Pass only if VOLUME has the expected size, valid magic, no damage, exactly the same "
+        "files and contents as the image's partition, and a consistent, unchanged identity.",
+    )
+    volume_verify.add_argument("volume", type=Path)
+    volume_verify.add_argument("--against", type=Path, required=True, help="source flash image")
+    volume_verify.add_argument("--partition", required=True, help="source partition label")
+    volume_verify.add_argument("--expect-size", type=_size, required=True)
+
+    pack = _command(
+        spiffs_commands,
+        "pack",
+        "pack a directory with Espressif's spiffsgen.py and check the result",
+        f"Run spiffsgen.py (ESP-IDF {spiffsgen.ESP_IDF_COMMIT[:7]}, SHA-256 pinned) on FROM "
+        "with the arduino-esp32 2.0.17 SPIFFS settings, then read the image back and delete "
+        f"it unless every file matches. Download the script from {spiffsgen.SPIFFSGEN_URL}",
+    )
+    pack.add_argument("--spiffsgen", type=Path, required=True, help="path to spiffsgen.py")
+    pack.add_argument("--from", dest="source", type=Path, required=True, help="directory")
+    pack.add_argument("--size", type=_size, required=True, help="partition size, e.g. 0x70000")
+    pack.add_argument("--output", type=Path, required=True, help="new image file")
+
+    table_group = groups.add_parser("table", help="inspect partition tables")
+    table_commands = table_group.add_subparsers(dest="command", required=True)
+    show = _command(
+        table_commands,
+        "show",
+        "print a partition table from a table dump or a full image",
+        "Accepts a raw dump of 0x8000-0x8FFF (esptool read-flash 0x8000 0x1000) or a full "
+        "flash image. Fails if the table's MD5 or layout is invalid.",
+    )
+    show.add_argument("file", type=Path)
     return parser
 
 
@@ -113,19 +191,75 @@ def _summarize(report: dict[str, Any]) -> None:
     print("passed" if report.get("passed") else "FAILED", file=sys.stderr)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+def _table_report(blob: bytes) -> dict[str, Any]:
     try:
-        if args.command == "verify":
+        table = transplant.table_of(blob)
+    except PartitionTableError as error:
+        return {"version": 1, "error": str(error), "passed": False}
+    return {
+        "version": 1,
+        "md5_valid": table.md5_valid,
+        "problems": table.problems,
+        "partitions": [
+            {
+                "label": p.label,
+                "type": p.type_name,
+                "subtype": p.subtype_name,
+                "offset": f"0x{p.offset:x}",
+                "size": f"0x{p.size:x}",
+            }
+            for p in table.partitions
+        ],
+        "passed": table.md5_valid is True and not table.problems,
+    }
+
+
+def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
+    match (args.group, args.command):
+        case ("image", "verify"):
             sums = _read_text(args.sha256sums) if args.sha256sums else None
-            report = image.verify(
+            return image.verify(
                 _read(args.image),
                 image_name=args.image.name,
                 sums_text=sums,
                 expected_prefix=args.expect_pubkey_prefix,
             )
-        else:
-            report = image.compare(_read(args.first), _read(args.second))
+        case ("image", "compare"):
+            return image.compare(_read(args.first), _read(args.second))
+        case ("image", "extract-spiffs"):
+            try:
+                report = transplant.extract(_read(args.image), args.partition, args.output)
+            except transplant.TransplantError as error:
+                if error.usage:
+                    raise _UsageError(str(error)) from error
+                return {"version": 1, "error": str(error), "passed": False}
+            return report | {"passed": True}
+        case ("spiffs", "verify"):
+            try:
+                return transplant.verify_volume(
+                    _read(args.volume), _read(args.against), args.partition, args.expect_size
+                )
+            except transplant.TransplantError as error:
+                if error.usage:
+                    raise _UsageError(str(error)) from error
+                return {"version": 1, "error": str(error), "passed": False}
+        case ("spiffs", "pack"):
+            try:
+                report = spiffsgen.pack(args.spiffsgen, args.source, args.size, args.output)
+            except spiffsgen.SpiffsgenUsageError as error:
+                raise _UsageError(str(error)) from error
+            except spiffsgen.SpiffsgenError as error:
+                return {"version": 1, "error": str(error), "passed": False}
+            return report | {"passed": True}
+        case ("table", "show"):
+            return _table_report(_read(args.file))
+    raise _UsageError(f"unknown command {args.group} {args.command}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        report = _dispatch(args)
     except _UsageError as error:
         print(f"usage: {error}", file=sys.stderr)
         return EXIT_USAGE
