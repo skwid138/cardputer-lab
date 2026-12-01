@@ -1,0 +1,274 @@
+"""Verify and compare full Cardputer flash images. Results are redacted by construction.
+
+``verify`` answers "is this a complete, uncorrupted image of a working device, and does
+it hold the expected MeshCore identity?" ``compare`` answers "did anything other than
+legitimate runtime data change between two reads of the same device?"
+"""
+
+import hashlib
+from dataclasses import dataclass
+from typing import Any
+
+from cardlab import meshcore
+from cardlab.app_image import AppImageError, EspImage, parse_esp_image
+from cardlab.otadata import select_boot_slot
+from cardlab.partitions import (
+    TABLE_MAX_LENGTH,
+    TABLE_OFFSET,
+    Partition,
+    PartitionTable,
+    PartitionTableError,
+    parse_partition_table,
+)
+from cardlab.spiffs import SpiffsError, SpiffsVolume, read_spiffs
+
+FLASH_SIZE = 8 * 1024 * 1024
+ESP32S3_CHIP_ID = 9
+_SUBTYPE_SPIFFS = 0x82
+_SUBTYPE_OTADATA = 0x00
+_SUBTYPE_FACTORY = 0x00
+_REGION_BOOTLOADER = (0x0, TABLE_OFFSET)
+_REGION_TABLE = (TABLE_OFFSET, TABLE_OFFSET + 0x1000)
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+def _image_summary(image: EspImage) -> dict[str, Any]:
+    summary: dict[str, Any] = {
+        "chip_id": image.chip_id,
+        "length": image.length,
+        "checksum_valid": image.checksum_valid,
+        "sha256_valid": image.sha256_valid,
+    }
+    if image.description is not None:
+        summary |= {
+            "project": image.description.project_name,
+            "version": image.description.version,
+            "idf_version": image.description.idf_version,
+            "compiled": f"{image.description.compile_date} {image.description.compile_time}",
+        }
+    return summary
+
+
+def _slice(blob: bytes, partition: Partition) -> bytes:
+    return blob[partition.offset : partition.end]
+
+
+def _boot_partition(blob: bytes, table: PartitionTable) -> tuple[Partition | None, int | None]:
+    slots = table.ota_app_partitions()
+    otadata = table.first_of(0x01, _SUBTYPE_OTADATA)
+    factory = table.first_of(0x00, _SUBTYPE_FACTORY)
+    if otadata is None or not slots:
+        return factory or (slots[0] if slots else None), None
+    selection = select_boot_slot(_slice(blob, otadata), ota_slot_count=len(slots))
+    if selection.valid_entries == 0 and factory is not None:
+        return factory, None
+    return (slots[selection.slot] if selection.slot is not None else None), selection.sequence
+
+
+def _sums_entry(sums_text: str, image_name: str) -> str | None:
+    for line in sums_text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*").split("/")[-1] == image_name:
+            return parts[0].lower()
+    return None
+
+
+def _spiffs_partitions(table: PartitionTable) -> list[Partition]:
+    return [p for p in table.partitions if p.type == 0x01 and p.subtype == _SUBTYPE_SPIFFS]
+
+
+def verify(
+    blob: bytes,
+    *,
+    image_name: str,
+    sums_text: str | None = None,
+    expected_prefix: str | None = None,
+) -> dict[str, Any]:
+    checks: list[Check] = []
+    digest = hashlib.sha256(blob).hexdigest()
+    report: dict[str, Any] = {"version": 1, "image": {"bytes": len(blob), "sha256": digest}}
+    checks.append(Check("image_size_8mib", len(blob) == FLASH_SIZE, f"{len(blob)} bytes"))
+    if sums_text is not None:
+        recorded = _sums_entry(sums_text, image_name)
+        report["image"]["sha256_matches_sums"] = recorded == digest
+        detail = "no entry for this file" if recorded is None else ""
+        checks.append(Check("image_sha256_matches_sums", recorded == digest, detail))
+
+    try:
+        bootloader = parse_esp_image(blob[:TABLE_OFFSET], expect_app_description=False)
+        report["bootloader"] = _image_summary(bootloader)
+        checks.append(Check("bootloader_valid", bootloader.valid))
+        checks.append(Check("bootloader_chip_esp32s3", bootloader.chip_id == ESP32S3_CHIP_ID))
+    except AppImageError as error:
+        report["bootloader"] = {"error": str(error)}
+        checks.append(Check("bootloader_valid", False, str(error)))
+
+    try:
+        table = parse_partition_table(
+            blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(blob)
+        )
+    except PartitionTableError as error:
+        report["partition_table"] = {"error": str(error)}
+        checks.append(Check("partition_table_readable", False, str(error)))
+        return _finish(report, checks)
+
+    report["partition_table"] = {
+        "md5_valid": table.md5_valid,
+        "problems": table.problems,
+        "partitions": [
+            {
+                "label": p.label,
+                "type": p.type_name,
+                "subtype": p.subtype_name,
+                "offset": f"0x{p.offset:x}",
+                "size": f"0x{p.size:x}",
+            }
+            for p in table.partitions
+        ],
+    }
+    checks.append(Check("partition_table_valid", table.md5_valid is True and not table.problems))
+
+    _verify_apps(blob, table, report, checks)
+    _verify_data(blob, table, report, checks, expected_prefix)
+    return _finish(report, checks)
+
+
+def _verify_apps(
+    blob: bytes, table: PartitionTable, report: dict[str, Any], checks: list[Check]
+) -> None:
+    boot, sequence = _boot_partition(blob, table)
+    apps: list[dict[str, Any]] = []
+    for partition in table.app_partitions():
+        entry: dict[str, Any] = {"partition": partition.label}
+        try:
+            entry |= _image_summary(parse_esp_image(_slice(blob, partition)))
+        except AppImageError as error:
+            entry["error"] = str(error)
+        apps.append(entry)
+        if partition == boot:
+            report["boot_app"] = entry | {"otadata_sequence": sequence}
+    report["apps"] = apps
+    if boot is None:
+        checks.append(Check("boot_app_valid", False, "no bootable app partition"))
+        return
+    entry = report["boot_app"]
+    valid = "error" not in entry and entry["checksum_valid"] and entry["sha256_valid"] is not False
+    checks.append(Check("boot_app_valid", bool(valid), entry.get("error", "")))
+
+
+def _verify_data(
+    blob: bytes,
+    table: PartitionTable,
+    report: dict[str, Any],
+    checks: list[Check],
+    expected_prefix: str | None,
+) -> None:
+    report["data_partitions"] = []
+    report["meshcore"] = None
+    for partition in _spiffs_partitions(table):
+        entry: dict[str, Any] = {"label": partition.label, "filesystem": "spiffs"}
+        report["data_partitions"].append(entry)
+        try:
+            volume = read_spiffs(_slice(blob, partition))
+        except SpiffsError as error:
+            entry["error"] = str(error)
+            checks.append(Check(f"data_partition_{partition.label}_readable", False, str(error)))
+            continue
+        entry |= {
+            "magic_valid": volume.magic_valid,
+            "formatted_size": f"0x{volume.formatted_size:x}",
+            "files": len(volume.files),
+            "problems": volume.problems,
+        }
+        checks.append(Check(f"data_partition_{partition.label}_magic", volume.magic_valid))
+        if report["meshcore"] is None and meshcore.looks_like_meshcore(volume):
+            summary = meshcore.summarize(volume)
+            summary["partition"] = partition.label
+            report["meshcore"] = summary
+            checks.extend(_meshcore_checks(summary, expected_prefix))
+    if report["meshcore"] is None:
+        checks.append(Check("meshcore_identity_present", False, "no MeshCore identity found"))
+
+
+def _meshcore_checks(summary: dict[str, Any], expected_prefix: str | None) -> list[Check]:
+    identity = summary["identity"]
+    checks = [
+        Check("meshcore_identity_present", identity["present"]),
+        Check("identity_size_valid", bool(identity.get("size_valid"))),
+        Check("identity_keypair_consistent", identity.get("keypair_consistent") is True),
+    ]
+    if expected_prefix is not None:
+        prefix = identity.get("public_key_prefix") or ""
+        matches = bool(prefix) and prefix.startswith(expected_prefix.lower())
+        checks.append(Check("identity_matches_expected_prefix", matches))
+    for name in ("contacts", "channels"):
+        if summary[name]["present"]:
+            checks.append(Check(f"{name}_size_valid", bool(summary[name]["size_valid"])))
+    return checks
+
+
+def _finish(report: dict[str, Any], checks: list[Check]) -> dict[str, Any]:
+    report["checks"] = [{"name": c.name, "passed": c.passed, "detail": c.detail} for c in checks]
+    report["passed"] = all(c.passed for c in checks)
+    return report
+
+
+def _volumes(blob: bytes, table: PartitionTable) -> dict[str, SpiffsVolume]:
+    volumes = {}
+    for partition in _spiffs_partitions(table):
+        try:
+            volumes[partition.label] = read_spiffs(_slice(blob, partition))
+        except SpiffsError:
+            continue
+    return volumes
+
+
+def compare(first: bytes, second: bytes) -> dict[str, Any]:
+    report: dict[str, Any] = {
+        "version": 1,
+        "a": {"bytes": len(first), "sha256": hashlib.sha256(first).hexdigest()},
+        "b": {"bytes": len(second), "sha256": hashlib.sha256(second).hexdigest()},
+        "identical": first == second,
+    }
+    regions = [("bootloader", *_REGION_BOOTLOADER), ("partition_table", *_REGION_TABLE)]
+    try:
+        table = parse_partition_table(first[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH])
+    except PartitionTableError as error:
+        report |= {"error": f"first image: {error}", "passed": False}
+        return report
+    regions += [(p.label, p.offset, p.end) for p in table.partitions]
+    report["regions"] = [
+        {"name": name, "equal": first[start:end] == second[start:end]}
+        for name, start, end in regions
+    ]
+    equal = {r["name"]: r["equal"] for r in report["regions"]}
+    code_regions = ["bootloader", "partition_table", *(p.label for p in table.app_partitions())]
+    report["code_identical"] = all(equal[name] for name in code_regions)
+
+    try:
+        second_table = parse_partition_table(second[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH])
+    except PartitionTableError:
+        second_table = None
+    files: list[dict[str, Any]] = []
+    identity_identical: bool | None = None
+    if second_table is not None:
+        first_volumes, second_volumes = _volumes(first, table), _volumes(second, second_table)
+        for label in sorted(first_volumes.keys() & second_volumes.keys()):
+            a = meshcore.file_digests(first_volumes[label])
+            b = meshcore.file_digests(second_volumes[label])
+            files += [
+                {"name": n, "equal": a.get(n) == b.get(n), "in_a": n in a, "in_b": n in b}
+                for n in sorted(a.keys() | b.keys())
+            ]
+            if meshcore.IDENTITY in a or meshcore.IDENTITY in b:
+                identity_identical = a.get(meshcore.IDENTITY) == b.get(meshcore.IDENTITY)
+    report["meshcore_files"] = files
+    report["identity_identical"] = identity_identical
+    report["passed"] = report["code_identical"] and identity_identical is not False
+    return report
