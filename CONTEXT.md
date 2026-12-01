@@ -1,0 +1,115 @@
+# Cardputer Lab
+
+An engineering lab for one M5Stack Cardputer ADV with a Cap LoRa-1262. It covers firmware management and recovery, the firmware ecosystem, radio and hardware diagnostics, and original applications. Above all, it avoids losing the device's MeshCore identity.
+
+This file is the domain glossary. Status lives in [README.md](README.md), approved work in GitHub issues, and decisions in [docs/adr/](docs/adr/).
+
+## Language
+
+### Devices
+
+**Cardputer**:
+The lab's M5Stack Cardputer ADV (ESP32-S3FN8, 8 MB flash, no PSRAM).
+_Avoid_: "original Cardputer" (a different, earlier model), handheld
+
+**Cap**:
+The Cap LoRa-1262 module (SX1262 radio plus GNSS) attached to the Cardputer's EXT header.
+_Avoid_: hat, shield, LoRa module
+
+**Peer node**:
+The owner's Heltec T114 (nRF52840) MeshCore node, used as the other end of every identity check.
+_Avoid_: T114 procedures borrowed from ESP32 (they do not apply)
+
+### Firmware
+
+**zbruceli MeshCore**:
+`zbruceli/meshcore_cardputer`, the standalone MeshCore firmware for the Cardputer that currently holds the lab's identity.
+_Avoid_: "Bruce's MeshCore", "Bruce" (see Flagged ambiguities)
+
+**Bruce**:
+The BruceDevs multi-tool security firmware. It is unrelated to zbruceli MeshCore.
+
+**MeshCore**:
+The LoRa mesh protocol and firmware family that the Cardputer and the peer node use to talk to each other.
+_Avoid_: Meshtastic (a different, non-interoperable mesh)
+
+**Launcher**:
+`bmorcelli/Launcher` (M5Launcher), the on-device manager that installs firmwares from SD into flash and switches between them.
+_Avoid_: bootloader (Launcher ships one, but is not one), LauncherHub (its online catalog), M5Burner (M5Stack's desktop flasher)
+
+**Release binary**:
+A firmware file published by its upstream project, identified by version and digest.
+_Avoid_: firmware dump, a download of unknown origin (M5Burner/LauncherHub entries are sometimes dumps)
+
+### Identity and data
+
+**Identity**:
+A MeshCore node's Ed25519 key pair; its public key is the node's address on the mesh.
+_Avoid_: account, profile, node name
+
+**Node name**:
+The human-readable label a node advertises. It is not the identity.
+
+**Node data**:
+Everything a MeshCore node stores: identity, contacts, channel secrets, preferences and messages.
+_Avoid_: settings, config
+
+**Data partition**:
+A flash region holding a filesystem (SPIFFS, LittleFS or FAT) that a firmware mounts at boot, found either by its label or as the first partition of its subtype.
+_Avoid_: "the spiffs" (ambiguous between label and filesystem)
+
+**Storage collision**:
+Two firmwares mounting the same data partition, so that one formats or corrupts the other's data.
+_Avoid_: conflict (too vague)
+
+### Backups and recovery
+
+**Flash image**:
+A byte-for-byte copy of the Cardputer's entire 8 MiB flash, valid only for the device it was read from.
+_Avoid_: dump (as a noun), firmware, backup (unqualified)
+
+**Config export**:
+A file of selected settings exported by a MeshCore app or firmware; zbruceli MeshCore compiles key export out, so it is not expected to hold the private key.
+_Avoid_: backup (unqualified)
+
+**Partition image**:
+A copy of a single partition, cut from a flash image or read from the device.
+
+**Device MAC**:
+The Cardputer's factory MAC address, recorded with every flash image to prove which device it belongs to.
+
+**Restore**:
+Writing a flash image or partition image back to the same device it came from, after the device MAC matches.
+_Avoid_: reflash (implies a release binary)
+
+**Transplant**:
+Restoring a partition image into a different partition layout on the same device, for example into a Launcher-managed data partition.
+
+**Clone**:
+Placing one device's identity on another device. This is never done.
+
+**Identity check**:
+The proof that an identity survived a change: the node's public key is unchanged, direct messages are acknowledged in both directions with the peer node, and the private channel still works.
+
+## Relationships
+
+- A **Flash image** belongs to exactly one **Cardputer**, proven by its **Device MAC**.
+- A **Flash image** contains zero or more **Data partitions**. On zbruceli MeshCore, one **Data partition** holds all **Node data**, including the **Identity**.
+- A **Config export** holds part of the **Node data** and cannot replace a **Flash image** for recovery.
+- **Launcher** installs one or more firmwares; two firmwares that select the same **Data partition** create a **Storage collision**.
+- A **Restore** or **Transplant** is complete only after an **Identity check** with the **Peer node** passes.
+- Writing an **Identity** to any device other than its own is a **Clone**, which is forbidden.
+
+## Example dialogue
+
+> **Dev:** "If we install **Launcher** and then reinstall **zbruceli MeshCore** from SD, do we keep the **Identity**?"
+> **Owner:** "No. **Launcher** gives it a new, smaller **Data partition**, so the firmware formats it and creates a new **Identity**. We'd **Transplant** the partition image cut from our **Flash image**, then run the **Identity check** with the **Peer node**."
+> **Dev:** "And if **Bruce** is installed too?"
+> **Owner:** "**Bruce** mounts LittleFS on the same label, so that's a **Storage collision**. One of them formats the other's data. Fix that before co-installing anything."
+
+## Flagged ambiguities
+
+- **"Bruce's MeshCore"** referred to zbruceli MeshCore, which is unrelated to the **Bruce** firmware. Resolved: say **zbruceli MeshCore**.
+- **"backup"** was used for a **Flash image**, a **Config export**, and Launcher's `/bkp` partition copies. Resolved: always name which one.
+- **"companion"** meant two things: the MeshCore phone app/companion firmware (BLE link), and the charter's "infrastructure companion" (an offline homelab reference app). Resolved: say **MeshCore companion app**, or **infrastructure reference** for the lab app idea.
+- **"spiffs"** is both a filesystem type and the default partition label; Launcher labels LittleFS partitions `spiffs` too. Resolved: say "label `spiffs`" or "SPIFFS filesystem" explicitly.
