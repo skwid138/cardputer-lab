@@ -5,23 +5,21 @@ against Espressif's implementation, not against a writer of our own. All content
 
     uv run python tests/fixtures/make_fixtures.py --spiffsgen /path/to/spiffsgen.py
 
-spiffsgen.py comes from ESP-IDF v4.4.7
-(commit 38eeba213aa695aabfd6d89aa9f5078dbe5a94c3) (the IDF inside arduino-esp32 2.0.17, which
-zbruceli MeshCore v0.5.0 builds with). Its expected SHA-256 is pinned below. The flags
-match that build's sdkconfig: 256-byte pages, 4 KiB blocks, 32-byte names, 4-byte
-metadata, magic with length, unaligned object index tables.
+spiffsgen.py comes from ESP-IDF v4.4.7 (commit 38eeba213aa695aabfd6d89aa9f5078dbe5a94c3),
+the IDF inside arduino-esp32 2.0.17, which zbruceli MeshCore v0.5.0 builds with. Its SHA-256
+and flags are pinned in ``cardlab.spiffsgen`` and match that build's sdkconfig: 256-byte
+pages, 4 KiB blocks, 32-byte names, 4-byte metadata, magic with length, unaligned object
+index tables.
 """
 
 import argparse
-import hashlib
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from cardlab import spiffsgen
 from cardlab.ed25519 import expand_seed, public_key_from_expanded
 
-SPIFFSGEN_SHA256 = "5779792a4d98a12383233267511735769a201b5c2c79b582186a40c22b7c6466"
 FIXTURES = Path(__file__).parent
 SMALL = 64 * 1024
 LAUNCHER_DATA = 0x70000  # the data-partition size Launcher 3.0.0 creates; the migration target
@@ -54,45 +52,27 @@ def meshcore_node_files() -> dict[str, bytes]:
     }
 
 
-def build(spiffsgen: Path, files: dict[str, bytes], output: Path, image_size: int) -> None:
+def build(script: Path, files: dict[str, bytes], output: Path, image_size: int) -> None:
+    """Pack ``files`` with spiffsgen via cardlab's pinned wrapper, which verifies the result."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name, content in files.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                str(spiffsgen),
-                str(image_size),
-                str(root),
-                str(output),
-                "--page-size",
-                "256",
-                "--block-size",
-                "4096",
-                "--obj-name-len",
-                "32",
-                "--meta-len",
-                "4",
-                "--use-magic",
-                "--use-magic-len",
-            ],
-            check=True,
-        )
+        output.unlink(missing_ok=True)  # regenerating is the point of this script
+        spiffsgen.pack(script, root, image_size, output)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--spiffsgen", type=Path, required=True)
     args = parser.parse_args()
-    digest = hashlib.sha256(args.spiffsgen.read_bytes()).hexdigest()
-    if digest != SPIFFSGEN_SHA256:
-        sys.exit(f"spiffsgen.py SHA-256 {digest} does not match the pinned {SPIFFSGEN_SHA256}")
-    for name, files, size in fixture_specs():
-        build(args.spiffsgen, files, FIXTURES / name, size)
+    try:
+        for name, files, size in fixture_specs():
+            build(args.spiffsgen, files, FIXTURES / name, size)
+    except spiffsgen.SpiffsgenError as error:
+        sys.exit(str(error))
 
 
 def fixture_specs() -> list[tuple[str, dict[str, bytes], int]]:

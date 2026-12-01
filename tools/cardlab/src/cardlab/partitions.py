@@ -126,18 +126,39 @@ def parse_partition_table(blob: bytes, *, flash_size: int | None = None) -> Part
     return PartitionTable(partitions, md5_valid, problems)
 
 
+_SECTOR = 0x1000
+_FIRST_PARTITION_OFFSET = TABLE_OFFSET + 0x1000  # bootloader + table occupy 0x0-0x8FFF
+
+
+def _is_ota_app(p: Partition) -> bool:
+    return p.type == 0x00 and 0x10 <= p.subtype <= 0x1F
+
+
 def _layout_problems(partitions: list[Partition], flash_size: int | None) -> list[str]:
+    """Structural rules, mirroring M5Launcher 3.0.0's launcherPartitionValidate
+    (src/partition_table_model.cpp:274-340 @ 4b06de6), so cardlab rejects what Launcher would.
+    """
     problems = []
     for p in partitions:
+        name = p.label or f"entry at 0x{p.offset:x}"
+        if not p.label:
+            problems.append(f"partition at 0x{p.offset:x} has an empty label")
+        if p.size == 0:
+            problems.append(f"partition '{name}' has zero size")
+        if p.offset % _SECTOR or p.size % _SECTOR:
+            problems.append(f"partition '{name}' offset or size is not 4 KiB aligned")
+        if p.offset < _FIRST_PARTITION_OFFSET:
+            problems.append(f"partition '{name}' overlaps the bootloader or partition table area")
         if p.type == 0x00 and p.offset % _APP_ALIGNMENT:
-            problems.append(f"app partition '{p.label}' is not 64 KiB aligned")
+            problems.append(f"app partition '{name}' is not 64 KiB aligned")
         if flash_size is not None and p.end > flash_size:
-            problems.append(f"partition '{p.label}' extends beyond the end of flash")
+            problems.append(f"partition '{name}' extends beyond the end of flash")
     ordered = sorted(partitions, key=lambda p: p.offset)
     for previous, current in itertools.pairwise(ordered):
         if current.offset < previous.end:
             problems.append(f"partition '{current.label}' overlaps '{previous.label}'")
-    labels = [p.label for p in partitions]
-    for label in sorted({label for label in labels if labels.count(label) > 1}):
-        problems.append(f"duplicate partition label '{label}'")
+    for i, a in enumerate(partitions):
+        for b in partitions[i + 1 :]:
+            if a.label and a.label == b.label and not (_is_ota_app(a) or _is_ota_app(b)):
+                problems.append(f"duplicate partition label '{a.label}'")
     return problems

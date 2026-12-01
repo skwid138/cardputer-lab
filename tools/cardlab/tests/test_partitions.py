@@ -79,3 +79,35 @@ def test_truncated_table_after_valid_entry_is_reported() -> None:
 def test_short_input_is_truncated_not_erased() -> None:
     with pytest.raises(PartitionTableError, match="truncated"):
         parse_partition_table(b"\xff" * 100)
+
+
+# Launcher 3.0.0 launcherPartitionValidate (src/partition_table_model.cpp:274-340 @ 4b06de6)
+# rejects these layouts; the parser reports them the same way.
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        (Entry(1, 0x82, 0x7000, 0x2000, "low"), "bootloader or partition table"),
+        (Entry(1, 0x82, 0x20800, 0x1000, "unaligned"), "not 4 KiB aligned"),
+        (Entry(1, 0x82, 0x20000, 0x1800, "oddsize"), "not 4 KiB aligned"),
+        (Entry(1, 0x82, 0x20000, 0x0, "empty"), "zero size"),
+        (Entry(1, 0x82, 0x20000, 0x1000, ""), "empty label"),
+        (Entry(1, 0x82, 0x7FF000, 0x2000, "tail"), "beyond the end of flash"),
+    ],
+)
+def test_rejects_layouts_launcher_rejects(entry: Entry, expected: str) -> None:
+    table = parse_partition_table(partition_table([entry]), flash_size=0x800000)
+    assert any(expected in p for p in table.problems), table.problems
+
+
+def test_duplicate_labels_are_allowed_only_between_ota_apps() -> None:
+    apps = [Entry(0, 0x10, 0x10000, 0x10000, "same"), Entry(0, 0x11, 0x20000, 0x10000, "same")]
+    assert parse_partition_table(partition_table(apps)).problems == []
+    data = [Entry(1, 0x82, 0x10000, 0x1000, "same"), Entry(1, 0x83, 0x20000, 0x1000, "same")]
+    assert any("duplicate" in p for p in parse_partition_table(partition_table(data)).problems)
+
+
+def test_default_8mb_layout_satisfies_every_rule() -> None:
+    table = parse_partition_table(partition_table(default_8mb_entries()), flash_size=0x800000)
+    assert table.problems == []

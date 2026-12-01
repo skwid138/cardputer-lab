@@ -1,0 +1,369 @@
+# M5Launcher migration: resident MeshCore plus one guest (Cardputer ADV)
+
+> **Status: DRAFT.**
+> - The tooling and gates are tested offline: `tools/cardlab`, plus bats tests for `tools/recovery`.
+> - **No step below has run on hardware yet.**
+> - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time.
+> - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
+
+**Owner decisions (2026-11-30):**
+- **Layout (Option A):** MeshCore keeps its data in a dedicated 448 KiB (0x70000) SPIFFS partition named `mcdata`.
+- **First guest:** ESP32 Bit Pirate v1.8.
+- **Packing:** the identity is repacked with Espressif's `spiffsgen.py`.
+- **Rehearsal first:** a disposable identity, including a real full-image rollback, before the real identity moves.
+
+Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]** needs physical validation.
+
+## Why this layout works
+
+- **How firmwares find their data [V]:**
+  - zbruceli MeshCore mounts the **first SPIFFS-subtype entry in partition-table order**, whatever its label (`SPIFFS.begin()` with no label).
+    - ESP-IDF v4.4.7 `esp_spiffs.c:163-166` calls `esp_partition_find_first`.
+    - `partition.c` builds its list in table-entry order.
+  - Launcher 3.0.0 keeps its table sorted by offset (`partition_table_model.cpp`), so in practice that is also the lowest offset.
+    - `pgate` requires **both** first-in-table-order and lowest-offset, so a later re-sort cannot change which partition MeshCore mounts.
+  - Bit Pirate, Bruce and Meshtastic mount the partition **labelled `spiffs`** (LittleFS).
+  - So a renamed MeshCore partition at the head of the table stays MeshCore's, and guests get their own `spiffs`.
+  - Sources: the research notes behind #9; [identity runbook](meshcore-identity-backup.md) sources [3][4].
+- **Capacity [V]:** even at its own caps (96 messages, 100 contacts, 8 channels, blobs), MeshCore's worst case uses about 31% of 448 KiB.
+- **Flash [V]:** Launcher leaves 0x690000.
+
+  | Component | Size |
+  |---|---|
+  | MeshCore app | 0x170000 |
+  | `mcdata` | 0x70000 |
+  | Bit Pirate app | about 0x3F0000 |
+  | Bit Pirate `spiffs` | 0x70000 |
+  | **Total** | **6.19 of 6.56 MiB** |
+
+  - Bit Pirate's image declares a 0x3E0000 `spiffs` with no payload. Launcher 3.0.0 sizes such a partition at 0x70000.
+
+## Rules while Launcher is installed
+
+- **Keep MeshCore installed.** Never delete it, and never delete *all* apps.
+- **Never choose "Remove … data"** in Launcher. With no apps, or through that option, Launcher drops every data partition not named `spiffs`, including `mcdata`.
+- **No guest that mounts SPIFFS without a label** (for example Marauder). It would mount `mcdata`.
+- **Don't rely on Launcher's `/bkp` backups for `mcdata`.** Renamed partitions keep stale backup links, and `/bkp` has no integrity checks.
+- **Installing Launcher erases NVS.** BLE bonds are lost; re-pair the phone app afterwards.
+
+## Radio, Cap and antenna
+
+- **The rehearsal (Stages 1–6) runs with the Cap removed. No RF at all.**
+  - Without the radio, zbruceli MeshCore still boots, loads or creates its identity and runs its UI.
+  - It neither receives nor transmits (`src/main.cpp:265-308` @ `a06ed3a`) [V].
+- **All download-mode steps** (reads and writes) are done **with the Cap removed**, as M5's Mesh Kit guidance recommends [S].
+- **Attach or remove the Cap only while unpowered:** switch the Cardputer off and unplug USB first.
+- **Before any step that transmits** (the Stage 7 checklist, and Stage 8 steps 8g and 8h):
+  - attach the Cap **with an antenna connected**; never let the radio run without one;
+  - power on, and in MeshCore's settings **confirm the frequency is inside 902–928 MHz** (the US preset the real node uses) before sending anything;
+  - keep test traffic to the checklist's few messages.
+  - The 915 MHz RP-SMA antenna is preferred. The kit antenna (labelled 868 MHz) works with some loss [I].
+- **Remove the Cap again, while unpowered,** before the next download-mode step.
+
+## Pinned artifacts
+
+| Artifact | File | SHA-256 | Where |
+|---|---|---|---|
+| Launcher 3.0.0 | `Launcher-m5stack-cardputer.bin` | `de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee` | flashed from the Mac |
+| zbruceli MeshCore v0.5.0 | `meshcore-cardputer-v0.5.0.bin` | `f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676` | SD |
+| ESP32 Bit Pirate v1.8 | `bit_pirate_18_cardputer-adv.bin` | `822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` | SD |
+| `spiffsgen.py` (ESP-IDF `38eeba2`) | `spiffsgen.py` | `5779792a4d98a12383233267511735769a201b5c2c79b582186a40c22b7c6466` | the Mac (owner runs it) |
+
+## Session setup (every session)
+
+Use the identity runbook's [session setup](meshcore-identity-backup.md#session-setup-every-session-including-restores), then:
+
+```sh
+FW="$REPO/.cache/firmware"
+LAUNCHER="$FW/launcher-3.0.0/Launcher-m5stack-cardputer.bin"
+P0="$BK/PREMIGRATION_DIR_NAME"
+```
+
+- **`P0`** is the verified pre-migration read. It holds `flash.bin`, `SHA256SUMS` and `mac.txt`, and is the rollback image for the rehearsal.
+- **`P1`** (Stage 8a) replaces it for the real migration.
+- **`BK`:** set it in the runbook's setup to wherever your backups live.
+
+## Stage 0: prerequisites
+
+1. **Done 2026-11-30:**
+   - MAC recorded.
+   - Security state checked (secure boot and flash encryption disabled).
+   - Fresh pre-migration read taken, and `verify-flash` matched it.
+   - `cardlab verify` and `compare` against the original backup both pass.
+2. **Fetch and check the artifacts** (read-only):
+
+   ```sh
+   mkdir -p "$FW/launcher-3.0.0" "$FW/bit-pirate-v1.8" "$FW/zbruceli-v0.5.0"
+   gh release download 3.0.0 --repo bmorcelli/Launcher --pattern 'Launcher-m5stack-cardputer.bin' --dir "$FW/launcher-3.0.0" --clobber
+   gh release download v1.8 --repo geo-tp/ESP32-Bit-Pirate --pattern 'bit_pirate_18_cardputer-adv.bin' --dir "$FW/bit-pirate-v1.8" --clobber
+   gh release download v0.5.0 --repo zbruceli/meshcore_cardputer --pattern 'meshcore-cardputer-v0.5.0.bin' --dir "$FW/zbruceli-v0.5.0" --clobber
+   (cd "$FW" && shasum -a 256 launcher-3.0.0/Launcher-m5stack-cardputer.bin bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin zbruceli-v0.5.0/meshcore-cardputer-v0.5.0.bin)
+   ```
+
+   *Expect:* the three digests in the table above.
+3. **Get `spiffsgen.py`** for Stages 6 and 8 (the owner runs it):
+
+   ```sh
+   curl -fsSL -o /tmp/spiffsgen-v4.4.7.py https://raw.githubusercontent.com/espressif/esp-idf/38eeba213aa695aabfd6d89aa9f5078dbe5a94c3/components/spiffs/spiffsgen.py
+   ```
+
+4. **Prepare the SD card (WRITE to the SD card; needs approval).** With the card mounted on the Mac:
+
+   ```sh
+   SD=/Volumes/CARDPUTER
+   touch "$SD/.metadata_never_index"
+   mkdir -p "$SD/firmware/zbruceli-meshcore/v0.5.0" "$SD/firmware/bit-pirate/v1.8"
+   /bin/cp -X "$FW/zbruceli-v0.5.0/meshcore-cardputer-v0.5.0.bin" "$SD/firmware/zbruceli-meshcore/v0.5.0/"
+   /bin/cp -X "$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" "$SD/firmware/bit-pirate/v1.8/"
+   dot_clean -m "$SD"
+   (cd "$SD/firmware" && shasum -a 256 zbruceli-meshcore/v0.5.0/meshcore-cardputer-v0.5.0.bin bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin)
+   diskutil eject "$SD"
+   ```
+
+   - *Expect:* the two SD digests match the table.
+   - No `._*` files are left behind; Launcher would list them as installable binaries.
+   - **`/bin/cp`** is macOS's own `cp`, used deliberately: GNU coreutils' `cp`, if it comes first on `PATH`, has no `-X`.
+   - `dot_clean` reporting that it cannot enter `.Spotlight-V100` is expected: macOS protects that folder, and it holds no firmware files.
+   - **Done 2026-12-01** on the lab card (`disk4`, 15.5 GB, MBR/FAT32): both digests matched and no AppleDouble files remained.
+   - Turning Spotlight indexing fully off for the card needs `sudo mdutil -i off`; that's your call.
+
+## Rehearsal (disposable identity)
+
+### Stage 1: install Launcher (WRITE)
+
+Put the device in download mode (runbook L1 step 1; Cap removed). Take a fresh safety read, then write Launcher only if the gate passes. **`RB` names the rollback backup: `P0` in the rehearsal.**
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+RB="$P0"
+B="$RB"
+IMG="$RB/flash.bin"
+P="$BK/$(date +%Y%m%d-%H%M%S)-stage1"
+mkdir -m 700 "$P"
+esp read-flash 0 ALL "$P/flash-current.bin"
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHER" | shasum -a 256 -c && rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$LAUNCHER"
+```
+
+- *Expect:* `…: OK`, then `GATE-OK`, then esptool's write and its automatic verification.
+- **What `rgate` proves first:**
+  - it's this device;
+  - security is off;
+  - the safety read is complete and matches the flash;
+  - the rollback image `P0` still verifies.
+- **Then:** power off, insert the SD card, power on. *Expect:* the Launcher menu [HW].
+
+### Stages 2–4: on the device (no host writes)
+
+**2. Install MeshCore from SD:** Launcher → SD → `firmware/zbruceli-meshcore/v0.5.0/…`.
+- Boot it and **complete onboarding with a disposable name**, choosing the US region preset.
+- Note the disposable **My ID**.
+- With the Cap removed, nothing is transmitted, even after onboarding.
+
+**3. Partition Manager:** rename MeshCore's `spiffs` to **`mcdata`**. Boot MeshCore again.
+- *Expect:* the **same** disposable ID, and no onboarding.
+- This shows the label-free mount found `mcdata` [HW].
+
+**4. Install Bit Pirate from SD.** Boot it and use a storage feature once (for example, save a profile), so it formats its own LittleFS `spiffs`.
+- Switch **MeshCore → Bit Pirate → MeshCore three times**.
+- *Expect:* MeshCore's ID never changes, and Bit Pirate's saved item persists [HW].
+- *Optional research timing* (issue #9): time a Partition Manager backup and restore of Bit Pirate's `spiffs` to SD.
+
+### Stage 5: read the rearranged device (read-only)
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+R1="$BK/$(date +%Y%m%d-%H%M%S)-rehearsal-layout"
+mkdir -m 700 "$R1"
+esp read-flash 0 ALL "$R1/flash-current.bin"
+esp verify-flash 0x0 "$R1/flash-current.bin"
+cardlab table show "$R1/flash-current.bin" > "$R1/table.json"
+jq -r '.partitions[] | "\(.label) \(.type)/\(.subtype) \(.offset) \(.size)"' "$R1/table.json"
+cardlab image verify "$R1/flash-current.bin" --expect-pubkey-prefix XXXXXXXX > "$R1/verify.json"
+```
+
+- **Replace `XXXXXXXX`** with the disposable My ID prefix.
+- *Expect:*
+  - `mcdata` is the lowest-offset `data/spiffs` partition, size `0x70000`;
+  - Bit Pirate's `spiffs` shows as `littlefs` in `verify.json`;
+  - verify ends with `passed` [HW].
+
+### Stage 6: prove the packing path with the disposable identity
+
+Extract, repack with Espressif's tool, check, then write the repacked volume back over `mcdata`. Every secret file stays in a 0700 directory outside the repository.
+
+```sh
+X="$BK/$(date +%Y%m%d-%H%M%S)-rehearsal-pack"
+mkdir -m 700 "$X"
+cardlab image extract-spiffs "$R1/flash-current.bin" --partition mcdata --output "$X/files"
+cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from "$X/files" --size 0x70000 --output "$X/mcdata.spiffs.bin"
+cardlab spiffs verify "$X/mcdata.spiffs.bin" --against "$R1/flash-current.bin" --partition mcdata --expect-size 0x70000
+```
+
+- *Expect:* `extract-spiffs` reports the file count; `pack` reports `matches_source: true`; `verify` ends with `passed`.
+- **The owner runs `spiffs pack`.**
+
+**WRITE (needs approval):** device still in download mode.
+
+```sh
+B="$P0"
+P="$R1"
+SRC="$P/flash-current.bin"
+SRCPART=mcdata
+PART=mcdata
+PARTSIZE=0x70000
+VOL="$X/mcdata.spiffs.bin"
+pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
+```
+
+- **What `pgate` proves first:**
+  - it's this device, and security is off;
+  - `R1` still matches the flash (it is the rollback point);
+  - the table is valid for 8 MiB flash, using Launcher's rules: aligned, in bounds, clear of the bootloader and table area, no overlaps;
+  - `mcdata` is the first **and** lowest-offset SPIFFS partition, exactly `PARTSIZE`;
+  - the volume is exactly `PARTSIZE` and holds exactly `mcdata`'s files.
+- **Source binding:** in the rehearsal, `SRC` must be `$P/flash-current.bin`, the device's own current contents. So the identity written back is the one already on it.
+- **Then power-cycle and boot MeshCore.** *Expect:* the same disposable ID, the inbox, no onboarding. This proves MeshCore accepts a spiffsgen-packed volume [HW].
+
+### Stage 7: exercise the full-image rollback (WRITE)
+
+Restore `P0` exactly as a real recovery would (runbook R1):
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+B="$P0"
+IMG="$P0/flash.bin"
+P="$BK/$(date +%Y%m%d-%H%M%S)-rollback"
+mkdir -m 700 "$P"
+esp read-flash 0 ALL "$P/flash-current.bin"
+cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
+rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
+```
+
+- *Expect:* `compare` ends with `FAILED`. That is expected, because the layouts differ. Then `GATE-OK` and a verified write.
+- **Power-cycle** (Cap still removed). *Expect:* standalone MeshCore with the **real** My ID, and no onboarding.
+- **Prepare the radio:** switch off and unplug, attach the Cap with an antenna, then power on. Confirm the frequency is inside 902–928 MHz (see [Radio, Cap and antenna](#radio-cap-and-antenna)).
+- **Run the runbook's [verification checklist](meshcore-identity-backup.md#verification-checklist-after-any-restore-or-migration) with the T114:**
+  - same My ID;
+  - DMs delivered both ways;
+  - the private channel works [HW].
+- **Then** switch off, unplug, and remove the Cap.
+
+## Real migration
+
+Run this only after the rehearsal succeeded, including the Stage 7 rollback. The Cap is removed and the device powered off unless a step says otherwise.
+
+**8a. Take a fresh read, `P1` (read-only).**
+- Follow runbook L1 into a new directory. That writes `flash.bin`, `SHA256SUMS`, `mac.txt` and `verify.json`, with `macrec`, `security_ok` and `verify-flash`.
+- Then compare it with `P0`:
+
+  ```sh
+  P1="$BK/P1_DIR_NAME"
+  cardlab image compare "$P0/flash.bin" "$P1/flash.bin"
+  ```
+
+  *Expect:* `passed`. Only messages and contacts may differ.
+- **From here on `P1` is both the identity source and the rollback image.**
+
+**8b. Extract, pack and verify the real identity** (host only; the owner runs `pack`):
+
+```sh
+X="$BK/$(date +%Y%m%d-%H%M%S)-migration-pack"
+mkdir -m 700 "$X"
+cardlab image extract-spiffs "$P1/flash.bin" --partition spiffs --output "$X/files"
+cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from "$X/files" --size 0x70000 --output "$X/mcdata.spiffs.bin"
+cardlab spiffs verify "$X/mcdata.spiffs.bin" --against "$P1/flash.bin" --partition spiffs --expect-size 0x70000
+```
+
+*Expect:* `matches_source: true`, and `verify` ends with `passed`.
+
+**8c. Install Launcher (WRITE, needs approval).** Download mode, Cap removed:
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+RB="$P1"
+B="$RB"
+IMG="$RB/flash.bin"
+P="$BK/$(date +%Y%m%d-%H%M%S)-stage8c"
+mkdir -m 700 "$P"
+esp read-flash 0 ALL "$P/flash-current.bin"
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHER" | shasum -a 256 -c && rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$LAUNCHER"
+```
+
+**8d. Rebuild the layout on the device** (no host writes; Cap removed):
+1. Install MeshCore from SD. **Boot it once and stop at the onboarding screen. Do not complete onboarding.**
+   - That first boot formats its new partition with a throwaway identity, so the partition holds valid SPIFFS.
+   - Without onboarding (and without the Cap) nothing is ever transmitted.
+2. Power off. In Launcher's Partition Manager, rename `spiffs` to **`mcdata`**.
+3. Install Bit Pirate from SD. It doesn't need to be run yet.
+
+**8e. Read the rearranged device (read-only):**
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+R2="$BK/$(date +%Y%m%d-%H%M%S)-migration-layout"
+mkdir -m 700 "$R2"
+esp read-flash 0 ALL "$R2/flash-current.bin"
+esp verify-flash 0x0 "$R2/flash-current.bin"
+cardlab table show "$R2/flash-current.bin" > "$R2/table.json"
+jq -r '.partitions[] | "\(.label) \(.type)/\(.subtype) \(.offset) \(.size)"' "$R2/table.json"
+cardlab image verify "$R2/flash-current.bin" > "$R2/verify.json"
+```
+
+- *Expect:* `mcdata` is the first and lowest-offset `data/spiffs` entry, size `0x70000`, and verify ends with `passed`.
+- No prefix check here: this is the throwaway identity.
+
+**8f. Write the real identity (WRITE, needs approval):**
+
+```sh
+B="$P1"
+P="$R2"
+SRC="$P1/flash.bin"
+SRCPART=spiffs
+PART=mcdata
+PARTSIZE=0x70000
+VOL="$X/mcdata.spiffs.bin"
+pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
+```
+
+**Source binding:** in the migration, `SRC` must be `$B/flash.bin`. That is the checksum-verified `P1` read whose `mac.txt` matches the connected device. No other device's backup, and no other file, can be written.
+
+**8g. Check the identity without radio, then take a read.**
+- Power-cycle and boot MeshCore (Cap removed). *Expect:* the **real** My ID, the inbox, and no onboarding.
+- Then, in download mode:
+
+  ```sh
+  PORT=/dev/cu.usbmodemXXXX
+  R3="$BK/$(date +%Y%m%d-%H%M%S)-migrated"
+  mkdir -m 700 "$R3"
+  esp read-flash 0 ALL "$R3/flash-current.bin"
+  esp verify-flash 0x0 "$R3/flash-current.bin"
+  cardlab image verify "$R3/flash-current.bin" --expect-pubkey-prefix XXXXXXXX > "$R3/verify.json"
+  ```
+
+- **Replace `XXXXXXXX`** with the real My ID prefix. *Expect:* `passed`. `R3` is the new rollback point for the Launcher layout.
+
+**8h. Prove it on the mesh.**
+- **Prepare the radio:** unpowered, attach the Cap with an antenna; power on; confirm 902–928 MHz.
+- Run the runbook's verification checklist with the T114.
+- Switch to Bit Pirate and back three times, then repeat the identity check.
+- Finally switch off, unplug, and remove the Cap before any further download-mode work.
+
+## Acceptance
+
+- The identity check passes after the migration and again after three guest switches.
+- The guest's data persists across switches.
+- **The rollback was exercised for real** (Stage 7) and restored the real identity.
+- No secret material was printed, committed or written inside the repository.
+- Any co-install policy is recorded (as an ADR only if it passes the three gates).
+
+## If something goes wrong
+
+| Symptom | Action |
+|---|---|
+| A gate prints no `GATE-OK`/`PGATE-OK` | Fix the reason it names; nothing was written |
+| MeshCore shows onboarding after a write | **Don't complete it.** Power off, then run the Stage 7 rollback with the latest verified read |
+| Launcher doesn't see the SD card (Launcher #460) | Try another card or reformat as FAT32/MBR; nothing on flash changed |
+| Power lost during a Launcher partition-table write; device boot-loops | Manual download mode, then the Stage 7 rollback |
+| Bit Pirate or another guest overwrote `mcdata` | Stage 7 rollback, then review the guest against the rules above |
+
+Every rollback writes a verified full image of this device (`rgate`), so the device always returns to a known state.

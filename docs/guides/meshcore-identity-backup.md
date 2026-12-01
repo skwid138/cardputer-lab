@@ -319,7 +319,7 @@ rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0
 rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
 ```
 
-**R3: into an M5Launcher layout.** A hypothesis only [HW]: resize Launcher's data partition to exactly `0x180000`, then write the SPIFFS image at its new offset. This is being designed and tested under issues [#5](https://github.com/skwid138/cardputer-lab/issues/5) and [#9](https://github.com/skwid138/cardputer-lab/issues/9). **Untested.**
+**R3: into an M5Launcher layout.** Superseded by the [M5Launcher migration guide](m5launcher-migration.md): the identity is repacked into a dedicated 0x70000 `mcdata` partition with Espressif's `spiffsgen.py`, then written behind `pgate`. **Not yet run on hardware.**
 
 **After any restore:**
 - esptool v5 verifies every write automatically [V] [9].

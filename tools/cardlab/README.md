@@ -1,6 +1,6 @@
 # cardlab
 
-Offline, read-only tools for the cardputer-lab Cardputer. The first commands check a full flash image of the Cardputer before any firmware change ([issue #3](https://github.com/skwid138/cardputer-lab/issues/3)).
+Offline tools for the cardputer-lab Cardputer. They check full flash images before any firmware change ([#3](https://github.com/skwid138/cardputer-lab/issues/3)) and move MeshCore node data during the M5Launcher migration ([#5](https://github.com/skwid138/cardputer-lab/issues/5)). Nothing here writes to a device or SD card.
 
 ## Run
 
@@ -28,6 +28,29 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - every SPIFFS partition readable in the first read is still mountable in the second;
     - the MeshCore identity file is unchanged.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
+
+### Migration commands
+
+These support the [M5Launcher migration](../../docs/guides/m5launcher-migration.md).
+
+```sh
+uv run cardlab image extract-spiffs IMAGE --partition spiffs --output /private/dir/files
+uv run cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from /private/dir/files --size 0x70000 --output /private/dir/mcdata.spiffs.bin
+uv run cardlab spiffs verify /private/dir/mcdata.spiffs.bin --against IMAGE --partition spiffs --expect-size 0x70000
+uv run cardlab table show TABLE_DUMP_OR_IMAGE
+```
+
+- **`image extract-spiffs`** writes a partition's files into a **new** 0700 directory (files 0600).
+  - It refuses destinations inside a git work tree, damaged volumes, and unsafe or colliding file names.
+  - It removes partial output if a write fails.
+- **`spiffs pack`** runs Espressif's `spiffsgen.py` only if its SHA-256 matches the pinned ESP-IDF v4.4.7 copy, using arduino-esp32 2.0.17's SPIFFS settings.
+  - It reads the result back and deletes it unless every file matches.
+- **`spiffs verify`** passes only when the volume:
+  - has the expected size, valid magic and no damage;
+  - holds exactly the source partition's files and contents;
+  - has an unchanged, self-consistent identity.
+- **`table show`** prints a partition table, with numeric offsets for scripts, from a raw dump of 0x8000–0x8FFF or from a full image.
+- **`image verify`** also accepts Launcher layouts. A guest's LittleFS (or an erased partition) in a SPIFFS-subtype partition is reported, not failed.
 
 ## Output contract
 
