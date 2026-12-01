@@ -1,0 +1,228 @@
+# Guest environments under M5Launcher: research findings (B8, #9)
+
+The durable findings of the 2026-12-01 guest-environment research.
+- **Models and outputs:** [`research/guest-environments/`](../../research/guest-environments/README.md).
+- **Status:** research. Nothing here is an approved architecture or a hardware-validated guarantee.
+- **Protocol P is the preferred research candidate.** It is not approved, and it is not hardware-validated.
+- **Two caveats from the 2026-12-01 model review:**
+  - P's safety **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
+  - It also depends on an **SD-durability assumption**.
+  - See [Model hardening](#model-hardening-2026-12-01-review).
+- **Labels:**
+  - **[V]** verified in a cited primary source, or measured by the stated command;
+  - **[I]** inference;
+  - **[HW]** needs physical validation;
+  - **[?]** unresolved;
+  - **[model]** a result of the host model. It describes the protocol *as modelled*, not silicon.
+
+## Background
+
+A **guest environment** is a firmware that Launcher installs into one shared app slot. The guest's data and `nvs` are swapped in from, and captured back to, the SD card.
+- **The switch transaction** has to make sure a guest only ever runs on its own complete image and data, and that nothing a guest wrote is lost.
+- **Two protocols are compared:**
+  - **design D:** the first design study, 2026-11-30;
+  - **protocol P:** the fix proposed below.
+
+### Boot facts the analysis stands on [V]
+
+- **Launcher's keyboot** (myLibBuilder `launcher_keyboot` `0e6e513d`, `bootloader_start.c:125-165`):
+  - It boots Launcher (the `test` app) only on a power-on-class reset (reason 0x01), or on a deep-sleep wake.
+  - If `LauncherOnKey` is configured, it boots Launcher only while that key is held.
+  - Every other reset boots the app selected in otadata.
+- **ESP-IDF's fallback** (v5.5.4 `bootloader_utility.c:594-626`): when the selected OTA app is invalid, it tries lower slots, then higher slots, then the test app. **Any valid OTA app, such as a resident, wins over Launcher.**
+- **Image validation** (`esp_image_format.c:205,225`): every boot checks the magic byte, segments, checksum and appended SHA-256. **With a JTAG debugger attached, the checksum and SHA-256 are skipped.**
+- **NOR programming only clears bits** [I]:
+  - 0xFF→0xE9 and 0xE9→0x00 clear disjoint bit sets.
+  - A torn enable or a torn disable therefore can never produce 0xE9 from the other direction.
+  - The magic-byte check is exact, so a single-byte program works as an atomic bootability switch.
+
+## Finding 1: design D lets the incoming guest run before the switch is committed
+
+- **The gap [V code; model]:** design D makes the incoming guest bootable at step 10, but writes the ACTIVE record only at step 12.
+- **Who boots the guest in that gap** (stock keyboot):
+  - every non-power-on reset (panic, watchdog, brown-out ISR, USB reset, deep-sleep wake with DDLB);
+  - with `LauncherOnKey` configured, also every power-on without the key.
+
+  The guest then writes data normally.
+- **Result:** at depth 4, the model records thousands of schedules in which a guest wrote while the record said STAGED or STAGING ([counterexamples](../../research/guest-environments/results/counterexamples.md), §4).
+- **If a torn record write always reads invalid:** D loses nothing (exhaustive search to 5 faults) [model].
+- **If an interrupted record program can read valid on some boots and invalid on others** (a "marginal" program; an adversarial assumption [I][HW]):
+  - D re-stages over the guest's writes (INV3);
+  - or it boots a guest on torn `nvs` (INV1).
+  - Each needs only 2–3 faults.
+  - In 100k random runs with up to 12 faults, **312 runs** violated INV1 or INV3 [model].
+- **D also mis-reconciles in three other ways** [model/I]:
+  - Its "record seq < SD seq ⇒ a full image was restored" rule fires after an ordinary interrupted capture.
+  - A "fresh / erase guest" option after the commit would discard post-commit writes.
+  - Launcher's own boot can alter the staged `nvs` before the guest's first run.
+
+## Finding 2: protocol P closes the window in the model
+
+**Rules:**
+- Commit (ACTIVE) **before** the image can boot.
+- Disable the outgoing image **before** capturing its data.
+- After the commit, touch only one byte.
+
+**Switch A→B:**
+
+| # | Step |
+|---|---|
+| P0 | **Precheck.** Refuse if a debugger is attached, or if the image has no appended SHA-256. Pre-verify B's generation |
+| P1 | Write **LEAVING(A→B)** to the other record slot, then read it back |
+| P3 | **Disable A:** program its magic byte 0xE9→0x00. A single-byte program; no erase |
+| P4 | **Reuse or capture.** Reuse a committed generation equal to A's live data, or capture a new one. Read it back, verify it, commit it on SD |
+| P5 | Write **STAGING(A@g′ → B@h)** |
+| P6 | **Stage B, unit by unit.** Write sector 0 with the magic left at 0xFF, then the body, data and `nvs`. **Skip a unit only if its content hash matches the target** |
+| P6′ | **G3c:** before the first unit that overwrites A's data, re-verify g′. If it's unreadable while A's data is still live, capture again and re-point STAGING (added 2026-12-01, see [Model hardening](#model-hardening-2026-12-01-review)) |
+| P7 | *(residents only)* Write otadata → B's slot |
+| P8 | Write **ACTIVE(B@h)**: the commit |
+| P9 | **Enable B:** program its magic 0xFF→0xE9, then verify the image |
+
+**Recovery,** first thing on every Launcher boot, before any other write:
+1. **RP:** re-program the authoritative record **in place**.
+2. **Scrub:** erase the other slot if it doesn't read valid.
+3. Resume according to the state:
+   - **ACTIVE** with enable pending → P9 only; **never touch data**.
+   - **LEAVING** → P3.
+   - **STAGING** → P6.
+   - Target generation unreadable:
+     - if every unit already matches B's manifest hashes, **finish the switch** (G5′);
+     - otherwise roll back by rolling forward to A@g′.
+
+**Model results** [model; [`deep-runs.txt`](../../research/guest-environments/results/deep-runs.txt)]:
+
+| Configuration | Faults | Violations |
+|---|---|---|
+| P, marginal cells | exhaustive to 7 (15,778 nodes) | none |
+| P, target generation corrupted mid-switch | exhaustive to 5 | none (safe refusals only) |
+| P, 3 body blocks, B→A→B | exhaustive to 5 | none |
+| P + resident + B1′ | exhaustive to 6 | none |
+| P, three configurations × 100k random runs, ≤ 12 faults | — | none (safe stops only) |
+| P (hardened), any one generation unreadable | exhaustive to 5; 100k random | none |
+| P (hardened), two generations unreadable | exhaustive to 4 | no data violations; read-only recovery stops when both environments' only copies are lost |
+
+- **Mutants [model]:** each guard was removed in turn, and every non-equivalent removal produced a violation: 15 of 15 originally, plus the three hardening guards (18 of 18).
+  - *Verified-skip* and *scrub* are each equivalent alone, but required together.
+- **Livelock [model]:** P converges if each session gets roughly one 64 KiB unit of progress. D needs a whole uninterrupted staging pass.
+
+## Model hardening (2026-12-01 review)
+
+An independent review of the models raised four items. Details and mutation results are in the [models README](../../research/guest-environments/README.md#changes-since-the-baseline).
+
+### Corrupted generations (item 2)
+
+- **The problem:** the original model let P reuse a capture that had become unreadable, and counted unreadable generations as valid copies.
+- **Why the original runs missed it:** only the switch target could become unreadable in them, so the bug was latent.
+- **With a fault that can make any generation unreadable,** and INV3 counting only readable copies, **P as researched loses writes** [model]:
+  - **Rollback over the target's data:** a target generation becomes unreadable after the target is fully staged. P rolls back, overwriting the only readable copy of the target's data.
+  - **Staging over the outgoing data:** the outgoing capture becomes unreadable before staging overwrites the outgoing data.
+- **The two guards added above (G3c, G5′) plus "verify before reuse" at P4** make P clean with any one unreadable generation (exhaustive to 5 faults; 100k random runs).
+- **With two unreadable generations,** P stops in read-only recovery only when both environments' only copies are gone [model].
+- **Remaining assumptions:**
+  - Rot between G3c's verification and the first overwrite within one session isn't modelled.
+  - A single SD store with no replica can always lose data that exists only there.
+
+### In-place re-programming (item 1): an explicit premise
+
+- **Re-persisting (RP):** P re-programs the authoritative record in place, with identical bytes, to firm up cells that may be marginal.
+- **The original model assumed an interrupted RP can't make a record read worse.** Call this **premise R**. It treated the operation as atomic.
+- **What the sources say:**
+  - The GD25Q64C datasheet only says "data corruption may happen" when a program is interrupted. It sets no limit on re-programming programmed bytes [V].
+  - ESP-IDF's own NVS re-programs already-programmed bitmap words in place on every entry update [V].
+  - Physics makes R plausible: identical data adds charge only to 0-cells [I].
+- **Model results:**
+  - With interrupted *erases* of record slots leaving the old record marginal (the best-founded new fault), P stays clean: exhaustive to 7 faults; to 5 combined with one unreadable generation [model].
+  - **Without premise R, P fails at two faults.** A torn RP degrades ACTIVE, the older STAGING record wins while the guest's magic reads 0xE9, the stock keyboot boots the guest, and Launcher later re-stages over its writes [model].
+- **Premise R must be validated on a sacrificial device, or designed out, before P could be adopted** [HW]. Candidate design-outs: hold-up for in-flight writes, or a redundant commit decision.
+
+### SD durability (item 3): an explicit, unvalidated assumption
+
+- **What the model assumes:** a synced, read-back generation file and an A/B manifest update survive later power cuts.
+- **Why that isn't established:**
+  - FatFs documents that an interrupted write can break the FAT structure [V appnote].
+  - FatFs `f_rename` (ESP-IDF v5.5.4, R0.15) is a non-atomic register-then-remove sequence [V code].
+  - Flash media can corrupt previously written data on power loss [S, by analogy from SSD/MLC sources; no SD-card-specific study found].
+- **What still holds:** P's ordering and the G3c re-verification catch a capture lost *before* the outgoing data is overwritten.
+- **What doesn't:** a committed generation damaged *afterwards* can be lost without a host replica.
+- **Validate** with host fault injection on FatFs, then a power-cut rig on the real card type [HW].
+
+### Crypto model scope (item 4)
+
+- **The crypto model is symbolic,** and its header now says so. It finds (key, nonce) reuse scenarios.
+- **It is not an implementation or a proof.** Implementation would need:
+  - specialist review;
+  - real test vectors;
+  - interoperability tests;
+  - a rehearsed offline recovery.
+
+## Finding 3: bootloader changes
+
+| Layout | Keyboot change needed | Size |
+|---|---|---|
+| No resident, single partition class | **None.** P on the stock keyboot is clean in the model | 0 |
+| Resident app present (today's Option A) | **B1′:** boot Launcher if the record is valid **and** (state ≠ ACTIVE **or** guest magic ≠ 0xE9). Plain B1, which checks the record only, is killed by the model (a resident runs during "ACTIVE + enable pending") | ≈130–200 B [I] |
+
+## Finding 4: what a proof of concept on today's device can and cannot show
+
+- **Option A** (MeshCore resident, stock keyboot): an invalidated guest falls back to **MeshCore, not Launcher** [V fallback order].
+- **That is not evidence for the no-resident invariant.** It only shows that real silicon rejects the invalidated image and that a resident beats Launcher [I].
+- **First safe step: read-only.** Observe which app boots after a non-power-on reset (for example the hard reset after `esptool read-mac`), and record the reset reason.
+- **No destructive proof of concept is authorized.** Physical tests of the bootability switch need a no-resident layout (a sacrificial device, or a later approved layout change).
+
+## Finding 5: SD encryption (recommendation only; symbolic model)
+
+- **Counter-derived schemes fail [model].** Every scheme that derives the per-file key, or the nonce, from a generation number (SD maximum + 1, flash counter + 1, parent + 1) reuses a (key, nonce) pair with different plaintext. That happens in at least two of: an interrupted-capture retry, restoring an older flash image, restoring an older SD backup, branching, and re-enrolment ([`crypto.txt`](../../research/guest-environments/results/crypto.txt)).
+- **Recommended direction:** a per-file key `HKDF(SK, salt = random 32 B, info = context ‖ keyed content tag)`, in **Tink's AES-GCM-HKDF Streaming AEAD layout**, so the host can decrypt with tink-py.
+  - Because the key is bound to the content, even a stuck RNG cannot encrypt two different plaintexts under one (key, nonce) [model].
+  - mbedTLS 3.6.5 in the Launcher libs has GCM with hardware AES, and HKDF is enabled but not yet linked [V sdkconfig].
+- **Scope:**
+  - The model works on **symbolic** labels. It finds reuse scenarios.
+  - It is **not** a cryptographic implementation and **not** a proof.
+  - Any implementation needs:
+    - specialist review;
+    - real test vectors cross-checked against tink-py;
+    - interoperability tests;
+    - a rehearsed offline recovery on synthetic data.
+  - **Do not build a bespoke protocol because the symbolic model passes.**
+
+## Finding 6: Launcher space without losing observability [V size, real builds; function [HW]]
+
+These are measurements of Launcher 3.0.0 (`4b06de69`), built offline. The baseline has 10,144 B free in its 0x150000 slot.
+
+| Lever | Δ flash | Observability |
+|---|---|---|
+| `-flto-partition=one` | **−23,088 B** | Unchanged. The best first lever |
+| newlib-nano with float, plus Launcher's four `%lld` sites patched | **−24,400 B** | Unchanged. Needs a nano libs build plus smoke tests |
+| Both together | **57,792 B free** | Logs and asserts untouched |
+| Fold `coredump` into `test` (environment mode only) | +64 KiB | Loses flash core dumps |
+| Core dump off | −6,960 B flash, −2,824 B RAM | Today's libs produce **working** crash dumps; keep them in dev builds |
+| No `-fstack-protector` | −8,480 B | **Not recommended**: loses stack-smash detection |
+
+- **A development profile** (INFO logs plus the RAM log) still fits, with 22,688 B free, once partition=one and nano+float are applied.
+- **Every destructive gate stays an explicit runtime check** in both profiles, never only an `assert`.
+
+## Finding 7: a second SD partition as the store (feasible; not a security boundary)
+
+- **Launcher can mount partition 2** through an offset diskio wrapper [V FatFs `FF_MULTI_PARTITION 1` in the libs].
+- **Caveat 1: fall-through** [V `ff.c` v5.5.4:3336-3384]. Unmodified guests mount the first valid FAT volume. If partition 1 is missing, damaged or exFAT, **every guest silently mounts partition 2, the store.**
+- **Caveat 2: USB mass storage** [V]. Launcher, Bruce and Bit Pirate expose the raw card over USB, partition 2 included.
+- **Migrating the current card is destructive** (repartitioning) and needs explicit owner approval.
+
+## Open hardware items
+
+1. Do interrupted programs on this flash produce marginal reads? [?][HW, sacrificial device]
+2. Is the second-stage boot log visible over the Cardputer's USB-C? [HW, read-only]
+3. What reset reason does an esptool hard reset produce on this board? [HW, read-only]
+4. **Premise R:** can an interrupted in-place re-program of identical bytes make a record read worse on this flash? (RP in place; magic 0x00 over 0xE9.) P depends on the answer. [HW, sacrificial device]
+5. Which Launcher boot-time code writes the default `nvs`? [HW, read-only plus two reads]
+
+## Sources (accessed 2026-12-01)
+
+- **M5Launcher** `3.0.0` `4b06de69` and beta `update_exist_firm` `a62a078d`: <https://github.com/bmorcelli/Launcher>.
+- **myLibBuilder** `launcher_keyboot` `0e6e513d`: `bootloader_start.c`, `defconfig.common.append`.
+- **ESP-IDF v5.5.4:** `bootloader_utility.c`, `esp_image_format.c`, `reset_reasons.h`, `ff.c`. <https://github.com/espressif/esp-idf/tree/v5.5.4>.
+- **Tink AES-GCM-HKDF Streaming AEAD:** <https://developers.google.com/tink/streaming-aead/aes_gcm_hkdf_streaming>.
+- **Models:**
+  - [`txn_model.py`](../../research/guest-environments/models/txn_model.py)
+  - [`crypto_model.py`](../../research/guest-environments/models/crypto_model.py)
+  - [`deep_runs.py`](../../research/guest-environments/models/deep_runs.py)

@@ -1,0 +1,7 @@
+                                 | D_sd            | D_lra           | D_parent        | P               | P_rngfail       | P_notag_rngfail | P_nosalt       
+retry interrupted capture        | REUSE!          | REUSE!          | REUSE!          | ok              | ok              | REUSE!          | ok             
+restore older full flash image   | ok              | REUSE!          | REUSE!          | ok              | ok              | REUSE!          | ok             
+restore older store backup       | REUSE!          | ok              | REUSE!          | ok              | ok              | REUSE!          | ok             
+branch from older generation     | ok              | ok              | REUSE!          | ok              | ok              | REUSE!          | ok             
+re-enrol / reused generation ids | REUSE!          | REUSE!          | REUSE!          | ok              | ok              | REUSE!          | ok             
+identical retry                  | eq-leak         | eq-leak         | eq-leak         | ok              | eq-leak         | eq-leak         | eq-leak        
