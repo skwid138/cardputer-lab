@@ -98,7 +98,7 @@ def _oracle_specs() -> list[tuple[str, dict[str, bytes], int]]:
 def test_reads_espressif_spiffsgen_images(name: str, files: dict[str, bytes], size: int) -> None:
     path = FIXTURE_DIR / name
     if not path.exists():
-        if os.environ.get("REQUIRE_SPIFFS_ORACLE"):
+        if os.environ.get("REQUIRE_SPIFFS_ORACLE") or os.environ.get("CI"):
             pytest.fail(f"{name} missing; run tests/fixtures/make_fixtures.py (see README)")
         pytest.skip("spiffsgen fixtures not generated")
     volume = read_spiffs(path.read_bytes())

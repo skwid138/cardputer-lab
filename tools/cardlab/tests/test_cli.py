@@ -432,7 +432,7 @@ def test_verify_accepts_an_espressif_packed_448k_identity_volume(
     0x70000 size Launcher creates, verified inside a full image."""
     fixture = Path(__file__).parent / "fixtures" / "meshcore-node-448k.spiffs.bin"
     if not fixture.exists():
-        if os.environ.get("REQUIRE_SPIFFS_ORACLE"):
+        if os.environ.get("REQUIRE_SPIFFS_ORACLE") or os.environ.get("CI"):
             pytest.fail("meshcore-node-448k.spiffs.bin missing; run make_fixtures.py")
         pytest.skip("spiffsgen fixtures not generated")
     from fixtures.make_fixtures import FAKE_SEED
