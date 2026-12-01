@@ -115,3 +115,58 @@ r2extract() {
     return 1
   fi
 }
+
+# pgate: the partition-write gate for the M5Launcher migration (docs/guides/m5launcher-migration.md).
+# Writes one SPIFFS volume (VOL) into one named data partition (PART) of a device that has
+# already been rearranged by Launcher. Needs:
+#   B        backup dir whose mac.txt identifies this device
+#   P        work dir holding flash-current.bin, a full read taken just before the write
+#   VOL      the volume to write (e.g. repacked with Espressif's spiffsgen.py)
+#   SRC      the flash image VOL was made from; SRCPART the partition label inside SRC
+#   PART     the target partition label on the device (e.g. mcdata)
+# The write is: pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
+pgate() {
+  : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}"
+  local size
+  # Redundant with the cmp below (a missing record cannot match); kept for a clear message.
+  if [ ! -s "$B/mac.txt" ]; then
+    echo "pgate: the backup has no MAC record ($B/mac.txt)" >&2
+    return 1
+  fi
+  if [ ! -f "$P/flash-current.bin" ] || [ "$(_file_size "$P/flash-current.bin")" != "$CARDPUTER_FLASH_SIZE" ]; then
+    echo "pgate: take a full read of the device first (the rollback point)" >&2
+    return 1
+  fi
+  macrec "$P/mac-now.txt" || return 1
+  if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
+    echo "pgate: the connected device's MAC differs from the backup's" >&2
+    return 1
+  fi
+  security_ok "$P/security-now.txt" || return 1
+  if ! esp verify-flash 0x0 "$P/flash-current.bin" >"$P/verify-current.log" 2>&1; then
+    echo "pgate: the rollback read does not match the device's flash; take it again" >&2
+    return 1
+  fi
+  if ! cardlab table show "$P/flash-current.bin" >"$P/table-now.json" 2>"$P/table-now.log"; then
+    echo "pgate: the device's partition table is invalid; see $P/table-now.log" >&2
+    return 1
+  fi
+  size="$(_file_size "$VOL")"
+  if ! jq -er --arg part "$PART" --argjson size "$size" '
+      [.partitions[] | select(.type == "data" and .subtype == "spiffs")] as $sp
+      | ($sp | map(select(.label == $part))) as $m
+      | select(($m | length) == 1)
+      | select(($sp | min_by(.offset_bytes)).label == $part)
+      | select($m[0].size_bytes == $size)
+      | $m[0].offset' "$P/table-now.json" >"$P/part-offset.txt"; then
+    rm -f "$P/part-offset.txt"
+    echo "pgate: '$PART' must be the device's lowest-offset SPIFFS partition and exactly $size bytes" >&2
+    return 1
+  fi
+  if ! cardlab spiffs verify "$VOL" --against "$SRC" --partition "$SRCPART" --expect-size "$size" >"$P/volume-verify.json" 2>"$P/volume-verify.log"; then
+    rm -f "$P/part-offset.txt"
+    echo "pgate: the volume does not hold exactly the source partition's files; see $P/volume-verify.log" >&2
+    return 1
+  fi
+  echo "PGATE-OK $PART at $(cat "$P/part-offset.txt")"
+}
