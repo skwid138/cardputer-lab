@@ -31,6 +31,11 @@ jobs:
         env:
           # The Espressif spiffsgen fixtures are the independent SPIFFS check; never skip it.
           REQUIRE_SPIFFS_ORACLE: "1"
+      # B8 research models (#9): fast stdlib regression checks only (a few seconds).
+      # Deeper exhaustive/random runs stay manual (research/guest-environments/models/deep_runs.py).
+      - name: research model regression checks
+        working-directory: .
+        run: uv run --no-project --python 3.12 python -I -m unittest discover -s research/guest-environments/tests -v
 
   recovery:
     name: recovery helpers (shellcheck, bats incl. zsh)
