@@ -85,7 +85,11 @@ class PartitionTable:
 def parse_partition_table(blob: bytes, *, flash_size: int | None = None) -> PartitionTable:
     """Parse a partition table and report structural problems without raising for them."""
     data = blob[:TABLE_MAX_LENGTH]
-    if not data or data[:2] not in (_ENTRY_MAGIC, _MD5_MAGIC[:2]):
+    if len(data) < TABLE_MAX_LENGTH:
+        raise PartitionTableError(
+            f"partition table region is truncated ({len(data)} of {TABLE_MAX_LENGTH} bytes)"
+        )
+    if data[:2] not in (_ENTRY_MAGIC, _MD5_MAGIC[:2]):
         if data.count(0xFF) == len(data):
             raise PartitionTableError("the partition table region is erased (all 0xFF)")
         raise PartitionTableError(

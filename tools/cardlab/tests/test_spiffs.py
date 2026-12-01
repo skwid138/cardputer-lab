@@ -93,3 +93,68 @@ def test_reads_espressif_spiffsgen_image() -> None:
     expected = {f"/{name}": data for name, data in meshcore_node_files().items()}
     assert volume.magic_valid is True
     assert {f.name: f.data for f in volume.files} == expected
+
+
+def test_never_written_file_reads_as_empty_without_problems() -> None:
+    # SPIFFS creates files with size 0xFFFFFFFF and keeps it until data is written;
+    # the runtime reports such a file as empty (spiffs_hydrogen.c).
+    builder = SpiffsBuilder(SIZE)
+    builder.add_file("/contacts3", b"", header_size=0xFFFFFFFF)
+    (contacts,) = read_spiffs(builder.build()).files
+    assert (contacts.size, contacts.data, contacts.problems) == (0, b"", [])
+
+
+@pytest.mark.parametrize(("lookup", "flag"), [(True, False), (False, True)])
+def test_either_deletion_marker_alone_hides_a_file(lookup: bool, flag: bool) -> None:
+    builder = SpiffsBuilder(SIZE)
+    pages = builder.add_file("/prefs", b"old")
+    builder.mark_deleted(pages[0], lookup=lookup, flag=flag)
+    assert read_spiffs(builder.build()).files == []
+
+
+@pytest.mark.parametrize("flags", [0xFA, 0xB8])  # not finalised; index-deleted (IXDELE)
+def test_header_pages_that_are_not_live_are_ignored(flags: int) -> None:
+    builder = SpiffsBuilder(SIZE)
+    pages = builder.add_file("/prefs", b"x")
+    builder.set_flags(pages[0], flags)
+    assert read_spiffs(builder.build()).files == []
+
+
+@pytest.mark.parametrize("bad_page", [0x7FFF, 16])  # past the volume; a lookup page
+def test_bad_index_entry_is_a_file_problem_not_a_crash(bad_page: int) -> None:
+    builder = SpiffsBuilder(SIZE)
+    pages = builder.add_file("/prefs", b"x" * 300)
+    builder.set_index_entry(pages[0], 0, bad_page)
+    (prefs,) = read_spiffs(builder.build()).files
+    assert prefs.problems
+
+
+def test_duplicate_live_index_pages_are_reported() -> None:
+    builder = SpiffsBuilder(SIZE)
+    pages = builder.add_file("/msgs", bytes(26_000))
+    builder.duplicate_page(pages[-1])  # the span-1 object index page
+    volume = read_spiffs(builder.build())
+    assert any("duplicate" in p for p in volume.problems)
+
+
+def test_one_block_with_wrong_magic_is_only_a_warning() -> None:
+    # SPIFFS tolerates exactly one such block (an erase interrupted during GC) and
+    # repairs it at mount; two or more make the mount fail (spiffs_nucleus.c).
+    builder = SpiffsBuilder(SIZE)
+    builder.add_file("/prefs", b"x")
+    builder.set_magic(3, 0x1234)
+    volume = read_spiffs(builder.build())
+    assert volume.magic_valid is True
+    assert volume.formatted_size == SIZE
+    assert volume.problems == []
+    assert len(volume.warnings) == 1
+
+
+def test_two_blocks_with_wrong_magic_fail() -> None:
+    builder = SpiffsBuilder(SIZE)
+    builder.add_file("/prefs", b"x")
+    builder.set_magic(3, 0x1234)
+    builder.set_magic(5, 0x4321)
+    volume = read_spiffs(builder.build())
+    assert volume.magic_valid is False
+    assert any("2 blocks" in p for p in volume.problems)

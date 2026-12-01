@@ -5,8 +5,10 @@ DataStore.cpp): ``/identity/_main.id`` is 96 raw bytes, the public key then the 
 Ed25519 private key; ``/contacts3`` holds 152-byte records; ``/channels2`` holds 68-byte
 records (4 unused bytes, a 32-byte name, a 32-byte secret).
 
-Only derived facts leave this module: presence, sizes, counts, SHA-256 digests, a short
-public-key prefix and a key-pair consistency verdict. Key material, channel names and
+Only derived facts leave this module: presence, sizes, counts, a short public-key prefix,
+and verdicts (key-pair consistency, expected-prefix match). Per-file digests are used only
+inside ``compare`` and are never reported, because digests of low-entropy files (prefs
+holding a PIN, channels derived from names) could confirm guesses. Key material, channel names and
 secrets, contact data and unrecognised file names are never returned.
 """
 
@@ -66,7 +68,7 @@ def _by_name(volume: SpiffsVolume) -> dict[str, SpiffsFile]:
     return {f.name: f for f in volume.files}
 
 
-def _identity_summary(identity: SpiffsFile | None) -> dict[str, Any]:
+def _identity_summary(identity: SpiffsFile | None, expected_prefix: str | None) -> dict[str, Any]:
     if identity is None:
         return {"present": False}
     summary: dict[str, Any] = {
@@ -75,11 +77,15 @@ def _identity_summary(identity: SpiffsFile | None) -> dict[str, Any]:
         "size_valid": identity.size == _IDENTITY_SIZE and not identity.problems,
         "keypair_consistent": None,
         "public_key_prefix": None,
+        "matches_expected_prefix": None,
     }
     if summary["size_valid"]:
         public, expanded = identity.data[:32], identity.data[32:]
         summary["keypair_consistent"] = public_key_from_expanded(expanded) == public
         summary["public_key_prefix"] = public[:_PUBLIC_PREFIX_BYTES].hex()
+        if expected_prefix is not None:
+            # Compared against the full key in memory; only the verdict leaves this module.
+            summary["matches_expected_prefix"] = public.hex().startswith(expected_prefix.lower())
     return summary
 
 
@@ -94,7 +100,7 @@ def _records(spiffs_file: SpiffsFile | None, record_size: int) -> dict[str, Any]
     }
 
 
-def summarize(volume: SpiffsVolume) -> dict[str, Any]:
+def summarize(volume: SpiffsVolume, *, expected_prefix: str | None = None) -> dict[str, Any]:
     files = _by_name(volume)
     channels = files.get(CHANNELS)
     channel_summary = _records(channels, _CHANNEL_RECORD)
@@ -109,7 +115,6 @@ def summarize(volume: SpiffsVolume) -> dict[str, Any]:
         {
             "name": f.name,
             "size": f.size,
-            "sha256": hashlib.sha256(f.data).hexdigest(),
             "problems": f.problems,
         }
         for f in volume.files
@@ -117,7 +122,7 @@ def summarize(volume: SpiffsVolume) -> dict[str, Any]:
     ]
     others = [f for f in volume.files if f.name not in KNOWN_FILES]
     return {
-        "identity": _identity_summary(files.get(IDENTITY)),
+        "identity": _identity_summary(files.get(IDENTITY), expected_prefix),
         "contacts": _records(files.get(CONTACTS), _CONTACT_RECORD),
         "channels": channel_summary,
         "files": inventory,

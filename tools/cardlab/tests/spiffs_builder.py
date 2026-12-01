@@ -52,8 +52,12 @@ class SpiffsBuilder:
         content = (header + payload).ljust(PAGE, b"\xff")
         self.image[page * PAGE : (page + 1) * PAGE] = content
 
-    def add_file(self, name: str, data: bytes) -> list[int]:
-        """Write a file and return its page numbers (index header first)."""
+    def add_file(self, name: str, data: bytes, *, header_size: int | None = None) -> list[int]:
+        """Write a file and return its page numbers (index header first).
+
+        ``header_size`` overrides the size stored in the object header, e.g. 0xFFFFFFFF,
+        which the runtime leaves on files that were created but never written.
+        """
         obj_id = self._next_obj_id
         self._next_obj_id += 1
         data_pages = []
@@ -69,7 +73,7 @@ class SpiffsBuilder:
         entries = data_pages[:HEADER_IX_ENTRIES]
         body = (
             b"\xff" * 3
-            + struct.pack("<IB", len(data), 1)
+            + struct.pack("<IB", len(data) if header_size is None else header_size, 1)
             + name.encode().ljust(32, b"\x00")
             + b"\xff" * 4
             + b"".join(struct.pack("<H", p) for p in entries)
@@ -86,11 +90,29 @@ class SpiffsBuilder:
             pages.append(page)
         return pages
 
-    def mark_deleted(self, page: int) -> None:
-        """Mark a page deleted the way the runtime does (flag bit and lookup entry)."""
-        self.image[page * PAGE + 4] &= ~FLAG_DELETED & 0xFF
-        block, entry = divmod(page, PAGES_PER_BLOCK)
-        self._put_u16(block * BLOCK + (entry - 1) * 2, 0)
+    def mark_deleted(self, page: int, *, lookup: bool = True, flag: bool = True) -> None:
+        """Mark a page deleted the way the runtime does (lookup entry, then flag bit)."""
+        if flag:
+            self.image[page * PAGE + 4] &= ~FLAG_DELETED & 0xFF
+        if lookup:
+            block, entry = divmod(page, PAGES_PER_BLOCK)
+            self._put_u16(block * BLOCK + (entry - 1) * 2, 0)
+
+    def set_flags(self, page: int, flags: int) -> None:
+        self.image[page * PAGE + 4] = flags
+
+    def set_magic(self, block: int, value: int) -> None:
+        self._put_u16(block * BLOCK + PAGE - 4, value)
+
+    def duplicate_page(self, page: int) -> int:
+        """Copy a live page to a newly allocated page, as an interrupted rewrite can leave."""
+        obj_id = struct.unpack_from("<H", self.image, page * PAGE)[0]
+        copy = self._allocate(obj_id)
+        self.image[copy * PAGE : (copy + 1) * PAGE] = self.image[page * PAGE : (page + 1) * PAGE]
+        return copy
+
+    def set_index_entry(self, header_page: int, entry: int, value: int) -> None:
+        self._put_u16(header_page * PAGE + 49 + entry * 2, value)
 
     def build(self) -> bytes:
         return bytes(self.image)

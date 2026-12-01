@@ -18,10 +18,15 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
   - the bootloader (ESP32-S3 chip id, checksum, SHA-256);
   - the partition table (MD5, alignment, overlaps);
   - the app that otadata would boot (checksum, SHA-256, embedded description);
-  - every SPIFFS data partition (block magic, which also reveals the size the filesystem was formatted for);
-  - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and its public-key prefix matches `--expect-pubkey-prefix` (the ID shown on the device).
+  - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages);
+  - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length).
 - **`image compare`** reports which regions of two reads differ.
-  - It passes when the bootloader, partition table and apps are identical and the MeshCore identity file is unchanged.
+  - It passes when:
+    - both reads are complete 8 MiB images;
+    - the bootloader, partition table and apps are identical;
+    - otadata boots the same slot;
+    - every SPIFFS partition readable in the first read is still mountable in the second;
+    - the MeshCore identity file is unchanged.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
 
 ## Output contract
@@ -30,14 +35,17 @@ This follows the owner's script conventions:
 - `-h/--help` prints to stdout.
 - The report is JSON on stdout with `"version": 1`.
 - A PASS/FAIL summary goes to stderr.
-- Exit codes: `0` all checks passed, `1` a check failed, `2` usage error or unreadable input.
+- Exit codes: `0` all checks passed, `1` a check failed (or an internal error, reported in one line without a traceback), `2` usage error or unreadable input.
 
 **Redaction is by construction.** Reports contain only derived facts:
-- sizes, counts and SHA-256 digests;
+- sizes, counts and verdicts;
+- the whole image's SHA-256;
 - a 4-byte public-key prefix;
 - names of files the firmware is known to write.
 
-They never contain key material, channel names or secrets, contact data, message contents, or the names of unrecognised files. Tests assert that the fake secrets in the fixtures never appear in any output, as hex or base64.
+Reports never contain key material, channel names or secrets, contact data, message contents, or the names of unrecognised files. Tests assert that the fake secrets in the fixtures never appear in any output, as hex or base64.
+
+Per-file digests are computed for `compare` but never printed: a digest of a low-entropy file, such as prefs holding a PIN, could confirm a guess.
 
 ## What it understands
 

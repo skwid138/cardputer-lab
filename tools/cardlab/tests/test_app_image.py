@@ -61,3 +61,12 @@ def test_absurd_segment_count_is_an_error() -> None:
     blob[1] = 200
     with pytest.raises(AppImageError):
         parse_esp_image(bytes(blob))
+
+
+def test_corrupted_appended_hash_only_fails_sha256() -> None:
+    blob = bytearray(app_image())
+    blob[-1] ^= 0x01
+    image = parse_esp_image(bytes(blob))
+    assert image.checksum_valid is True
+    assert image.sha256_valid is False
+    assert image.valid is False

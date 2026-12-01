@@ -3,7 +3,8 @@
 - ``-h/--help`` prints usage to stdout and exits 0;
 - results are JSON on stdout with a top-level ``"version": 1``; a short human summary
   goes to stderr;
-- exit codes: 0 all checks passed, 1 a check failed, 2 usage error or unreadable input;
+- exit codes: 0 all checks passed, 1 a check failed or an internal error occurred,
+  2 usage error or unreadable input;
 - every command is read-only.
 """
 
@@ -19,7 +20,8 @@ from cardlab import image
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
 
 _EPILOG = """\
-exit codes: 0 all checks passed, 1 a check failed, 2 usage error or unreadable input.
+exit codes: 0 all checks passed, 1 a check failed (or an internal error), 2 usage error or
+unreadable input.
 Output never contains key material, channel secrets, contact data or message contents.
 """
 
@@ -75,6 +77,13 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _read_text(path: Path) -> str:
+    try:
+        return _read(path).decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise _UsageError(f"{path} is not a UTF-8 checksum file") from error
+
+
 def _read(path: Path) -> bytes:
     try:
         return path.read_bytes()
@@ -103,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "verify":
-            sums = _read(args.sha256sums).decode() if args.sha256sums else None
+            sums = _read_text(args.sha256sums) if args.sha256sums else None
             report = image.verify(
                 _read(args.image),
                 image_name=args.image.name,
@@ -115,6 +124,9 @@ def main(argv: list[str] | None = None) -> int:
     except _UsageError as error:
         print(f"usage: {error}", file=sys.stderr)
         return EXIT_USAGE
+    except Exception as error:  # a bug or an input we did not anticipate: fail closed, briefly
+        print(f"error: internal error ({type(error).__name__}): {error}", file=sys.stderr)
+        return EXIT_CHECK_FAILED
     print(json.dumps(report, indent=2))
     _summarize(report)
     return EXIT_OK if report["passed"] else EXIT_CHECK_FAILED

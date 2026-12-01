@@ -74,3 +74,8 @@ def test_truncated_table_after_valid_entry_is_reported() -> None:
     blob = partition_entry(Entry(1, 0x02, 0x9000, 0x5000, "nvs")) + b"\x12" * 32
     table = parse_partition_table(blob.ljust(0xC00, b"\xff"))
     assert any("unexpected bytes" in p for p in table.problems)
+
+
+def test_short_input_is_truncated_not_erased() -> None:
+    with pytest.raises(PartitionTableError, match="truncated"):
+        parse_partition_table(b"\xff" * 100)

@@ -39,3 +39,9 @@ def test_entry_crc_matches_espidf_otatool_formula() -> None:
 
 def test_no_ota_slots_means_no_selection() -> None:
     assert select_boot_slot(otadata((1, None)), ota_slot_count=0).slot is None
+
+
+@pytest.mark.parametrize("state", [3, 4])  # ESP_OTA_IMG_INVALID, ESP_OTA_IMG_ABORTED
+def test_invalid_or_aborted_entries_are_ignored(state: int) -> None:
+    selection = select_boot_slot(otadata((1, 2), states=(0xFFFFFFFF, state)), ota_slot_count=2)
+    assert (selection.slot, selection.valid_entries) == (0, 1)

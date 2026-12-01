@@ -128,15 +128,19 @@ def bootloader_image() -> bytes:
     return esp_image(ImageSpec(segments=[(0x3FCD0000, b"bootloader" * 30)]))
 
 
-def ota_select_entry(seq: int) -> bytes:
+def ota_select_entry(seq: int, state: int = 0xFFFFFFFF) -> bytes:
     crc = zlib.crc32(struct.pack("<I", seq), 0xFFFFFFFF) & 0xFFFFFFFF
-    return struct.pack("<I20sII", seq, b"\xff" * 20, 0xFFFFFFFF, crc)
+    return struct.pack("<I20sII", seq, b"\xff" * 20, state, crc)
 
 
-def otadata(sequences: tuple[int | None, int | None] = (None, None)) -> bytes:
+def otadata(
+    sequences: tuple[int | None, int | None] = (None, None),
+    states: tuple[int, int] = (0xFFFFFFFF, 0xFFFFFFFF),
+) -> bytes:
     sectors = []
-    for seq in sequences:
-        sector = (ota_select_entry(seq) if seq is not None else b"").ljust(0x1000, b"\xff")
+    for seq, state in zip(sequences, states, strict=True):
+        entry = ota_select_entry(seq, state) if seq is not None else b""
+        sector = entry.ljust(0x1000, b"\xff")
         sectors.append(sector)
     return b"".join(sectors)
 

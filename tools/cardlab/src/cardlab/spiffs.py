@@ -60,6 +60,7 @@ class SpiffsVolume:
     magic_valid: bool
     files: list[SpiffsFile]
     problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 def _u16(blob: bytes, offset: int) -> int:
@@ -80,10 +81,19 @@ def _is_valid_data(flags: int) -> bool:
     )
 
 
-def _formatted_block_count(blob: bytes, block_count: int) -> tuple[int, bool]:
+def _block_magic(blob: bytes, block: int) -> int:
+    return _u16(blob, block * BLOCK_SIZE + _LOOKUP_PAGES * PAGE_SIZE - 4)
+
+
+def _expected_magic(block_count: int, block: int) -> int:
+    return (_MAGIC_BASE ^ (block_count - block)) & 0xFFFF
+
+
+def _formatted_block_count(blob: bytes, block_count: int) -> int:
+    """The block count the filesystem was formatted for, decoded from the block magic."""
     implied = []
     for block in range(block_count):
-        magic = _u16(blob, block * BLOCK_SIZE + _LOOKUP_PAGES * PAGE_SIZE - 4)
+        magic = _block_magic(blob, block)
         if magic != _FREE:
             implied.append(((magic ^ _MAGIC_BASE) + block) & 0xFFFF)
     if not implied:
@@ -91,14 +101,16 @@ def _formatted_block_count(blob: bytes, block_count: int) -> tuple[int, bool]:
     count, votes = Counter(implied).most_common(1)[0]
     if votes * 2 < block_count:
         raise SpiffsError("block magic is inconsistent; the partition is not SPIFFS")
-    return count, len(implied) == block_count and all(c == block_count for c in implied)
+    return count
 
 
 class _Scan:
     def __init__(self, blob: bytes, block_count: int) -> None:
         self.blob = blob
+        self.page_count = len(blob) // PAGE_SIZE
         self.headers: dict[int, list[int]] = {}
         self.index_pages: dict[tuple[int, int], int] = {}
+        self.duplicate_index_pages: list[tuple[int, int]] = []
         for block in range(block_count):
             for entry in range(_PAGES_PER_BLOCK - _LOOKUP_PAGES):
                 lookup_id = _u16(blob, block * BLOCK_SIZE + entry * 2)
@@ -111,7 +123,13 @@ class _Scan:
                 if span == 0:
                     self.headers.setdefault(obj_id & ~_IX_FLAG, []).append(page)
                 else:
-                    self.index_pages[(obj_id & ~_IX_FLAG, span)] = page
+                    key = (obj_id & ~_IX_FLAG, span)
+                    if key in self.index_pages:
+                        self.duplicate_index_pages.append(key)
+                    self.index_pages[key] = page
+
+    def is_data_page_number(self, page: int) -> bool:
+        return page < self.page_count and page % _PAGES_PER_BLOCK >= _LOOKUP_PAGES
 
     def header(self, page: int) -> tuple[int, int, int]:
         fields: tuple[int, int, int] = _PAGE_HEADER.unpack_from(self.blob, page * PAGE_SIZE)
@@ -135,16 +153,18 @@ class _Scan:
         name = raw_name.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
         problems = []
         if size == _UNFINISHED_SIZE:
-            problems.append("size was never finalised (interrupted write)")
-            size = 0
+            size = 0  # created but never written; the runtime reports it as empty
         chunks = []
         for span in range((size + _DATA_PER_PAGE - 1) // _DATA_PER_PAGE):
             page = self.data_page_for_span(obj_id, header_page, span)
             if page is None:
                 problems.append(f"object index page for data span {span} is missing")
                 break
-            page_obj, page_span, flags = self.header(page) if page != _FREE else (0, 0, 0)
-            if page == _FREE or page_obj != obj_id or page_span != span:
+            if not self.is_data_page_number(page):
+                problems.append(f"index entry for data span {span} points outside the data pages")
+                break
+            page_obj, page_span, flags = self.header(page)
+            if page_obj != obj_id or page_span != span:
                 problems.append(f"data page for span {span} belongs to another object")
                 break
             if not _is_valid_data(flags):
@@ -163,16 +183,38 @@ def read_spiffs(blob: bytes) -> SpiffsVolume:
     if blob.count(0xFF) == len(blob):
         raise SpiffsError("the partition is erased; it holds no filesystem")
     block_count = len(blob) // BLOCK_SIZE
-    formatted_blocks, magic_valid = _formatted_block_count(blob, block_count)
+    formatted_blocks = _formatted_block_count(blob, block_count)
 
     scan = _Scan(blob, block_count)
     files: list[SpiffsFile] = []
     problems: list[str] = []
+    warnings: list[str] = []
+    magic_valid = formatted_blocks == block_count
     if not magic_valid:
         problems.append(
             f"filesystem was formatted for {formatted_blocks * BLOCK_SIZE} bytes but the "
             f"partition is {len(blob)} bytes; the firmware would reformat it"
         )
+    else:
+        # SPIFFS tolerates exactly one block with a wrong magic (an erase interrupted during
+        # garbage collection) and repairs it at mount; more than one fails the mount.
+        bad = [
+            b
+            for b in range(block_count)
+            if _block_magic(blob, b) != _expected_magic(block_count, b)
+        ]
+        if len(bad) == 1:
+            warnings.append(
+                "one block has an unexpected magic (an interrupted erase); "
+                "SPIFFS repairs this at mount"
+            )
+        elif len(bad) > 1:
+            magic_valid = False
+            problems.append(
+                f"{len(bad)} blocks have an unexpected magic; SPIFFS would refuse to mount"
+            )
+    for obj_id, span in sorted(set(scan.duplicate_index_pages)):
+        problems.append(f"object {obj_id} has duplicate live index pages for span {span}")
     for obj_id, header_pages in sorted(scan.headers.items()):
         if len(header_pages) > 1:
             problems.append(f"object {obj_id} has {len(header_pages)} live header pages")
@@ -186,4 +228,5 @@ def read_spiffs(blob: bytes) -> SpiffsVolume:
         magic_valid=magic_valid,
         files=files,
         problems=problems,
+        warnings=warnings,
     )

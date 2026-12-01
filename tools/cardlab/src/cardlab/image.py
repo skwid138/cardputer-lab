@@ -180,15 +180,23 @@ def _verify_data(
             entry["error"] = str(error)
             checks.append(Check(f"data_partition_{partition.label}_readable", False, str(error)))
             continue
+        damaged = sum(1 for f in volume.files if f.problems)
         entry |= {
             "magic_valid": volume.magic_valid,
             "formatted_size": f"0x{volume.formatted_size:x}",
             "files": len(volume.files),
+            "files_with_problems": damaged,
             "problems": volume.problems,
+            "warnings": volume.warnings,
         }
         checks.append(Check(f"data_partition_{partition.label}_magic", volume.magic_valid))
+        consistent = not volume.problems and damaged == 0
+        detail = (
+            "" if consistent else f"{len(volume.problems)} volume problems, {damaged} damaged files"
+        )
+        checks.append(Check(f"data_partition_{partition.label}_consistent", consistent, detail))
         if report["meshcore"] is None and meshcore.looks_like_meshcore(volume):
-            summary = meshcore.summarize(volume)
+            summary = meshcore.summarize(volume, expected_prefix=expected_prefix)
             summary["partition"] = partition.label
             report["meshcore"] = summary
             checks.extend(_meshcore_checks(summary, expected_prefix))
@@ -204,8 +212,7 @@ def _meshcore_checks(summary: dict[str, Any], expected_prefix: str | None) -> li
         Check("identity_keypair_consistent", identity.get("keypair_consistent") is True),
     ]
     if expected_prefix is not None:
-        prefix = identity.get("public_key_prefix") or ""
-        matches = bool(prefix) and prefix.startswith(expected_prefix.lower())
+        matches = identity.get("matches_expected_prefix") is True
         checks.append(Check("identity_matches_expected_prefix", matches))
     for name in ("contacts", "channels"):
         if summary[name]["present"]:
@@ -219,14 +226,29 @@ def _finish(report: dict[str, Any], checks: list[Check]) -> dict[str, Any]:
     return report
 
 
-def _volumes(blob: bytes, table: PartitionTable) -> dict[str, SpiffsVolume]:
-    volumes = {}
+def _volumes(blob: bytes, table: PartitionTable) -> dict[str, SpiffsVolume | None]:
+    """Every SPIFFS partition by label; None when it cannot be read at all."""
+    volumes: dict[str, SpiffsVolume | None] = {}
     for partition in _spiffs_partitions(table):
         try:
             volumes[partition.label] = read_spiffs(_slice(blob, partition))
         except SpiffsError:
-            continue
+            volumes[partition.label] = None
     return volumes
+
+
+def _boot_label(blob: bytes, table: PartitionTable | None) -> str | None:
+    if table is None:
+        return None
+    boot, _ = _boot_partition(blob, table)
+    return boot.label if boot is not None else None
+
+
+def _second_table(blob: bytes) -> PartitionTable | None:
+    try:
+        return parse_partition_table(blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH])
+    except PartitionTableError:
+        return None
 
 
 def compare(first: bytes, second: bytes) -> dict[str, Any]:
@@ -242,33 +264,52 @@ def compare(first: bytes, second: bytes) -> dict[str, Any]:
     except PartitionTableError as error:
         report |= {"error": f"first image: {error}", "passed": False}
         return report
-    regions += [(p.label, p.offset, p.end) for p in table.partitions]
+    regions += [(f"partition:{p.label}", p.offset, p.end) for p in table.partitions]
     report["regions"] = [
         {"name": name, "equal": first[start:end] == second[start:end]}
         for name, start, end in regions
     ]
     equal = {r["name"]: r["equal"] for r in report["regions"]}
-    code_regions = ["bootloader", "partition_table", *(p.label for p in table.app_partitions())]
+    code_regions = [
+        "bootloader",
+        "partition_table",
+        *(f"partition:{p.label}" for p in table.app_partitions()),
+    ]
     report["code_identical"] = all(equal[name] for name in code_regions)
+    report["same_size"] = len(first) == len(second) == FLASH_SIZE
 
-    try:
-        second_table = parse_partition_table(second[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH])
-    except PartitionTableError:
-        second_table = None
+    second_table = _second_table(second)
+    report["boot_slot_identical"] = _boot_label(first, table) == _boot_label(second, second_table)
+
     files: list[dict[str, Any]] = []
+    data_partitions: list[dict[str, Any]] = []
     identity_identical: bool | None = None
-    if second_table is not None:
-        first_volumes, second_volumes = _volumes(first, table), _volumes(second, second_table)
-        for label in sorted(first_volumes.keys() & second_volumes.keys()):
-            a = meshcore.file_digests(first_volumes[label])
-            b = meshcore.file_digests(second_volumes[label])
-            files += [
-                {"name": n, "equal": a.get(n) == b.get(n), "in_a": n in a, "in_b": n in b}
-                for n in sorted(a.keys() | b.keys())
-            ]
-            if meshcore.IDENTITY in a or meshcore.IDENTITY in b:
-                identity_identical = a.get(meshcore.IDENTITY) == b.get(meshcore.IDENTITY)
+    first_volumes = _volumes(first, table)
+    second_volumes = _volumes(second, second_table) if second_table is not None else {}
+    for label, a_volume in sorted(first_volumes.items()):
+        if a_volume is None:
+            continue
+        b_volume = second_volumes.get(label)
+        usable = b_volume is not None and b_volume.magic_valid
+        data_partitions.append({"label": label, "usable_in_b": usable})
+        if b_volume is None:
+            continue
+        a = meshcore.file_digests(a_volume)
+        b = meshcore.file_digests(b_volume)
+        files += [
+            {"name": n, "equal": a.get(n) == b.get(n), "in_a": n in a, "in_b": n in b}
+            for n in sorted(a.keys() | b.keys())
+        ]
+        if meshcore.IDENTITY in a or meshcore.IDENTITY in b:
+            identity_identical = a.get(meshcore.IDENTITY) == b.get(meshcore.IDENTITY)
+    report["data_partitions"] = data_partitions
     report["meshcore_files"] = files
     report["identity_identical"] = identity_identical
-    report["passed"] = report["code_identical"] and identity_identical is not False
+    report["passed"] = (
+        report["code_identical"]
+        and report["same_size"]
+        and report["boot_slot_identical"]
+        and all(d["usable_in_b"] for d in data_partitions)
+        and identity_identical is not False
+    )
     return report
