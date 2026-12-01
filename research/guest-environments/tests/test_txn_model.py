@@ -152,6 +152,73 @@ class UnreadableGenerationsDuringStaging(unittest.TestCase):
         self.assertEqual(tm.check_inv3(s_end), 'INV3:writes-of-A-only-in-unreadable-generation')
 
 
+class RecordSlotFaults(unittest.TestCase):
+    """Review item (a): record-slot operations the baseline treated as atomic."""
+
+    def committed_enable_pending(self, cfg):
+        """ACTIVE(B) (slot 0) over STAGING(A->B) (slot 1); B fully staged; a torn
+        enable left B's magic marginal (reads 0xE9 on some boots)."""
+        s = tm.initial_state(cfg)
+        b0 = ('B', 0)
+        active = tm.Rec(4, 'ACTIVE', 'B', ('g', 'B0'), None, None, 3)
+        staging = tm.Rec(3, 'STAGING', 'A', ('g', 'A0'), 'B', ('g', 'B0'), 3)
+        return s._replace(magic=('U', 'E9', 'XE'), hdr='B', body=('B',) * cfg.nb, data=b0, nvs=b0,
+                          lra=(active, staging), ghost=(('A', (('A', 0),) * 2), ('B', (b0, b0))), sdseq=3)
+
+    def test_rp_has_no_torn_variant_under_premise_r(self):
+        cfg = tm.Cfg('P')
+        trace, _s, _status = tm.run_session(self.committed_enable_pending(cfg), cfg, {'magic': False}, 'B')
+        rp = [op for _s, op in trace if op.name.startswith('reprog-lra')]
+        self.assertEqual([op.torn for op in rp], [()])
+
+    def test_without_premise_r_a_torn_rp_lets_the_guest_run_under_an_older_record(self):
+        cfg = tm.Cfg('P', reprogram_torn='marginal')
+        s = self.committed_enable_pending(cfg)
+        trace, _s, _status = tm.run_session(s, cfg, {'magic': False}, 'B')
+        before, rp = next((sb, op) for sb, op in trace if op.name.startswith('reprog-lra'))
+        torn = rp.torn[0](before)                     # power cut during the re-program
+        res = {('lra', 0): False, 'magic': True}      # next boot: ACTIVE reads invalid, magic 0xE9
+        self.assertEqual(tm.keyboot(torn, cfg, 'O', res), ('G', 'B'))
+        _s2, violation = tm.guest_run(torn, cfg, res, 'B', None)
+        self.assertEqual(violation, 'INV2:B-ran-while-record-STAGING')
+
+    def test_both_record_degradations_are_injected_when_premise_r_is_dropped(self):
+        cfg = tm.Cfg('P', reprogram_torn='invalid')
+        s = self.committed_enable_pending(cfg)
+        trace, _s, _status = tm.run_session(s, cfg, {'magic': False}, 'B')
+        before, rp = next((sb, op) for sb, op in trace if op.name.startswith('reprog-lra'))
+        self.assertEqual([f(before).lra[0] for f in rp.torn], [('U', before.lra[0]), None])
+
+    def test_scrub_erase_can_be_torn(self):
+        cfg = tm.Cfg('P', erase_torn=True)
+        s = self.committed_enable_pending(cfg)
+        s = s._replace(lra=(s.lra[0], ('U', s.lra[1])))
+        trace, _s, _status = tm.run_session(s, cfg, {'magic': False, ('lra', 1): False}, 'B')
+        before, scrub = next((sb, op) for sb, op in trace if op.name.startswith('scrub-lra'))
+        self.assertEqual(scrub.name, 'scrub-lra1')
+        self.assertEqual([f(before).lra[1] for f in scrub.torn], [before.lra[1]])
+
+    def test_torn_slot_erase_leaves_the_old_record_marginal(self):
+        cfg = tm.Cfg('P', erase_torn=True)
+        s = tm.initial_state(cfg)
+        ctx = tm.Ctx(s, cfg, {}, 'B')
+        erase = next(tm.write_record(ctx, tm.Rec(0, 'LEAVING', 'A', ('g', 'A0'), 'B', None, 0)))
+        self.assertEqual(erase.name, 'erase-lra1')
+        s1 = s._replace(lra=(s.lra[0], s.lra[0]))
+        self.assertEqual(erase.torn[0](s1).lra[1], ('U', s.lra[0]))
+        self.assertEqual(tm.slot_erase_torn(tm.Cfg('P', erase_torn=True, unstable=False), 1), ())
+
+    def test_p_is_clean_with_torn_slot_erases(self):
+        _out, _obs, first, _n = tm.explore(tm.Cfg('P', erase_torn=True, gen_rot=1), depth=3, stop_first=False)
+        self.assertEqual(sorted(first), [])
+
+    def test_p_depends_on_premise_r(self):
+        for mode in ('marginal', 'invalid'):
+            with self.subTest(reprogram_torn=mode):
+                _out, _obs, first, _n = tm.explore(tm.Cfg('P', reprogram_torn=mode), depth=2, stop_first=True)
+                self.assertTrue(first)
+
+
 class Baseline(unittest.TestCase):
     """Small-bound versions of the published results (the full runs are in results/)."""
 

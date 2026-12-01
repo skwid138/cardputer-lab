@@ -27,6 +27,14 @@ P hardened, 1 unreadable generation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-
    violation kinds: none
 P hardened, 2 unreadable generations | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot2 depth=4 intents=BA: nodes=59074 STUCK:recovery:rollback-source-unavailable=2024, converged=60530, safe-stop:refused:target-unavailable=3186
    violation kinds: ['STUCK:recovery:rollback-source-unavailable']
+P, torn record-slot erases | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn depth=7 intents=BA: nodes=17289 converged=30366
+   violation kinds: none
+P hardened profile | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn depth=5 intents=BA: nodes=50847 converged=71265, safe-stop:refused:target-unavailable=1955
+   violation kinds: none
+P hardened profile + resident + B1p | P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn depth=4 intents=BA: nodes=19443 converged=25626, safe-stop:refused:target-unavailable=910
+   violation kinds: none
+P without premise R | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_marginal depth=3 intents=BA: nodes=2022 INV1:A-ran-on-wrong-or-torn-data=308, INV1:B-ran-on-wrong-or-torn-data=4, INV2:A-ran-while-record-LEAVING=1, INV2:A-ran-while-record-STAGING=17, INV2:A-ran-while-record-none=6, INV2:B-ran-while-record-LEAVING=1, INV2:B-ran-while-record-STAGING=26, INV2:B-ran-while-record-none=15, INV3:lost-writes-of-A=16, INV3:lost-writes-of-B=50, STUCK:recovery:active-image-damaged=64, STUCK:recovery:no-record=239, converged=2769
+   violation kinds: ['INV1:A-ran-on-wrong-or-torn-data', 'INV1:B-ran-on-wrong-or-torn-data', 'INV2:A-ran-while-record-LEAVING', 'INV2:A-ran-while-record-STAGING', 'INV2:A-ran-while-record-none', 'INV2:B-ran-while-record-LEAVING', 'INV2:B-ran-while-record-STAGING', 'INV2:B-ran-while-record-none', 'INV3:lost-writes-of-A', 'INV3:lost-writes-of-B', 'STUCK:recovery:active-image-damaged', 'STUCK:recovery:no-record']
 == random: 100k runs, <=12 faults, 4 intents each, seed=7
 D | D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: INV1:A-ran-on-wrong-or-torn-data=58, INV1:B-ran-on-wrong-or-torn-data=102, INV3:lost-writes-of-A=57, INV3:lost-writes-of-B=95, ok=86884, stop:recovery:active-image-invalid=357, stop:recovery:no-record=1090, stop:refused:no-sd=11357
 P | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: ok=89700, stop:refused:no-sd=10300
@@ -34,3 +42,5 @@ P, target generation corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1
 P + resident + B1p | P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=-: ok=89851, stop:refused:no-sd=10149
 P hardened, 1 unreadable generation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1: ok=80407, stop:refused:no-sd=10284, stop:refused:target-unavailable=9309
 P hardened, 2 unreadable generations | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot2: ok=78941, stop:recovery:rollback-source-unavailable=92, stop:refused:no-sd=10212, stop:refused:target-unavailable=10755
+P hardened profile | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn: ok=80439, stop:refused:no-sd=10235, stop:refused:target-unavailable=9326
+P without premise R | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_marginal: INV1:A-ran-on-wrong-or-torn-data=1173, INV1:B-ran-on-wrong-or-torn-data=378, INV2:A-ran-while-record-LEAVING=4, INV2:A-ran-while-record-STAGING=209, INV2:A-ran-while-record-none=5, INV2:B-ran-while-record-LEAVING=7, INV2:B-ran-while-record-STAGING=413, INV2:B-ran-while-record-none=14, INV3:lost-writes-of-A=234, INV3:lost-writes-of-B=680, ok=83765, stop:recovery:active-image-damaged=114, stop:recovery:no-record=2878, stop:refused:no-sd=10126

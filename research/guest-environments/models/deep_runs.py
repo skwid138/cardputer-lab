@@ -38,6 +38,11 @@ EXHAUSTIVE = [
     ('P as researched, 1 unreadable generation', Cfg('P', gen_rot=1, mutants=RESEARCHED), 4, ('B', 'A')),
     ('P hardened, 1 unreadable generation', Cfg('P', gen_rot=1), 5, ('B', 'A')),
     ('P hardened, 2 unreadable generations', Cfg('P', gen_rot=2), 4, ('B', 'A')),
+    # 2026-12-01 hardening (review item a): record-slot operations.
+    ('P, torn record-slot erases', Cfg('P', erase_torn=True), 7, ('B', 'A')),
+    ('P hardened profile', Cfg('P', erase_torn=True, gen_rot=1), 5, ('B', 'A')),
+    ('P hardened profile + resident + B1p', Cfg('P', erase_torn=True, gen_rot=1, keyboot='B1p', resident=True), 4, ('B', 'A')),
+    ('P without premise R', Cfg('P', reprogram_torn='marginal'), 3, ('B', 'A')),
 ]
 
 RANDOM = [
@@ -47,6 +52,8 @@ RANDOM = [
     ('P + resident + B1p', Cfg('P', keyboot='B1p', resident=True)),
     ('P hardened, 1 unreadable generation', Cfg('P', gen_rot=1)),
     ('P hardened, 2 unreadable generations', Cfg('P', gen_rot=2)),
+    ('P hardened profile', Cfg('P', erase_torn=True, gen_rot=1)),
+    ('P without premise R', Cfg('P', reprogram_torn='marginal')),
 ]
 
 

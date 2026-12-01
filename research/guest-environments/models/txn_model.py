@@ -58,7 +58,7 @@ class Cfg:
     def __init__(self, proto='P', keyboot='stock', resident=False, otadata='G',
                  weak=False, nb=2, unstable=True, mutants=(), sd_faults=True,
                  corrupt_mid=False, gen_corrupt=False, store_seq_rule=False,
-                 gen_rot=0):
+                 gen_rot=0, erase_torn=False, reprogram_torn='none'):
         self.proto = proto
         self.keyboot = keyboot          # 'stock' | 'B1' | 'B1p'
         self.resident = resident
@@ -72,6 +72,15 @@ class Cfg:
         self.gen_corrupt = gen_corrupt
         self.store_seq_rule = store_seq_rule  # D 2.8: record.store_seq < sd seq -> RECOVERY
         self.gen_rot = gen_rot          # up to this many generations may become unreadable (0 = off)
+        # Record-slot operations the baseline treated as atomic (2026-12-01 review item a):
+        #   erase_torn: an interrupted erase/scrub of a record slot leaves the old
+        #     record marginal (partially erased cells read either way).
+        #   reprogram_torn: an interrupted in-place re-program (RP) of identical bytes
+        #     leaves the record 'marginal', or also 'invalid'.  'none' = premise R:
+        #     re-programming identical bytes never makes a record read worse.
+        assert reprogram_torn in ('none', 'marginal', 'invalid')
+        self.erase_torn = erase_torn
+        self.reprogram_torn = reprogram_torn
 
     def mut(self, name):
         return name in self.mutants
@@ -80,6 +89,8 @@ class Cfg:
         m = ','.join(sorted(self.mutants)) or '-'
         extra = [n for n in ('corrupt_mid', 'gen_corrupt', 'store_seq_rule') if getattr(self, n)]
         extra += [f'gen_rot{self.gen_rot}'] if self.gen_rot else []
+        extra += ['erase_torn'] if self.erase_torn else []
+        extra += [f'reprogram_{self.reprogram_torn}'] if self.reprogram_torn != 'none' else []
         return (f'{self.proto}/kb={self.keyboot}/res={int(self.resident)}{self.otadata}'
                 f'/weak={int(self.weak)}/nb={self.nb}/unst={int(self.unstable)}/mut={m}'
                 + (f'/faults={",".join(extra)}' if extra else ''))
@@ -99,6 +110,18 @@ def set_lra(s, i, v):
     lra = list(s.lra)
     lra[i] = v
     return upd(s, lra=tuple(lra))
+
+
+def marginal(v):
+    """A slot whose cells may read either way on each boot."""
+    return v if v is None or v[0] == 'U' else ('U', v)
+
+
+def slot_erase_torn(cfg, slot):
+    """Torn variants of erasing a record slot (none in the baseline)."""
+    if not (cfg.erase_torn and cfg.unstable):
+        return ()   # without marginal cells a torn erase just reads as erased
+    return (lambda s: set_lra(s, slot, marginal(s.lra[slot])),)
 
 
 def head(s, env):
@@ -323,7 +346,7 @@ def write_record(ctx, rec):
         # recorded copy must be readable *now* (checked here, at decision time).  A
         # rollback record (T == E) overwrites nothing of E's.
         raise ModelViolation(f'INV4:staging-references-unreadable-generation-of-{r.env}')
-    yield Op(f'erase-lra{slot}', lambda s: set_lra(s, slot, None))
+    yield Op(f'erase-lra{slot}', lambda s: set_lra(s, slot, None), slot_erase_torn(cfg, slot))
     torn = [lambda s: set_lra(s, slot, None)]
     if cfg.unstable:
         torn.append(lambda s: set_lra(s, slot, ('U', r)))
@@ -342,12 +365,20 @@ def repersist(ctx):
         yield from write_record(ctx, ctx.R)
         return
     slot, r = ctx.slot, ctx.R
-    yield Op(f'reprog-lra{slot}', lambda s: set_lra(s, slot, r), ())
+    torn = []
+    if ctx.cfg.reprogram_torn in ('marginal', 'invalid'):
+        # GD25Q64C datasheet: "data corruption may happen" if a program is cut short;
+        # it says nothing about re-programming identical bytes, so do not assume an
+        # interrupted re-program leaves the slot solid.
+        torn.append(lambda s: set_lra(s, slot, ('U', r)))
+    if ctx.cfg.reprogram_torn == 'invalid':
+        torn.append(lambda s: set_lra(s, slot, None))
+    yield Op(f'reprog-lra{slot}', lambda s: set_lra(s, slot, r), torn)
     # G1b scrub: the other slot did not read valid, but may hold a marginal *newer*
     # record that could read valid on a later boot.  Erase it before acting.
     other = 1 - slot
     if not ctx.cfg.mut('no_scrub') and ctx.s.lra[other] is not None and rd_slot(ctx.s, other, ctx.res) is None:
-        yield Op(f'scrub-lra{other}', lambda s: set_lra(s, other, None))
+        yield Op(f'scrub-lra{other}', lambda s: set_lra(s, other, None), slot_erase_torn(ctx.cfg, other))
 
 
 def find_committed(s, env, live, cfg=None):
@@ -980,7 +1011,11 @@ def main():
                 ('P as researched, 1 unreadable generation', Cfg('P', gen_rot=1, mutants=researched)),
                 ('P hardened, target corrupted mid-switch', Cfg('P', corrupt_mid=True)),
                 ('P hardened, 1 unreadable generation', Cfg('P', gen_rot=1)),
-                ('P hardened, 2 unreadable generations', Cfg('P', gen_rot=2))):
+                ('P hardened, 2 unreadable generations', Cfg('P', gen_rot=2)),
+                ('P, torn record-slot erases', Cfg('P', erase_torn=True)),
+                ('P hardened profile (torn erases + 1 unreadable generation)', Cfg('P', erase_torn=True, gen_rot=1)),
+                ('P without premise R (torn re-program -> marginal)', Cfg('P', reprogram_torn='marginal')),
+                ('P without premise R (torn re-program -> invalid)', Cfg('P', reprogram_torn='invalid'))):
             out, obs, first, nodes = explore(cfg, depth=args.depth, stop_first=False)
             print(f'{label} | {cfg}: nodes={nodes} {fmt(out)}')
             for v, tr in sorted(first.items()):

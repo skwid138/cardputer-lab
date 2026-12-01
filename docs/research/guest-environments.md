@@ -117,6 +117,19 @@ An independent review of the models raised four items. Details and mutation resu
   - Rot between G3c's verification and the first overwrite within one session isn't modelled.
   - A single SD store with no replica can always lose data that exists only there.
 
+### In-place re-programming (item 1): an explicit premise
+
+- **Re-persisting (RP):** P re-programs the authoritative record in place, with identical bytes, to firm up cells that may be marginal.
+- **The original model assumed an interrupted RP can't make a record read worse.** Call this **premise R**. It treated the operation as atomic.
+- **What the sources say:**
+  - The GD25Q64C datasheet only says "data corruption may happen" when a program is interrupted. It sets no limit on re-programming programmed bytes [V].
+  - ESP-IDF's own NVS re-programs already-programmed bitmap words in place on every entry update [V].
+  - Physics makes R plausible: identical data adds charge only to 0-cells [I].
+- **Model results:**
+  - With interrupted *erases* of record slots leaving the old record marginal (the best-founded new fault), P stays clean: exhaustive to 7 faults; to 5 combined with one unreadable generation [model].
+  - **Without premise R, P fails at two faults.** A torn RP degrades ACTIVE, the older STAGING record wins while the guest's magic reads 0xE9, the stock keyboot boots the guest, and Launcher later re-stages over its writes [model].
+- **Premise R must be validated on a sacrificial device, or designed out, before P could be adopted** [HW]. Candidate design-outs: hold-up for in-flight writes, or a redundant commit decision.
+
 ## Finding 3: bootloader changes
 
 | Layout | Keyboot change needed | Size |
@@ -175,7 +188,7 @@ These are measurements of Launcher 3.0.0 (`4b06de69`), built offline. The baseli
 1. Do interrupted programs on this flash produce marginal reads? [?][HW, sacrificial device]
 2. Is the second-stage boot log visible over the Cardputer's USB-C? [HW, read-only]
 3. What reset reason does an esptool hard reset produce on this board? [HW, read-only]
-4. Is re-programming already-programmed bytes on this flash safe, including an interrupted re-program? (RP in place; magic 0x00 over 0xE9) [HW]
+4. **Premise R:** can an interrupted in-place re-program of identical bytes make a record read worse on this flash? (RP in place; magic 0x00 over 0xE9.) P depends on the answer. [HW, sacrificial device]
 5. Which Launcher boot-time code writes the default `nvs`? [HW, read-only plus two reads]
 
 ## Sources (accessed 2026-12-01)

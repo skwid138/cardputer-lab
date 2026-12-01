@@ -507,6 +507,228 @@ P hardened, 2 unreadable generations | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=
        reset=L -> Launcher: ops[12] nvs:=('A', 2) torn#0 +gen-5-unreadable
        reset=O -> Launcher [SD absent]: ops[0] reprog-lra1 crash-before +gen-3-unreadable
        reset=L -> Launcher => recovery:rollback-source-unavailable
+P, torn record-slot erases | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn: nodes=2362 converged=3733
+P hardened profile (torn erases + 1 unreadable generation) | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn: nodes=19844 converged=25626, safe-stop:refused:target-unavailable=910
+P without premise R (torn re-program -> marginal) | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_marginal: nodes=7629 INV1:A-ran-on-wrong-or-torn-data=2286, INV1:B-ran-on-wrong-or-torn-data=20, INV2:A-ran-while-record-LEAVING=6, INV2:A-ran-while-record-STAGING=81, INV2:A-ran-while-record-none=37, INV2:B-ran-while-record-LEAVING=4, INV2:B-ran-while-record-STAGING=98, INV2:B-ran-while-record-none=66, INV3:lost-writes-of-A=88, INV3:lost-writes-of-B=173, STUCK:recovery:active-image-damaged=296, STUCK:recovery:no-record=1589, converged=10513
+   first INV1:A-ran-on-wrong-or-torn-data:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[13] erase-lra1 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): False} -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher => switched
+       normal use
+   first INV1:B-ran-on-wrong-or-torn-data:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[12] nvs:=('B', 0) torn#0
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): False} -> Launcher [SD absent]: ops[2] magic:=00 torn#1
+       reset=O res={'magic': True} -> guest B
+   first INV2:A-ran-while-record-LEAVING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[13] erase-lra0 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra1 torn#0
+       reset=O res={('lra', 1): False} -> Launcher [SD absent]: ops[2] magic:=00 torn#1
+       reset=O res={'magic': True} -> guest A
+   first INV2:A-ran-while-record-STAGING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): False, 'magic': True} -> guest A
+   first INV2:A-ran-while-record-none:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): False, 'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#0
+       reset=O res={('lra', 0): False, ('lra', 1): False, 'magic': True} -> guest A
+   first INV2:B-ran-while-record-LEAVING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[13] erase-lra1 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): False} -> Launcher [SD absent]: ops[2] magic:=00 torn#1
+       reset=O res={'magic': True} -> guest B
+   first INV2:B-ran-while-record-STAGING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#0
+       reset=O res={('lra', 1): False, 'magic': True} -> guest B
+   first INV2:B-ran-while-record-none:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[2] magic:=00 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): False, 'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#0
+       reset=O res={('lra', 0): False, ('lra', 1): False, 'magic': True} -> guest B
+   first INV3:lost-writes-of-A:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): True, 'magic': True} -> guest A wrote
+       reset=L res={('lra', 0): False, 'magic': False} -> Launcher: ops[8] magic:=E9 torn#1
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#0
+       reset=O res={('lra', 1): True, 'magic': True} -> guest B wrote
+       reset=L res={('lra', 1): True, 'magic': True} -> Launcher => stable
+       B used; user asks for A
+       reset=L res={('lra', 1): False, 'magic': False} -> Launcher => switched
+   first STUCK:recovery:active-image-damaged:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[5] erase-lra1 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): False} -> Launcher [SD absent]: ops[3] s0:=B(magic FF) torn#0
+       reset=L -> Launcher => recovery:active-image-damaged
+   first STUCK:recovery:no-record:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[14] prog-lra0:ACTIVEA-> torn#1
+       reset=O res={('lra', 0): False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#0
+       reset=L res={('lra', 0): False, ('lra', 1): False} -> Launcher => recovery:no-record
+P without premise R (torn re-program -> invalid) | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid: nodes=9001 INV1:A-ran-on-wrong-or-torn-data=2446, INV1:B-ran-on-wrong-or-torn-data=24, INV2:A-ran-while-record-LEAVING=6, INV2:A-ran-while-record-STAGING=120, INV2:A-ran-while-record-none=94, INV2:B-ran-while-record-LEAVING=4, INV2:B-ran-while-record-STAGING=140, INV2:B-ran-while-record-none=142, INV3:lost-writes-of-A=88, INV3:lost-writes-of-B=173, STUCK:recovery:active-image-damaged=296, STUCK:recovery:no-record=3388, converged=11607
+   first INV1:A-ran-on-wrong-or-torn-data:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[13] erase-lra1 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#1
+       reset=O -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher => switched
+       normal use
+   first INV1:B-ran-on-wrong-or-torn-data:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[12] nvs:=('B', 0) torn#0
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#1
+       reset=O -> Launcher [SD absent]: ops[1] magic:=00 torn#1
+       reset=O res={'magic': True} -> guest B
+   first INV2:A-ran-while-record-LEAVING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[13] erase-lra0 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra1 torn#1
+       reset=O -> Launcher [SD absent]: ops[1] magic:=00 torn#1
+       reset=O res={'magic': True} -> guest A
+   first INV2:A-ran-while-record-STAGING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#1
+       reset=O res={'magic': True} -> guest A
+   first INV2:A-ran-while-record-none:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#1
+       reset=O res={'magic': True} -> guest A
+   first INV2:B-ran-while-record-LEAVING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[13] erase-lra1 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#1
+       reset=O -> Launcher [SD absent]: ops[1] magic:=00 torn#1
+       reset=O res={'magic': True} -> guest B
+   first INV2:B-ran-while-record-STAGING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#1
+       reset=O res={'magic': True} -> guest B
+   first INV2:B-ran-while-record-none:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[2] magic:=00 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#1
+       reset=O res={'magic': True} -> guest B
+   first INV3:lost-writes-of-A:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra0 torn#0
+       reset=O res={('lra', 0): True, 'magic': True} -> guest A wrote
+       reset=L res={('lra', 0): False, 'magic': False} -> Launcher: ops[8] magic:=E9 torn#1
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[15] magic:=E9 torn#1
+       reset=O res={'magic': False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#0
+       reset=O res={('lra', 1): True, 'magic': True} -> guest B wrote
+       reset=L res={('lra', 1): True, 'magic': True} -> Launcher => stable
+       B used; user asks for A
+       reset=L res={('lra', 1): False, 'magic': False} -> Launcher => switched
+   first STUCK:recovery:active-image-damaged:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[5] erase-lra1 crash-before
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra0 torn#1
+       reset=O -> Launcher [SD absent]: ops[2] s0:=B(magic FF) torn#0
+       reset=L -> Launcher => recovery:active-image-damaged
+   first STUCK:recovery:no-record:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[14] prog-lra0:ACTIVEA-> torn#1
+       reset=O res={('lra', 0): False} -> Launcher [SD absent]: ops[0] reprog-lra1 torn#1
+       reset=L res={('lra', 0): False} -> Launcher => recovery:no-record
 == livelock: power cut after every k ops; sessions to converge (None = never)
 nb= 2 D: k=2:None k=3:None k=4:None k=6:None k=8:3 k=12:1 k=16:1 k=24:1 k=48:1
 nb= 2 P: k=2:None k=3:7 k=4:5 k=6:3 k=8:2 k=12:2 k=16:1 k=24:1 k=48:1

@@ -86,7 +86,7 @@ python3 -I crypto_model.py
    - concurrency.
 2. **The physics is assumed, not measured.** "Marginal" programs (cells that read differently from boot to boot) are an adversarial assumption [I].
 3. **The 2026-12-01 independent review raised four items:**
-   1. **In-place re-programming** (`repersist()`) re-programs the authoritative record in place, and the model gives that operation no torn variant. That rests on an unverified physical assumption.
+   1. **In-place re-programming** (`repersist()`) re-programs the authoritative record in place, and the model gives that operation no torn variant. That rests on an unverified physical assumption. **Investigated:** P depends on it. It is now an explicit, testable *premise R*; see below.
    2. **Corrupt generations:** `find_committed()` and `check_inv3()` don't exclude generations marked corrupt. A capture that can't be recovered could be reused, or counted as a valid copy. **Addressed;** see [Changes since the baseline](#changes-since-the-baseline).
    3. **SD durability:** the SD generation commit (file write plus A/B manifest) is modelled as atomic. FAT32, `fsync`/`close`/`rename` and SD-controller durability across abrupt power loss are unvalidated.
    4. **The crypto model is symbolic.** It labels key-derivation inputs and nonces to find (key, nonce) reuse scenarios. It is not a cryptographic implementation and not a proof. Any implementation needs specialist review, real test vectors, interoperability tests and an offline-recovery rehearsal.
@@ -154,3 +154,59 @@ Every STUCK case is a double media fault that destroyed both environments' only 
 A pre-check before the rollback record was dropped as equivalent once INV4 exempted rollback records.
 
 **Remaining granularity limit:** faults, rot included, are injected only between Launcher's flash operations. In reality a generation can rot between G3c's verification and the overwrite within one session. Keep that window short: verify immediately before the first outgoing-data unit [I].
+
+### Review item 1: in-place re-programming and record-slot erases
+
+**Sources, read 2026-12-01:**
+
+- **GigaDevice GD25Q64C datasheet**, Rev 3.0 (2018-08). Read from the copy at <https://www.espruino.com/datasheets/GD25Q64C.pdf> (SHA-256 `6b559a3426119f43424374ece43139c4a70cf80fee2ac1eebd7bcff91dd55e0d`).
+  - **§7.14 Page Program:** sending fewer than 256 bytes programs them "without having any effects on the other bytes of the same page".
+  - **Timings:** `tPP` 0.6 ms typical, 2.4 ms max; first byte 30 µs; 4 KiB sector erase 50 ms typical, 200–300 ms max.
+  - **§7.34 Reset:** "Data corruption may happen if there is an on-going or suspended internal Erase or Program operation when Reset command sequence is accepted".
+  - **Also stated:** 100k program/erase cycles; write-inhibit voltage 1.5–2.5 V.
+  - **Not stated:** any limit on re-programming bytes already programmed; the cell state after an interrupted program or erase.
+- **Which chip:** this board's in-package flash is identified only as GigaDevice JEDEC `C8 4017` (GD25Q64 class). The exact part and revision are unknown [I].
+- **ESP-IDF `spi_flash_chip_generic_write()`** (v4.4.7 and v5.5.4): programs in transactions of at most 64 bytes, sliced at page boundaries, padded with 0xFF (1-bits aren't programmed).
+  - In v4.4.7, `esp_flash_write()` also chunks at `CONFIG_SPI_FLASH_WRITE_CHUNK_SIZE`.
+  - v5.5.4's optional `CONFIG_SPI_FLASH_WARN_SETTING_ZERO_TO_ONE` check computes `flash & data`, the AND semantics this model assumes.
+- **ESP-IDF NVS** (`nvs_page.cpp`, `Page::alterEntryState`, v4.4.7 and v5.5.4): every entry-state change re-programs a whole 32-bit bitmap word in place, including 15 other entries' already-programmed bits. **Espressif's own storage relies on in-place re-programming of identical bits.**
+- **Physics [I]:** programming adds charge only to cells whose data bit is 0. Re-programming identical data doesn't pulse the 1-cells, so an interruption cannot weaken a solid 0-cell. The remaining risk is program disturb on the page's 1-cells, which no source characterises for interrupted operations.
+
+**Model changes:**
+
+- **`erase_torn`:** an interrupted erase of a record slot (in `write_record` or the scrub) leaves the old record **marginal**.
+  - This is the best-founded new fault. Erase is the longest operation, and partially erased cells can read either way.
+  - It only applies when marginal cells are modelled at all (`unstable`).
+- **`reprogram_torn='marginal' | 'invalid'`:** an interrupted in-place re-program (RP) leaves the record marginal, or reading invalid.
+  - The default `'none'` is **premise R**: *re-programming identical bytes in place never makes a record read worse, even if interrupted.*
+
+**Results** (`deep-runs.txt`; *hardened profile* = `erase_torn=True, gen_rot=1`):
+
+| Configuration | Result |
+|---|---|
+| P with torn slot erases | Clean, exhaustive to 7 faults |
+| P, hardened profile | Clean, exhaustive to 5 faults and over 100k random runs |
+| P, hardened profile + resident + B1′ | Clean, exhaustive to 4 faults |
+| **P without premise R** | **Fails at 2 faults** (INV1, INV2, INV3); 3,117 of 100k random runs violate |
+
+**Mechanism** (deterministic test `test_without_premise_r_a_torn_rp_lets_the_guest_run_under_an_older_record`):
+1. A torn enable leaves B's magic marginal.
+2. Launcher re-persists ACTIVE(B) in place, and that RP is interrupted.
+3. On the next boot ACTIVE reads invalid, so the older STAGING record wins, while the magic reads 0xE9.
+4. The stock keyboot boots B under STAGING (INV2). Launcher later re-stages over B's writes (INV3).
+
+**Conclusion:**
+- **Premise R is load-bearing for P.** No primary source found excludes a violation, and the physics makes R plausible [I]. It must be validated [HW, sacrificial device] or designed out before P could be adopted.
+- **Directions, not modelled:**
+  - measure R: repeatedly interrupt the RP of a CRC-protected record with controlled power cuts, and log boot-to-boot read stability;
+  - **write hold-up:** brown-out detection plus enough capacitance that an in-flight program (≤ 2.4 ms) completes;
+  - store the commit decision redundantly, so that one degraded record cannot regress it.
+
+**Targeted mutation checks of the fault injection:** six mutants, all killed:
+- no torn slot erase;
+- torn erase ignoring `unstable`;
+- no marginal RP;
+- no invalid RP;
+- untorn scrub;
+- untorn `write_record` erase.
+
