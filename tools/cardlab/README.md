@@ -67,9 +67,18 @@ uv run mypy
 
 The tests build synthetic images with `tests/builders.py` and `tests/spiffs_builder.py`.
 
-**Optional independent check.** `tests/fixtures/make_fixtures.py` generates SPIFFS fixtures with Espressif's own `spiffsgen.py` from ESP-IDF v4.4.7. That script's SHA-256 is pinned. With those fixtures, `test_reads_espressif_spiffsgen_image` checks the reader against an implementation that is not ours; without them, the test is skipped. To generate them:
+**Independent SPIFFS check.** `tests/fixtures/make_fixtures.py` generates fake SPIFFS images with Espressif's own `spiffsgen.py` from ESP-IDF v4.4.7, whose SHA-256 is pinned in the script:
+- a small MeshCore-like volume;
+- the same files at 0x70000, the size Launcher creates and the migration target;
+- an empty volume.
+
+The tests then check cardlab's reader against an implementation that is not ours. Once the fixtures are committed, CI sets `REQUIRE_SPIFFS_ORACLE=1`, so missing fixtures fail instead of skipping. To generate them:
 
 ```sh
-curl -fsSLo /tmp/spiffsgen.py https://raw.githubusercontent.com/espressif/esp-idf/v4.4.7/components/spiffs/spiffsgen.py
-uv run python tests/fixtures/make_fixtures.py --spiffsgen /tmp/spiffsgen.py
+cd "$(git rev-parse --show-toplevel)/tools/cardlab"
+curl -fsSL -o /tmp/spiffsgen-v4.4.7.py https://raw.githubusercontent.com/espressif/esp-idf/38eeba213aa695aabfd6d89aa9f5078dbe5a94c3/components/spiffs/spiffsgen.py
+uv run python tests/fixtures/make_fixtures.py --spiffsgen /tmp/spiffsgen-v4.4.7.py
+ls -l tests/fixtures/*.spiffs.bin
 ```
+
+The script refuses to run unless the downloaded file's SHA-256 matches the pinned value.

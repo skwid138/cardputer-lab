@@ -1,4 +1,5 @@
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -82,17 +83,29 @@ def test_size_must_be_whole_blocks() -> None:
         read_spiffs(b"\xff" * (BLOCK + 1))
 
 
-ORACLE = Path(__file__).parent / "fixtures" / "meshcore-node.spiffs.bin"
+# --- independent oracle: images written by Espressif's spiffsgen.py, not by our builder ---
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
 
-@pytest.mark.skipif(not ORACLE.exists(), reason="spiffsgen fixtures not generated")
-def test_reads_espressif_spiffsgen_image() -> None:
-    from fixtures.make_fixtures import meshcore_node_files
+def _oracle_specs() -> list[tuple[str, dict[str, bytes], int]]:
+    from fixtures.make_fixtures import fixture_specs
 
-    volume = read_spiffs(ORACLE.read_bytes())
-    expected = {f"/{name}": data for name, data in meshcore_node_files().items()}
+    return fixture_specs()
+
+
+@pytest.mark.parametrize(("name", "files", "size"), _oracle_specs(), ids=lambda v: str(v)[:40])
+def test_reads_espressif_spiffsgen_images(name: str, files: dict[str, bytes], size: int) -> None:
+    path = FIXTURE_DIR / name
+    if not path.exists():
+        if os.environ.get("REQUIRE_SPIFFS_ORACLE"):
+            pytest.fail(f"{name} missing; run tests/fixtures/make_fixtures.py (see README)")
+        pytest.skip("spiffsgen fixtures not generated")
+    volume = read_spiffs(path.read_bytes())
+    assert volume.size == volume.formatted_size == size
     assert volume.magic_valid is True
-    assert {f.name: f.data for f in volume.files} == expected
+    assert volume.problems == []
+    assert {f.name: f.data for f in volume.files} == {f"/{n}": d for n, d in files.items()}
 
 
 def test_never_written_file_reads_as_empty_without_problems() -> None:
