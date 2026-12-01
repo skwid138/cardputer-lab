@@ -4,6 +4,10 @@ The durable findings of the 2026-12-01 guest-environment research.
 - **Models and outputs:** [`research/guest-environments/`](../../research/guest-environments/README.md).
 - **Status:** research. Nothing here is an approved architecture or a hardware-validated guarantee.
 - **Protocol P is the preferred research candidate.** It is not approved, and it is not hardware-validated.
+- **Two caveats from the 2026-12-01 model review:**
+  - P's safety **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
+  - It also depends on an **SD-durability assumption**.
+  - See [Model hardening](#model-hardening-2026-12-01-review).
 - **Labels:**
   - **[V]** verified in a cited primary source, or measured by the stated command;
   - **[I]** inference;
@@ -70,6 +74,7 @@ A **guest environment** is a firmware that Launcher installs into one shared app
 | P5 | Write **STAGING(A@g′ → B@h)** |
 | P6 | **Stage B, unit by unit.** Write sector 0 with the magic left at 0xFF, then the body, data and `nvs`. **Skip a unit only if its content hash matches the target** |
 | P6′ | **G3c:** before the first unit that overwrites A's data, re-verify g′. If it's unreadable while A's data is still live, capture again and re-point STAGING (added 2026-12-01, see [Model hardening](#model-hardening-2026-12-01-review)) |
+| P7 | *(residents only)* Write otadata → B's slot |
 | P8 | Write **ACTIVE(B@h)**: the commit |
 | P9 | **Enable B:** program its magic 0xFF→0xE9, then verify the image |
 
@@ -96,7 +101,7 @@ A **guest environment** is a firmware that Launcher installs into one shared app
 | P (hardened), any one generation unreadable | exhaustive to 5; 100k random | none |
 | P (hardened), two generations unreadable | exhaustive to 4 | no data violations; read-only recovery stops when both environments' only copies are lost |
 
-- **Mutants [model]:** each guard was removed in turn, and every non-equivalent removal produced a violation (15 of 15).
+- **Mutants [model]:** each guard was removed in turn, and every non-equivalent removal produced a violation: 15 of 15 originally, plus the three hardening guards (18 of 18).
   - *Verified-skip* and *scrub* are each equivalent alone, but required together.
 - **Livelock [model]:** P converges if each session gets roughly one 64 KiB unit of progress. D needs a whole uninterrupted staging pass.
 

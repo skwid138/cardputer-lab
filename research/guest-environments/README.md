@@ -32,10 +32,10 @@ These are the host-side models behind the guest-environment research for M5Launc
 
 ### Original files and hashes
 
-| File | Original SHA-256 (research cache) | Tracked baseline |
-|---|---|---|
-| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical |
-| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical |
+| File | Original SHA-256 (research cache) | Tracked baseline | Tracked now (after hardening) |
+|---|---|---|---|
+| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` |
+| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) |
 
 - **Privacy review before committing:** no keys, MACs, device data, image digests, private folder names or absolute paths. The only path is the repo-relative reference to the local note. **No sanitization was needed.**
 - **Later commits** change `txn_model.py` (hardening); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get the baseline back: the commit that added this README.
