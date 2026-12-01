@@ -1,0 +1,28 @@
+== exhaustive (stop_first=False); outcomes are counted per schedule end
+D, torn reads always invalid | D/kb=stock/res=0G/weak=0/nb=2/unst=0/mut=- depth=4 intents=BA: nodes=16660 converged=20351
+   violation kinds: none
+D, torn reads always invalid | D/kb=stock/res=0G/weak=0/nb=2/unst=0/mut=- depth=5 intents=BA: nodes=86944 converged=111002
+   violation kinds: none
+D, torn reads always invalid, §2.8 store_seq rule | D/kb=stock/res=0G/weak=0/nb=2/unst=0/mut=- depth=4 intents=BA: nodes=10925 converged=11942, safe-stop:recovery:store-seq<sd (2.8 full-image-restore rule)=1184
+   violation kinds: none
+D, marginal cells | D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=3 intents=BA: nodes=5467 INV1:A-ran-on-wrong-or-torn-data=84, INV1:B-ran-on-wrong-or-torn-data=64, INV3:lost-writes-of-A=11, INV3:lost-writes-of-B=11, STUCK:recovery:active-image-invalid=554, STUCK:recovery:no-record=448, converged=7239
+   violation kinds: ['INV1:A-ran-on-wrong-or-torn-data', 'INV1:B-ran-on-wrong-or-torn-data', 'INV3:lost-writes-of-A', 'INV3:lost-writes-of-B', 'STUCK:recovery:active-image-invalid', 'STUCK:recovery:no-record']
+D + in-place RP only | D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=d_rp depth=4 intents=BA: nodes=28320 STUCK:recovery:no-record=736, converged=38860
+   violation kinds: ['STUCK:recovery:no-record']
+P, marginal cells | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=6 intents=BA: nodes=8768 converged=14288
+   violation kinds: none
+P, marginal cells | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=7 intents=BA: nodes=15778 converged=26452
+   violation kinds: none
+P, target generation corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=5 intents=BA: nodes=25805 converged=15254, safe-stop:refused:target-unavailable=2443
+   violation kinds: none
+P, 3 body blocks, B->A->B | P/kb=stock/res=0G/weak=0/nb=3/unst=1/mut=- depth=5 intents=BAB: nodes=15201 converged=20321
+   violation kinds: none
+P + resident + B1p, otadata -> guest | P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=- depth=6 intents=BA: nodes=8469 converged=14288
+   violation kinds: none
+P + resident + B1p, otadata -> resident | P/kb=B1p/res=1R/weak=0/nb=2/unst=1/mut=- depth=4 intents=BA: nodes=447 converged=668
+   violation kinds: none
+== random: 100k runs, <=12 faults, 4 intents each, seed=7
+D | D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: INV1:A-ran-on-wrong-or-torn-data=58, INV1:B-ran-on-wrong-or-torn-data=102, INV3:lost-writes-of-A=57, INV3:lost-writes-of-B=95, ok=86884, stop:recovery:active-image-invalid=357, stop:recovery:no-record=1090, stop:refused:no-sd=11357
+P | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: ok=89700, stop:refused:no-sd=10300
+P, target generation corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: ok=68074, stop:refused:no-sd=10343, stop:refused:target-unavailable=21583
+P + resident + B1p | P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=-: ok=89851, stop:refused:no-sd=10149

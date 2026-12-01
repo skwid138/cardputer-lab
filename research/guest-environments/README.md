@@ -17,6 +17,8 @@ These are the host-side models behind the guest-environment research for M5Launc
 |---|---|
 | `models/txn_model.py` | Switch-transaction model: design D versus protocol P, fault injection, invariants, mutants, livelock |
 | `models/crypto_model.py` | Symbolic (key, nonce) reuse model for chunked AEAD under restores and retries |
+| `models/deep_runs.py` | The slower runs behind the findings' results table (about a minute) |
+| `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
 ## Provenance
 
@@ -57,9 +59,18 @@ python3 -I txn_model.py --suite all --depth 4
 python3 -I crypto_model.py
 ```
 
-- `--suite all --depth 4` runs in about 15 s.
+- To regenerate the tracked results, from `models/`:
+  - `python3 -I txn_model.py --suite all --depth 4 > ../results/suite-all-depth4.txt` (about 15 s);
+  - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about a minute; timings go to stderr);
+  - `python3 -I crypto_model.py > ../results/crypto.txt`.
 - Suites are `baseline`, `keyboot`, `mutants`, `livelock` and `random`.
 - `--depth` is the number of injected faults for the exhaustive searches.
+
+### Results provenance
+
+- **`results/` was regenerated from the tracked models,** not copied from the research cache.
+- **Some cached `out-*.txt` files predate the final model revision,** so their node counts differ slightly, for example in the P rows at depth 3. Their conclusions are the same.
+- **Regenerated results match the research note's figures,** including D's 312 violating runs out of 100k and the clean P rows.
 
 ## Limitations
 
