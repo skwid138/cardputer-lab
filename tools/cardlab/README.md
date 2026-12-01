@@ -1,0 +1,84 @@
+# cardlab
+
+Offline, read-only tools for the cardputer-lab Cardputer. The first commands check a full flash image of the Cardputer before any firmware change ([issue #3](https://github.com/skwid138/cardputer-lab/issues/3)).
+
+## Run
+
+Requires [uv](https://docs.astral.sh/uv/). Python 3.12 is pinned in `.python-version`. There are no runtime dependencies beyond the standard library.
+
+```sh
+cd tools/cardlab
+uv run cardlab image verify /path/to/full-flash.bin --sha256sums /path/to/SHA256SUMS
+uv run cardlab image verify /path/to/full-flash.bin --expect-pubkey-prefix 1a2b3c4d
+uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
+```
+
+- **`image verify`** checks:
+  - image size (8 MiB) and its SHA-256 against a checksum file;
+  - the bootloader (ESP32-S3 chip id, checksum, SHA-256);
+  - the partition table (MD5, alignment, overlaps);
+  - the app that otadata would boot (checksum, SHA-256, embedded description);
+  - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages);
+  - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length).
+- **`image compare`** reports which regions of two reads differ.
+  - It passes when:
+    - both reads are complete 8 MiB images;
+    - the bootloader, partition table and apps are identical;
+    - otadata boots the same slot;
+    - every SPIFFS partition readable in the first read is still mountable in the second;
+    - the MeshCore identity file is unchanged.
+  - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
+
+## Output contract
+
+This follows the owner's script conventions:
+- `-h/--help` prints to stdout.
+- The report is JSON on stdout with `"version": 1`.
+- A PASS/FAIL summary goes to stderr.
+- Exit codes: `0` all checks passed, `1` a check failed (or an internal error, reported in one line without a traceback), `2` usage error or unreadable input.
+
+**Redaction is by construction.** Reports contain only derived facts:
+- sizes, counts and verdicts;
+- the whole image's SHA-256;
+- a 4-byte public-key prefix;
+- names of files the firmware is known to write.
+
+Reports never contain key material, channel names or secrets, contact data, message contents, or the names of unrecognised files. Tests assert that the fake secrets in the fixtures never appear in any output, as hex or base64.
+
+Per-file digests are computed for `compare` but never printed: a digest of a low-entropy file, such as prefs holding a PIN, could confirm a guess.
+
+## What it understands
+
+| Area | Format source |
+|---|---|
+| Partition table, ESP image header, `esp_app_desc_t`, otadata | ESP-IDF documentation and source (`gen_esp32part.py`, `esp_image_format.h`, `otatool.py`) |
+| SPIFFS | SPIFFS 0.3.7 (`0dbb3f71`) as configured by ESP-IDF v4.4.7 / arduino-esp32 2.0.17: 256 B pages, 4 KiB blocks, 32 B names, 4 B metadata, magic with length, unaligned index tables |
+| MeshCore node data | zbruceli/meshcore_cardputer v0.5.0 on MeshCore 1.18.0: `/identity/_main.id` (public 32 B + expanded private 64 B), `/contacts3` (152 B records), `/channels2` (68 B records) |
+
+Not parsed yet: LittleFS, FAT, NVS. A SPIFFS build with a different configuration would be reported as unreadable rather than misread.
+
+## Develop
+
+```sh
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+```
+
+The tests build synthetic images with `tests/builders.py` and `tests/spiffs_builder.py`.
+
+**Independent SPIFFS check.** `tests/fixtures/make_fixtures.py` generates fake SPIFFS images with Espressif's own `spiffsgen.py` from ESP-IDF v4.4.7, whose SHA-256 is pinned in the script:
+- a small MeshCore-like volume;
+- the same files at 0x70000, the size Launcher creates and the migration target;
+- an empty volume.
+
+The tests then check cardlab's reader against an implementation that is not ours. Once the fixtures are committed, CI sets `REQUIRE_SPIFFS_ORACLE=1`, so missing fixtures fail instead of skipping. To generate them:
+
+```sh
+cd "$(git rev-parse --show-toplevel)/tools/cardlab"
+curl -fsSL -o /tmp/spiffsgen-v4.4.7.py https://raw.githubusercontent.com/espressif/esp-idf/38eeba213aa695aabfd6d89aa9f5078dbe5a94c3/components/spiffs/spiffsgen.py
+uv run python tests/fixtures/make_fixtures.py --spiffsgen /tmp/spiffsgen-v4.4.7.py
+ls -l tests/fixtures/*.spiffs.bin
+```
+
+The script refuses to run unless the downloaded file's SHA-256 matches the pinned value.

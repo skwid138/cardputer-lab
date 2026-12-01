@@ -1,0 +1,470 @@
+import base64
+import hashlib
+import json
+import os
+import struct
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cardlab.cli import main
+from cardlab.ed25519 import expand_seed, public_key_from_expanded
+
+from builders import app_image, default_8mb_entries, flash_image
+from spiffs_builder import SpiffsBuilder
+
+FAKE_SEED = bytes([0x11] * 32)
+FAKE_EXPANDED = expand_seed(FAKE_SEED)
+FAKE_PUBLIC = public_key_from_expanded(FAKE_EXPANDED)
+FAKE_CHANNEL_SECRET = bytes([0xC5] * 16) + bytes([0x3A] * 16)
+SPIFFS_SIZE = 64 * 1024
+SECRETS = [FAKE_EXPANDED, FAKE_EXPANDED[:32], FAKE_EXPANDED[32:], FAKE_CHANNEL_SECRET]
+
+
+def node_spiffs(
+    *,
+    identity: bytes | None = None,
+    msgs: bytes = b"hello",
+    contacts: bytes | None = bytes(152 * 3),
+    size: int = SPIFFS_SIZE,
+    corrupt: str | None = None,
+) -> bytes:
+    builder = SpiffsBuilder(size)
+    builder.add_file(
+        "/identity/_main.id", identity if identity is not None else FAKE_PUBLIC + FAKE_EXPANDED
+    )
+    if contacts is None:
+        builder.add_file("/contacts3", b"", header_size=0xFFFFFFFF)  # created, never written
+    else:
+        builder.add_file("/contacts3", contacts)
+    channels = bytes(4) + b"fake".ljust(32, b"\x00") + FAKE_CHANNEL_SECRET
+    builder.add_file("/channels2", channels + bytes(68 * 7))
+    pages = builder.add_file("/prefs.json", b'{"name":"fake-node"}' * 20)
+    builder.add_file("/msgs", msgs)
+    builder.add_file("/bl/0a1b2c3d", b"blob")
+    image = bytearray(builder.build())
+    if corrupt == "prefs":
+        image[pages[2] * 256] ^= 0x01  # break the second data page of /prefs.json
+    return bytes(image)
+
+
+def write_image(tmp_path: Path, name: str = "flash.bin", **kwargs: object) -> Path:
+    kwargs.setdefault("entries", default_8mb_entries(spiffs_size=SPIFFS_SIZE))
+    kwargs.setdefault("spiffs", node_spiffs())
+    path = tmp_path / name
+    path.write_bytes(bytes(flash_image(**kwargs)))  # type: ignore[arg-type]
+    return path
+
+
+def run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, dict[str, Any], str]:
+    code = main(list(args))
+    out, err = capsys.readouterr()
+    return code, (json.loads(out) if out.strip() else {}), out + err
+
+
+def assert_no_secrets(text: str) -> None:
+    for secret in SECRETS:
+        for encoded in (secret.hex(), secret.hex().upper(), base64.b64encode(secret).decode()):
+            assert encoded not in text
+    assert FAKE_PUBLIC.hex() not in text  # only a short prefix of the public key is shown
+
+
+def test_verify_good_image_passes_and_redacts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = write_image(tmp_path)
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{hashlib.sha256(image.read_bytes()).hexdigest()}  flash.bin\n")
+
+    code, report, text = run(
+        capsys,
+        "image",
+        "verify",
+        str(image),
+        "--sha256sums",
+        str(sums),
+        "--expect-pubkey-prefix",
+        FAKE_PUBLIC[:4].hex(),
+    )
+
+    assert code == 0, text
+    assert report["version"] == 1
+    assert report["passed"] is True
+    meshcore = report["meshcore"]
+    assert isinstance(meshcore, dict)
+    assert meshcore["identity"]["keypair_consistent"] is True
+    assert meshcore["identity"]["public_key_prefix"] == FAKE_PUBLIC[:4].hex()
+    assert meshcore["contacts"]["records"] == 3
+    assert meshcore["channels"]["configured"] == 1
+    assert meshcore["other_files"] == {"count": 1, "bytes": 4}
+    assert_no_secrets(text)
+
+
+def test_verify_reports_each_failed_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken_identity = FAKE_PUBLIC + bytes(64)
+    image = write_image(tmp_path, spiffs=node_spiffs(identity=broken_identity))
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("0" * 64 + "  flash.bin\n")
+
+    code, report, text = run(
+        capsys,
+        "image",
+        "verify",
+        str(image),
+        "--sha256sums",
+        str(sums),
+        "--expect-pubkey-prefix",
+        "deadbeef",
+    )
+
+    assert code == 1
+    failed = {c["name"] for c in report["checks"] if c["passed"] is False}
+    assert {
+        "image_sha256_matches_sums",
+        "identity_keypair_consistent",
+        "identity_matches_expected_prefix",
+    } <= failed
+    assert_no_secrets(text)
+
+
+def test_verify_detects_spiffs_formatted_for_wrong_size(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = write_image(tmp_path, entries=default_8mb_entries(spiffs_size=2 * SPIFFS_SIZE))
+    code, report, _ = run(capsys, "image", "verify", str(image))
+    assert code == 1
+    failed = {c["name"] for c in report["checks"] if c["passed"] is False}
+    assert "data_partition_spiffs_magic" in failed
+
+
+def test_verify_corrupt_app_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    app = bytearray(app_image())
+    app[300] ^= 0x01
+    image = write_image(tmp_path, app=bytes(app))
+    code, report, _ = run(capsys, "image", "verify", str(image))
+    assert code == 1
+    assert report["boot_app"]["checksum_valid"] is False
+
+
+def test_verify_wrong_size_image_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "short.bin"
+    path.write_bytes(
+        bytes(flash_image(entries=default_8mb_entries(spiffs_size=SPIFFS_SIZE)))[: 4 * 1024 * 1024]
+    )
+    code, report, _ = run(capsys, "image", "verify", str(path))
+    assert code == 1
+    failed = {c["name"] for c in report["checks"] if c["passed"] is False}
+    assert "image_size_8mib" in failed
+
+
+def test_verify_encrypted_looking_image_fails_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "noise.bin"
+    path.write_bytes(hashlib.sha256(b"seed").digest() * (8 * 1024 * 1024 // 32))
+    code, _, text = run(capsys, "image", "verify", str(path))
+    assert code == 1
+    assert "encrypted" in text
+
+
+def test_compare_separates_data_changes_from_code_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = write_image(tmp_path, "a.bin", spiffs=node_spiffs(msgs=b"one"))
+    second = write_image(tmp_path, "b.bin", spiffs=node_spiffs(msgs=b"two"))
+    code, report, text = run(capsys, "image", "compare", str(first), str(second))
+
+    assert code == 0
+    assert report["code_identical"] is True
+    assert report["identity_identical"] is True
+    changed = {f["name"] for f in report["meshcore_files"] if not f["equal"]}
+    assert changed == {"/msgs"}
+    assert_no_secrets(text)
+
+
+def test_compare_flags_identity_change(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    other = expand_seed(bytes([0x22] * 32))
+    first = write_image(tmp_path, "a.bin")
+    second = write_image(
+        tmp_path, "b.bin", spiffs=node_spiffs(identity=public_key_from_expanded(other) + other)
+    )
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["identity_identical"] is False
+
+
+def test_missing_file_is_a_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, text = run(capsys, "image", "verify", str(tmp_path / "nope.bin"))
+    assert code == 2
+    assert "nope.bin" in text
+
+
+def test_help_goes_to_stdout_and_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["image", "verify", "--help"])
+    assert exit_info.value.code == 0
+    assert "usage" in capsys.readouterr().out
+
+
+def test_bad_prefix_is_a_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    image = write_image(tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["image", "verify", str(image), "--expect-pubkey-prefix", "xyz"])
+    assert exit_info.value.code == 2
+
+
+def failed_checks(report: dict[str, Any]) -> set[str]:
+    return {c["name"] for c in report["checks"] if c["passed"] is False}
+
+
+def test_verify_accepts_node_with_never_written_contacts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = write_image(tmp_path, spiffs=node_spiffs(contacts=None))
+    code, report, text = run(capsys, "image", "verify", str(image))
+    assert code == 0, text
+    assert report["meshcore"]["contacts"]["records"] == 0
+
+
+def test_verify_fails_on_corrupted_non_identity_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = write_image(tmp_path, spiffs=node_spiffs(corrupt="prefs"))
+    code, report, _ = run(capsys, "image", "verify", str(image))
+    assert code == 1
+    assert "data_partition_spiffs_consistent" in failed_checks(report)
+
+
+@pytest.mark.parametrize("length", [2, 8, 12, 64])
+def test_expected_prefix_of_any_length_is_checked_against_the_full_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], length: int
+) -> None:
+    image = write_image(tmp_path)
+    good = FAKE_PUBLIC.hex()[:length]
+    code, _, text = run(capsys, "image", "verify", str(image), "--expect-pubkey-prefix", good)
+    assert code == 0
+    bad = ("0" if good[-1] != "0" else "1").join([good[:-1], ""])
+    code, _, text = run(capsys, "image", "verify", str(image), "--expect-pubkey-prefix", bad)
+    assert code == 1
+    assert_no_secrets(text)
+
+
+def test_verify_reports_no_per_file_digests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, report, _ = run(capsys, "image", "verify", str(write_image(tmp_path)))
+    assert all("sha256" not in f for f in report["meshcore"]["files"])
+
+
+def test_verify_boots_factory_when_otadata_is_empty(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from builders import Entry
+
+    entries = [
+        Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+        Entry(1, 0x00, 0xE000, 0x2000, "otadata"),
+        Entry(0, 0x00, 0x10000, 0x330000, "app0"),  # factory, labelled app0 for the builder
+        Entry(0, 0x10, 0x340000, 0x330000, "ota_0"),
+        Entry(1, 0x82, 0x670000, SPIFFS_SIZE, "spiffs"),
+    ]
+    code, report, text = run(capsys, "image", "verify", str(write_image(tmp_path, entries=entries)))
+    assert code == 0, text
+    assert report["boot_app"]["partition"] == "app0"
+
+
+def test_non_utf8_sums_file_is_a_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_bytes(b"\xff\xfe\x00garbage")
+    code, _, _ = run(
+        capsys, "image", "verify", str(write_image(tmp_path)), "--sha256sums", str(sums)
+    )
+    assert code == 2
+
+
+def test_out_of_range_spiffs_page_reports_instead_of_crashing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/identity/_main.id", FAKE_PUBLIC + FAKE_EXPANDED)
+    pages = builder.add_file("/prefs.json", b"x" * 300)
+    builder.set_index_entry(pages[0], 1, 0x7FFF)
+    code, report, _ = run(
+        capsys, "image", "verify", str(write_image(tmp_path, spiffs=builder.build()))
+    )
+    assert code == 1
+    assert "data_partition_spiffs_consistent" in failed_checks(report)
+
+
+@pytest.mark.parametrize(
+    "second_spiffs",
+    [b"\xff" * SPIFFS_SIZE, "formatted-for-half"],
+    ids=["erased", "wrong-size"],
+)
+def test_compare_fails_when_second_read_lost_the_data_partition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], second_spiffs: object
+) -> None:
+    if second_spiffs == "formatted-for-half":
+        half = node_spiffs(size=SPIFFS_SIZE // 2)
+        second_spiffs = half + b"\xff" * (SPIFFS_SIZE // 2)
+    assert isinstance(second_spiffs, bytes)
+    first = write_image(tmp_path, "a.bin")
+    second = write_image(tmp_path, "b.bin", spiffs=second_spiffs)
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["passed"] is False
+
+
+def test_compare_fails_when_boot_slot_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = write_image(tmp_path, "a.bin", ota=(1, None))
+    second = write_image(tmp_path, "b.bin", ota=(1, 2))
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["boot_slot_identical"] is False
+
+
+def test_compare_fails_on_truncated_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = write_image(tmp_path, "a.bin")
+    second = tmp_path / "b.bin"
+    second.write_bytes(first.read_bytes()[: -64 * 1024])
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["same_size"] is False
+
+
+def test_compare_region_names_cannot_collide_with_partition_labels(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = write_image(tmp_path, "a.bin")
+    _, report, _ = run(capsys, "image", "compare", str(first), str(first))
+    names = [r["name"] for r in report["regions"]]
+    assert "partition:spiffs" in names
+    assert len(names) == len(set(names))
+
+
+def test_unexpected_internal_error_exits_one_without_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cardlab import image as image_module
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise struct.error("synthetic")
+
+    monkeypatch.setattr(image_module, "verify", explode)
+    code, _, text = run(capsys, "image", "verify", str(write_image(tmp_path)))
+    assert code == 1
+    assert "internal error" in text
+    assert "Traceback" not in text
+
+
+# --- compare must not equate "unknown" or "identically broken" with success ---
+
+
+def spiffs_without_identity() -> bytes:
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/prefs.json", b'{"name":"fake-node"}')
+    return builder.build()
+
+
+@pytest.mark.parametrize(
+    "spiffs",
+    [spiffs_without_identity(), b"\xff" * SPIFFS_SIZE, node_spiffs(corrupt="prefs")],
+    ids=["no-identity", "unreadable-spiffs", "damaged-file"],
+)
+def test_compare_fails_when_both_reads_share_a_defect(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], spiffs: bytes
+) -> None:
+    first = write_image(tmp_path, "a.bin", spiffs=spiffs)
+    second = write_image(tmp_path, "b.bin", spiffs=spiffs)
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["passed"] is False
+
+
+def test_compare_fails_when_second_read_has_damaged_files_despite_valid_magic(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = write_image(tmp_path, "a.bin")
+    second = write_image(tmp_path, "b.bin", spiffs=node_spiffs(corrupt="prefs"))
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["b"]["valid"] is False
+
+
+def test_compare_fails_for_identically_corrupted_images(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = bytearray(app_image())
+    app[300] ^= 0x01
+    first = write_image(tmp_path, "a.bin", app=bytes(app))
+    second = write_image(tmp_path, "b.bin", app=bytes(app))
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["identical"] is True
+    assert report["a"]["valid"] is False
+
+
+def test_compare_reports_failed_checks_of_each_image(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = FAKE_PUBLIC + bytes(64)
+    first = write_image(tmp_path, "a.bin")
+    second = write_image(tmp_path, "b.bin", spiffs=node_spiffs(identity=broken))
+    _, report, text = run(capsys, "image", "compare", str(first), str(second))
+    assert "identity_keypair_consistent" in report["b"]["failed_checks"]
+    assert report["a"]["failed_checks"] == []
+    assert_no_secrets(text)
+
+
+def test_verify_accepts_an_espressif_packed_448k_identity_volume(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End-to-end check of the migration target: an identity volume packed by spiffsgen at the
+    0x70000 size Launcher creates, verified inside a full image."""
+    fixture = Path(__file__).parent / "fixtures" / "meshcore-node-448k.spiffs.bin"
+    if not fixture.exists():
+        if os.environ.get("REQUIRE_SPIFFS_ORACLE") or os.environ.get("CI"):
+            pytest.fail("meshcore-node-448k.spiffs.bin missing; run make_fixtures.py")
+        pytest.skip("spiffsgen fixtures not generated")
+    from fixtures.make_fixtures import FAKE_SEED
+
+    image = write_image(
+        tmp_path, entries=default_8mb_entries(spiffs_size=0x70000), spiffs=fixture.read_bytes()
+    )
+    public = public_key_from_expanded(expand_seed(FAKE_SEED))
+    code, report, text = run(
+        capsys, "image", "verify", str(image), "--expect-pubkey-prefix", public.hex()[:8]
+    )
+    assert code == 0, text
+    assert report["data_partitions"][0]["formatted_size"] == "0x70000"
+
+
+def test_compare_fails_when_only_the_boot_slot_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both slots hold the same valid app, so only the boot-slot check can catch the switch."""
+    from builders import place
+
+    def with_app_in_both_slots(name: str, ota: tuple[int | None, int | None]) -> Path:
+        path = write_image(tmp_path, name, ota=ota)
+        flash = bytearray(path.read_bytes())
+        place(flash, 0x340000, app_image())
+        path.write_bytes(bytes(flash))
+        return path
+
+    first = with_app_in_both_slots("a.bin", (1, None))
+    second = with_app_in_both_slots("b.bin", (1, 2))
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert report["a"]["valid"]
+    assert report["b"]["valid"]
+    assert report["boot_slot_identical"] is False
+    assert code == 1

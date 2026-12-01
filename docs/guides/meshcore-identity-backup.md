@@ -1,41 +1,64 @@
 # MeshCore identity backup, verification and restore (Cardputer ADV)
 
-> **Status: DRAFT, NOT VALIDATED ON HARDWARE.** Desk research on 2026-11-30, independently reviewed (see [Review history](#review-history)). Nothing here has been run against a device yet.
+> **Status:**
+> - **L1 (read, MAC capture, security check) and L2 (offline verification) are validated** on the lab device (2026-11-30).
+> - **Restores have not yet been run as written.** The full-image rollback is exercised in the migration rehearsal (#5).
 >
 > Steps that read the device are non-destructive. Steps that **write** to the device are marked **WRITE** and need an explicit owner decision every time.
->
-> Expected outputs come from tool documentation and source code; exact wording may differ.
 
-This runbook protects the existing MeshCore identity on the Cardputer: its private key, contacts and private channel. Complete it **before** any firmware change, M5Launcher migration, factory reset, or web-installer "erase".
+This runbook protects the MeshCore identity on the Cardputer: its private key, contacts and private channel. Complete L0–L2 **before** any firmware change, M5Launcher migration, factory reset, or web-installer "erase".
 
-**Lab status (2026-11-30):** the owner has a full 8 MiB image (esptool 5.7.0, single read, sha256 recorded) stored outside the repository, plus MeshCore app and config exports for both devices. It has not yet been verified offline (L2), and no MAC has been recorded. See [Adopting an existing backup](#adopting-an-existing-backup-taken-another-way).
+**Lab status (2026-11-30):**
+- **Image:** the owner's full 8 MiB image passes `cardlab image verify`:
+  - bootloader, partition table (`default_8MB`) and app are valid, and byte-identical to the official v0.5.0 release;
+  - the identity is present and its key pair is self-consistent;
+  - contacts and channels are well formed.
+- **Export:** the owner's app config export carries the same public key, channels and contacts.
+- **Device:** the MAC is recorded. A fresh, `verify-flash`-checked pre-migration read (2026-11-30) passes `verify` and `compare` against the original image: identity identical, only messages and contacts changed.
 
-Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved.
+Labels: **[V]** verified against a cited source or the real image · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved.
 
 ## Why this matters
 
-The Cardputer runs **zbruceli/meshcore_cardputer v0.5.0** ("Bruce's MeshCore"; MIT licensed; unrelated to the Bruce security firmware). It embeds upstream MeshCore companion 1.18.0 [V] [1][2].
+The Cardputer runs **zbruceli/meshcore_cardputer v0.5.0**, which embeds upstream MeshCore companion 1.18.0 [V] [1][2]. The owner calls it "Bruce's MeshCore"; it is MIT licensed and unrelated to the Bruce security firmware.
 
-- **All MeshCore state lives in one SPIFFS partition** at `0x670000`, size `0x180000` (Arduino `default_8MB.csv`) [V] [1][3]. That partition holds:
+- **All MeshCore state lives in one SPIFFS partition** at `0x670000`, size `0x180000` (Arduino `default_8MB.csv`) [V] [1][3]. The partition holds:
   - the identity: `/identity/_main.id`, a 32-byte public key followed by a 64-byte expanded Ed25519 private key;
-  - contacts: `/contacts3`;
-  - channels with their secrets: `/channels2`;
-  - node prefs, including the BLE PIN: `/prefs.json`;
+  - contacts (`/contacts3`);
+  - channels with their 16-byte secrets (`/channels2`);
+  - node prefs, including the BLE PIN (`/prefs.json`);
   - UI prefs;
-  - plaintext message history: `/msgs`.
-- **NVS** (`0x9000`) holds BLE bonds. The **SD card** holds only wardrive CSV logs, which are location history [V] [1].
-- **There is no way to export the private key.** The firmware has no on-device export, and the companion-protocol key export and import commands are compiled out of this build [V] [1][2].
-- **Lost storage means a silent new identity.** If SPIFFS cannot be mounted, the firmware formats it and MeshCore generates a new keypair at boot. The only visible symptom is the first-run **onboarding screen**. Nothing is transmitted until onboarding is completed [V] [1][2].
-- **An M5Launcher migration will almost certainly lose the identity.** Launcher rewrites the partition table and gives a newly installed firmware an empty data partition at a different offset, 448 KB by default [V] [4]. This SPIFFS is built with `SPIFFS_USE_MAGIC_LENGTH`, so even a raw copy only mounts in a partition of **exactly the same size** [V config; I consequence] [3].
-- **Other identity-destroying paths:** the web installer's "erase" option, either factory reset, `esptool erase-flash`, and installing another firmware (Meshtastic or Bruce) that formats the same partition [V] [1].
+  - plaintext message history (`/msgs`).
+- **Other locations:**
+  - **NVS** (`0x9000`) holds BLE bonds.
+  - The **SD card** holds only wardrive CSV logs, which are location history [V] [1].
+- **The firmware cannot export the private key.** There is no on-device export, and the companion-protocol key export and import commands are compiled out of this build [V] [1][2].
+- **Lost storage means a silent new identity.**
+  - If SPIFFS cannot be mounted, the firmware formats it and MeshCore generates a new key pair at boot.
+  - The only visible symptom is the first-run **onboarding screen**. Nothing is transmitted until onboarding is completed [V] [1][2].
+- **A default M5Launcher migration loses the identity.**
+  - Launcher rewrites the partition table. It gives a newly installed firmware an empty data partition at a different offset, 448 KB by default [V] [4].
+  - This SPIFFS stores its own size in every block's magic, so even a raw copy only mounts in a partition of **exactly the same size** [V config and image; I consequence] [3].
+- **Other identity-destroying paths:**
+  - the web installer's "erase" option;
+  - either factory reset;
+  - `esptool erase-flash`;
+  - installing another firmware (Meshtastic or Bruce) that formats the same partition [V] [1].
 
 So the **full flash image is the only complete backup**. Everything else is partial.
 
+Losing this identity is recoverable in this lab: create a new identity, re-favourite the node on the peer, and rejoin the private channel from the config export. So this runbook aims to be careful, not elaborate.
+
 ## Ground rules
 
-- **A flash image contains every secret in plaintext:** the private key, channel secrets, messages and BLE bond keys. Keep images only inside the encrypted container described below. Never put them in Git, issues, chat, screenshots, or unencrypted or cloud-synced folders.
+- **A flash image contains every secret in plaintext:** the private key, channel secrets, messages and BLE bond keys.
+  - Keep images outside this repository, in a directory only you can read (mode 700; files 600 or read-only 400).
+  - Never put them in Git, issues, chat, screenshots, or cloud-synced folders.
+  - An encrypted volume is a good idea but optional.
 - **Never write an image, or `_main.id`, to any other device.** That clones the identity: both devices would ACK the same DMs, routes would flap, and one leak would compromise both. Restores are same-device only and gated on a scripted MAC check.
-- **The Heltec T114 (nRF52840) is out of scope.** ESP32 tools and procedures do not apply to it. Back it up with nRF/MeshCore tooling, and never import its key into the Cardputer.
+- **The Heltec T114 (nRF52840) is out of scope.**
+  - ESP32 tools and procedures do not apply to it.
+  - Its app config export **contains its private key**. Treat that file like a flash image, and never import it into another device.
 - **If the onboarding screen appears after any change, do not complete setup.** Power off and restore.
 
 ## Layers of protection
@@ -43,273 +66,272 @@ So the **full flash image is the only complete backup**. Everything else is part
 | Layer | What | Captures | Gaps |
 |---|---|---|---|
 | L0 | Record non-secret baseline values on the device | Reference values for comparison | — |
-| L1 | Full 8 MB flash image, read twice, byte-identical | **Everything** | Plaintext secrets; same-device restore only |
-| L2 | Offline parse and inventory of the image (hashes only) | Proof that the image holds a valid identity | SPIFFS unpack is [HW] |
-| L3 | Optional: `meshcore-cli` pull over BLE (**WRITE**: adds a BLE bond) | Contacts, channel names, public key | No private key; channel secrets truncated to 16 bytes |
+| L1 | Full 8 MiB flash image (one digest-verified read) plus the device MAC | **Everything** | Plaintext secrets; same-device restore only |
+| L2 | Offline verification with `cardlab image verify` (redacted output) | Proof the image is complete and holds a valid identity | NVS is not parsed |
+| L3 | MeshCore app config export (phone app; no device write) | Public key, name, radio and position, channels **with full secrets**, contacts [V on the lab's export] | **No private key** on this firmware |
 | L4 | Out of band | The private channel secret also lives on the Heltec | Cannot recover the identity |
 
 ## How to run the command blocks
 
 - **Use one Terminal window, opened in your clone of this repository.** The blocks work in both zsh (the macOS default) and bash.
-- **Blocks contain no comments.** Interactive zsh does not treat `#` as a comment by default, so a pasted comment becomes command arguments. All explanation is in the surrounding text.
-- **Paste a block, then compare its output with the "Expect" notes before continuing.** Placeholders look like `XXXX` or `YYYYMMDD-HHMMSS`. Replace them before pressing Enter.
+- **Blocks contain no comments.** Interactive zsh does not treat `#` as a comment by default, so a pasted comment would become command arguments. All explanation is in the surrounding text.
+- **Paste a block, then compare its output with the "Expect" notes before continuing.**
+  - Placeholders are UPPERCASE words such as `XXXX`, `XXXXXXXX` or `BACKUP_DIR_NAME`. Replace them before pressing Enter.
+  - Every output path is absolute, so a missing directory makes a command fail instead of writing secrets into whatever directory you happen to be in.
 
 ### Session setup (every session, including restores)
 
 ```sh
 cd "$(git rev-parse --show-toplevel)"
 REPO="$PWD"
-T="$REPO/private/tools/idf-v5.5.6"
-MKSPIFFS="$REPO/private/tools/mkspiffs/mkspiffs-0.2.3-arduino-esp32-osx/mkspiffs"
-VOL=/Volumes/cardputer-backups
-et() { uvx --python 3.12 --exclude-newer 2026-11-30 --from esptool==5.7.0 esptool "$@"; }
-esp() { et --chip esp32s3 -p "$PORT" --after no-reset "$@"; }
+BK="$HOME/cardputer-backups"
+. "$REPO/tools/recovery/recovery.sh"
 et version
+cardlab image verify --help > /dev/null && echo CARDLAB-OK
 ```
 
-Expect `5.7.0` as the last line. `et` runs offline esptool commands. `esp` talks to the device on `$PORT` and leaves the chip in download mode afterwards. Everything is pinned (esptool, Python 3.12, and dependencies resolved as of 2026-11-30) and runs through `uvx` with no global install [V].
+- *Expect:* `5.7.0` and `CARDLAB-OK`.
+- **`BK`** is your private backup directory. Change it if you keep backups elsewhere, for example on a mounted encrypted volume.
+- **What the sourced helpers do** ([tools/recovery/recovery.sh](../../tools/recovery/recovery.sh), with failure-path tests in `tools/recovery/tests/`):
+  - `et` runs esptool offline.
+  - `esp` talks to the device on `$PORT` and leaves the chip in download mode afterwards.
+  - `cardlab` runs this repository's read-only inspector ([tools/cardlab](../../tools/cardlab/README.md)).
+  - `macrec FILE` records the device's MAC. It fails, leaving no file, unless esptool succeeds and prints exactly one valid address. esptool prints the MAC twice (connect banner and `read-mac`); duplicates are collapsed.
+  - `security_ok FILE` succeeds only if secure boot and flash encryption are both disabled.
+  - `rgate` is the **restore gate**. Every restore write below starts with `rgate &&`, so nothing is written unless all of these hold:
+    - the backup has a MAC record;
+    - the safety read is a complete 8 MiB image;
+    - the connected device's MAC, read again just before the write, equals the backup's;
+    - secure boot and flash encryption are disabled;
+    - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's);
+    - the backup still passes `cardlab image verify`.
+  - `r2check` and `r2extract` add the SPIFFS-only restore's own preconditions (see R2).
+  - Unset `B`, `P` or `IMG` stop the command.
+- **Pinning:** esptool, Python 3.12 and their dependencies (resolved as of 2026-11-30) are pinned and run through `uvx`/`uv` with no global install [V].
 
 ## One-time preparation (host only)
 
-**1. Encrypted container.** `hdiutil` prompts for a passphrase, so it never appears in shell history. **Store the passphrase in your password manager.** Without it the backups are unrecoverable.
+Create the private backup directory and check whether Time Machine is configured:
 
 ```sh
-hdiutil create -size 512m -type SPARSEBUNDLE -fs APFS -encryption AES-256 -volname cardputer-backups "$REPO/private/cardputer-backups.sparsebundle"
+mkdir -p -m 700 "$BK"
+chmod 700 "$BK"
+tmutil destinationinfo
 ```
 
-**2. Offline parsers from ESP-IDF v5.5.6**, fetched by commit `880a203a…` and checked against pinned SHA-256 values [V] [5]:
+- *Expect:* no output from `mkdir`.
+- *If `tmutil` lists a destination:* files under `$BK` are copied into those backups, so make sure the destination is encrypted, or exclude `$BK` (a system setting; your call).
+- *If it prints "No destinations configured":* nothing is being backed up.
 
-```sh
-mkdir -p "$T"
-for f in partition_table/gen_esp32part.py nvs_flash/nvs_partition_tool/nvs_tool.py nvs_flash/nvs_partition_tool/nvs_parser.py nvs_flash/nvs_partition_tool/nvs_logger.py nvs_flash/nvs_partition_tool/nvs_check.py; do curl -fsSL -o "$T/${f##*/}" "https://raw.githubusercontent.com/espressif/esp-idf/880a203ae603d08a94d06aa01e0d6761958e5e9e/components/$f" || break; done
-(cd "$T" && shasum -a 256 -c) <<'EOF'
-02f6c1c5f012393d47987ee64bc50ba319a2eda48cbcec754d8cfaf780cce529  gen_esp32part.py
-86207c465021e8f68b7a9b951926943c3980f5aecdca6f2f30638d7d6d68bea7  nvs_tool.py
-621bdbf0ac60e34ae190f63be10f0f1a4dd4d18c25ebab0cf56ff53a6f2b6c2c  nvs_parser.py
-04ef6dc555f8a467e1bfc8adf43a03394bdb170e7150f8f6d7201745080691ec  nvs_logger.py
-8e427b0245c4dff41e8923cbab09c2d6618d953636c51cb6add722500c50b66a  nvs_check.py
-EOF
-```
-
-Expect five `OK` lines. **On any `FAILED`, delete `$T` and stop.**
-
-**3. Optional: SPIFFS unpacker.** mkspiffs 0.2.3, arduino-esp32 build, checked against upstream's published SHA-256. Its build options (page 256, object name length 32, meta length 4, magic and magic-length on) match this firmware's Arduino 2.0.17 SPIFFS configuration [V] [3][6]. It is an x86_64 binary, so it needs Rosetta 2 on Apple silicon. Installing Rosetta is a system change; that is your call.
-
-```sh
-mkdir -p "$REPO/private/tools/mkspiffs"
-curl -fsSL -o "$REPO/private/tools/mkspiffs/mkspiffs.tar.gz" https://github.com/igrr/mkspiffs/releases/download/0.2.3/mkspiffs-0.2.3-arduino-esp32-osx.tar.gz
-echo "9f43fc74a858cf564966b5035322c3e5e61c31a647c5a1d71b388ed6efc48423  $REPO/private/tools/mkspiffs/mkspiffs.tar.gz" | shasum -a 256 -c && tar -xzf "$REPO/private/tools/mkspiffs/mkspiffs.tar.gz" -C "$REPO/private/tools/mkspiffs"
-```
-
-Expect `…/mkspiffs.tar.gz: OK`.
+**Second copy (recommended, not required).** Copy the backup directory to a drive you keep offline, and verify the copy with `shasum -a 256 -c SHA256SUMS` inside it.
 
 ## L0: Baseline (on the device, no tools)
 
-Record these in a private note inside the encrypted volume, never in tracked docs:
+Record these in a private note next to your images, never in tracked docs:
 
-1. From the settings screen: **My ID**, node name, firmware version (expect `0.5.0`), region/frequency/BW/SF/CR/TX power, path hash mode, and whether Bluetooth is on.
+1. From the settings screen:
+   - **My ID** (its first 8 hex characters are enough for L2);
+   - node name, and firmware version (expect `0.5.0`);
+   - region, frequency, BW, SF, CR and TX power;
+   - path hash mode, and whether Bluetooth is on.
 2. The contact count and the channel list (index → name).
 3. On the **Heltec**: the Cardputer contact's public-key prefix.
 
-Before starting L1: charge the battery, use a known data-capable USB-C cable connected directly (no hub), close any serial monitor, and disconnect the phone app.
+Before starting L1:
+- charge the battery;
+- use a known data-capable USB-C cable connected directly (no hub);
+- close any serial monitor, and disconnect the phone app.
 
 ## L1: Full flash image (read-only)
 
-**1. Enter ROM download mode manually** [V] [7].
-- Manual entry means the firmware cannot run between reads.
+**1. Enter ROM download mode manually** [V] [7]. Manual entry means the firmware cannot run during the read.
 - Switch the Cardputer **off**, hold **G0**, connect USB-C, then release G0. The display should stay dark.
 - Find the new port with `ls /dev/cu.usbmodem*`.
 - *Failure:* no new port appears. Try another cable or port and repeat.
 - Pin analysis suggests the Cap does not touch the strapping pins (G0, G45, G46), but M5's Mesh Kit guide says to remove the Cap before flashing, without giving a reason [HW].
 
-**2. Open the container, create the backup directory, and identify the chip:**
+**2. Create the backup directory, identify the chip, and record the MAC:**
 
 ```sh
 PORT=/dev/cu.usbmodemXXXX
-hdiutil attach "$REPO/private/cardputer-backups.sparsebundle"
-B="$VOL/$(date +%Y%m%d-%H%M%S)"
-mkdir "$B"
+B="$BK/$(date +%Y%m%d-%H%M%S)"
+mkdir -m 700 "$B"
 { date; sw_vers; uv --version; et version; } > "$B/versions.txt" 2>&1
 esp flash-id > "$B/flash-id.txt" 2>&1
-esp get-security-info > "$B/security-info.txt" 2>&1
-esp read-mac > "$B/read-mac.txt" 2>&1
-grep '^MAC:' "$B/read-mac.txt" > "$B/mac.txt"
-cat "$B/flash-id.txt" "$B/security-info.txt" "$B/mac.txt"
+security_ok "$B/security-info.txt" && echo SECURITY-OK
+macrec "$B/mac.txt" && cat "$B/mac.txt"
+cat "$B/flash-id.txt"
 ```
 
-Every output path is absolute under `$B`. If the volume is not mounted, the commands fail instead of writing secrets into whatever directory you happen to be in.
-
-- *Expect:* "ESP32-S3", "Detected flash size: 8MB", flash encryption and secure boot disabled, and exactly one `MAC:` line.
-- *STOP* if flash encryption or Secure Download Mode is enabled, if the flash size is not 8 MB, or if `mac.txt` is empty.
+- *Expect:* `SECURITY-OK`, one MAC address, then "ESP32-S3" and "Detected flash size: 8MB".
+- *STOP* if `SECURITY-OK` or the MAC is missing, or if the flash size is not 8 MB.
 - **Never run any other `espefuse` or eFuse command.** eFuse burns are irreversible.
 
-**3. Read the whole flash twice and compare:**
+**3. Read the whole flash, protect it, and verify it:**
 
 ```sh
-esp read-flash 0 ALL "$B/flash-read1.bin"
-esp read-flash 0 ALL "$B/flash-read2.bin"
-cmp "$B/flash-read1.bin" "$B/flash-read2.bin" && echo IDENTICAL
-stat -f%z "$B/flash-read1.bin"
-(cd "$B" && shasum -a 256 flash-read1.bin flash-read2.bin > SHA256SUMS)
-IMG="$B/flash-read1.bin"
+esp read-flash 0 ALL "$B/flash.bin"
+esp verify-flash 0x0 "$B/flash.bin"
+(cd "${B:?}" && shasum -a 256 flash.bin > SHA256SUMS)
+chmod 400 "$B/flash.bin" "$B/SHA256SUMS"
+IMG="$B/flash.bin"
+cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" --expect-pubkey-prefix XXXXXXXX > "$B/verify.json"
 ```
 
-- *Expect:* `IDENTICAL` and `8388608`.
-- *Failure:* `cmp` reports a difference (the chip reset and the firmware ran between the reads, or the link is flaky), a short file, or a timeout. Power-cycle back into manual download mode and repeat step 3.
+- **Replace `XXXXXXXX`** with the first 8 hex characters of **My ID** from L0.
+- *Expect:* `verify-flash` reports that the flash matches the file. The `cardlab` lines end with `passed`.
+- **One read plus `verify-flash` is enough.**
+  - By default esptool reads through its flasher stub, which checks an MD5 computed on the device against the bytes received over USB. A corrupted transfer fails with "Digest mismatch" [V] [8]. Never add `--no-stub`: the ROM read path has no digest.
+  - `verify-flash` then has the chip compute an MD5 digest of its own flash and compares it with the digest of the saved file. Only the digest crosses USB, not the contents. A match shows the saved file equals the flash, which catches a bad read as well as a bad transfer [V] [8]. Never add `--diff`, which reads and prints differing bytes, and those can be secrets.
+  - If either step fails or times out, power-cycle back into download mode and repeat this step.
+- **What `cardlab` cannot check:** the content of contacts, channels, messages and NVS, beyond their sizes. Those rely on the read checks above.
+- **Keep `verify.json` with the backup, not in public places.** It holds the image digest, the partition layout and the public-key prefix. It never holds per-file digests or secrets. The PASS/FAIL summary is safe to share.
+- *Failure indicators* (any of these means **no migration** until resolved):
+  - any `FAIL` line;
+  - `partition_table_valid` failing;
+  - `identity_keypair_consistent` failing;
+  - `identity_matches_expected_prefix` failing.
 
 **4. Leave download mode with a power cycle:** switch off, unplug, then power on normally. MeshCore should boot straight to its inbox as before [HW].
 
-### Adopting an existing backup taken another way
+### Adopting an existing backup
 
-If you already have a full image (for example a single `read-flash` made before this runbook existed), it is still valuable, but it lacks three things this procedure provides:
+If you already have a full image (for example a single `read-flash` made before this runbook existed), verify it and add the MAC record. The MAC lives in eFuse, not in the image.
 
-1. **A MAC record for the restore gate.** The MAC lives in eFuse, not in the image. Capture it now with L1 steps 1–2. Only `read-mac.txt` and `mac.txt` are needed, and the device's MAC never changes.
-2. **Proof the read was clean.** A single read has no second copy to compare against. A new read will legitimately differ in SPIFFS and NVS, because MeshCore has run since. So rely on L2's structural checks instead: partition-table MD5, a valid app image hash, SPIFFS unpacking, and `_main.id` matching My ID.
-3. **Encrypted storage and a second copy.** Move the image and its `SHA256SUMS` into the encrypted container. Note that a folder included in Time Machine copies plaintext key material into every backup, unless the Time Machine destination itself is encrypted.
-
-Then point the variables at it and continue with L2:
+**1. Verify the image offline** (no device needed):
 
 ```sh
-hdiutil attach "$REPO/private/cardputer-backups.sparsebundle"
-B="$VOL/YYYYMMDD-existing"
+B="$BK/BACKUP_DIR_NAME"
 IMG="$B/IMAGE_FILE_NAME.bin"
-(cd "$B" && shasum -a 256 -c SHA256SUMS)
+(cd "${B:?}" && shasum -a 256 -c SHA256SUMS)
+cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" --expect-pubkey-prefix XXXXXXXX > "$B/verify.json"
+chmod 700 "$B" && chmod 400 "$IMG" "$B/SHA256SUMS"
+jq -r '.meshcore.identity.public_key_prefix' "$B/verify.json"
 ```
 
-## L2: Offline verification (host only; stays inside the encrypted volume)
+**2. Make sure this backup belongs to the connected device.** The last line above prints the backup's public-key prefix. It must equal **My ID** on the device you are about to connect. If it doesn't, stop: the MAC you record next would bind the backup to the wrong board.
 
-**1. Partition table and partitions:**
+**3. Record the MAC** (device in download mode, L1 step 1):
 
 ```sh
-xxd -s 0x8000 -l 2 "$IMG"
-dd if="$IMG" of="$B/ptable.bin" bs=4096 skip=8 count=1 2>/dev/null
-python3 -E -s "$T/gen_esp32part.py" "$B/ptable.bin" > "$B/ptable.csv"
-cat "$B/ptable.csv"
+PORT=/dev/cu.usbmodemXXXX
+macrec "$B/mac.txt" && cat "$B/mac.txt"
 ```
 
-- *Expect:* `xxd` shows `aa50`. Anything else means the image is encrypted or corrupt: **STOP**.
-- *Expect:* `ptable.csv` shows the `default_8MB` layout: `nvs 0x9000/0x5000`, `otadata 0xe000/0x2000`, `app0 0x10000/0x330000`, `app1 0x340000/0x330000`, `spiffs 0x670000/0x180000`, `coredump 0x7f0000/0x10000`.
-- **If the table differs, stop here and record it.** Every offset below assumes `default_8MB`. The device's actual install method is unknown [HW].
+*Expect:* exactly one MAC address. Then power-cycle (L1 step 4).
+
+## L2: What `cardlab image verify` checks
+
+`cardlab image verify` replaces the manual extraction steps of earlier drafts. It parses the formats documented by ESP-IDF and SPIFFS [5][6]. It runs entirely offline and prints only derived facts: sizes, counts, verdicts, the image digest and a 4-byte public-key prefix. It never prints key material, channel names or secrets, contacts or messages ([tools/cardlab](../../tools/cardlab/README.md)).
+
+| Check | Meaning |
+|---|---|
+| `image_size_8mib`, `image_sha256_matches_sums` | The file is a complete 8 MiB read and has not changed since its checksum was recorded |
+| `bootloader_valid`, `bootloader_chip_esp32s3` | The bootloader's checksum and SHA-256 are valid, and it targets ESP32-S3 |
+| `partition_table_valid` | The table's MD5 is valid with no overlaps or misalignment. The JSON lists the layout; expect `default_8MB` |
+| `boot_app_valid` | The app that otadata selects has a valid checksum and SHA-256 |
+| `data_partition_spiffs_magic` | The SPIFFS block magic matches the partition size, so the firmware would mount it rather than reformat it. One block with an odd magic (an interrupted erase, which SPIFFS repairs) is only a warning |
+| `data_partition_spiffs_consistent` | No damaged files and no duplicate live pages in the data partition |
+| `meshcore_identity_present`, `identity_size_valid`, `identity_keypair_consistent` | `_main.id` is 96 bytes, and its private half derives its public half |
+| `identity_matches_expected_prefix` | The identity is the one shown as **My ID** on the device |
+| `contacts_size_valid`, `channels_size_valid` | The record files are whole numbers of records |
+
+**Optional cross-check against an app config export.** This prints only the first 8 hex characters of a *public* key, which must equal `public_key_prefix` in `verify.json`:
 
 ```sh
-dd if="$IMG" of="$B/nvs.bin" bs=4096 skip=$((0x9000/4096)) count=$((0x5000/4096)) 2>/dev/null
-dd if="$IMG" of="$B/otadata.bin" bs=4096 skip=$((0xE000/4096)) count=$((0x2000/4096)) 2>/dev/null
-dd if="$IMG" of="$B/app0.bin" bs=4096 skip=$((0x10000/4096)) count=$((0x330000/4096)) 2>/dev/null
-dd if="$IMG" of="$B/spiffs.bin" bs=4096 skip=$((0x670000/4096)) count=$((0x180000/4096)) 2>/dev/null
-(cd "$B" && shasum -a 256 ptable.bin nvs.bin otadata.bin app0.bin spiffs.bin >> SHA256SUMS)
-python3 -I -c 'import struct,sys; d=open(sys.argv[1],"rb").read(); print([hex(struct.unpack_from("<I",d,o)[0]) for o in (0,4096)])' "$B/otadata.bin"
-et image-info "$B/app0.bin"
-python3 -E -s "$T/nvs_tool.py" -i -d namespaces "$B/nvs.bin"
+jq -r '.public_key[0:8]' "$BK/EXPORT_FILE_NAME.json"
 ```
 
-- *otadata:* two sequence numbers. `0xffffffff` means empty. If both are empty, or the highest valid value is odd, app0 is active; if it is even, app1 is active. In that case also extract and inspect `app1` at `0x340000` [I].
-- *image-info:* a valid image. Record the project name and version (expect MeshCore Cardputer v0.5.0).
-- *nvs_tool:* a clean integrity check and a namespace list. **Never use the default `-d all`**: it prints BLE bond keys and any stored credentials.
-
-**2. SPIFFS inventory (optional, needs mkspiffs and Rosetta).** Whether mkspiffs unpacks this image is [HW]:
+To compare two reads of the same device (for example, an older backup and a fresh read before a migration):
 
 ```sh
-mkdir "$B/spiffs-files"
-"$MKSPIFFS" -u "$B/spiffs-files" -b 4096 -p 256 -s $((0x180000)) "$B/spiffs.bin"
-find "$B/spiffs-files" -type f -exec stat -f '%z %N' {} +
-xxd -p -l 32 "$B/spiffs-files/identity/_main.id"
-find "$B/spiffs-files" -type f -exec shasum -a 256 {} + > "$B/spiffs-files.sha256"
+cardlab image compare "$BK/OLDER_DIR/OLDER.bin" "$BK/NEWER_DIR/NEWER.bin"
 ```
 
-- *Expect:* `_main.id` is **96** bytes. `/contacts3` is a multiple of 152 bytes and `/channels2` a multiple of 68 bytes.
-- The `xxd` line prints **only the public key**: the file starts with the public key, so the first 32 bytes are safe to display. Its first 4 bytes must match **My ID** from L0.
-- **Never `cat` or `xxd` the full key, channel or message files.**
-- *Failure indicators:* partition-table parse errors, an invalid app image, NVS integrity errors, or SPIFFS that will not unpack. Any of these means **no migration** until resolved.
+- It passes only on positive evidence:
+  - both reads pass `verify` on their own;
+  - both are complete 8 MiB images;
+  - the bootloader, partition table, apps and boot slot are identical;
+  - the MeshCore identity is present in both and identical.
+- An identity that couldn't be compared counts as a failure, and so do two identically broken images.
+- Messages, contacts and prefs may legitimately differ, and are listed as differences.
 
-**3. Close and duplicate.** Everything, including extracted partitions and the coredump (which can contain RAM contents), stays inside the encrypted volume. Then detach it and make a second copy of the **detached** bundle on an offline drive:
+## L3: App config export (no device write)
 
-```sh
-cd "$REPO"
-hdiutil detach "$VOL"
-```
+The MeshCore phone app's config export, checked on the lab's own export (2026-11-30):
+- **Contains:** the node's public key, name, radio settings and position, all channels with their **full 16-byte secrets**, and contacts.
+- **Does not contain:** the private key, because this firmware compiles key export out.
 
-To check a copy later: attach it, `cd` into the backup directory, and run `shasum -a 256 -c SHA256SUMS`. Every line should say `OK`.
-
-## L3 (optional, WRITE): protocol pull over BLE
-
-- **Run L3 only after L1 printed `IDENTICAL`, and only with explicit owner approval.** Pairing writes a new BLE bond into the device's NVS.
-- The companion link on this firmware is **BLE only**; USB carries debug logs [V] [1].
-- Whether `meshcore-cli` 1.6.11 pairs and connects on macOS is [HW]. Its flags (`-S` scan, `-a` address, `-j` JSON) come from its help output.
-
-```sh
-mc() { uvx --python 3.12 --exclude-newer 2026-11-30 --from meshcore-cli==1.6.11 meshcore-cli "$@"; }
-hdiutil attach "$REPO/private/cardputer-backups.sparsebundle"
-mc -S
-mc -j -a "DEVICE_NAME" infos > "$B/infos.json"
-mc -j -a "DEVICE_NAME" contacts > "$B/contacts.json"
-```
-
-- `infos.json` contains the public key, and possibly location. Keep it private.
-- Do not run `get_channels` to a terminal: it **prints channel secrets in hex**, truncated to 16 bytes. If you want it at all, redirect it into the backup directory. The Heltec holds the channel secret anyway (L4).
-- `get private_key` is expected to answer "disabled" on this build [I].
-- If `~/.config/meshcore/` exists, interactive mode keeps history and message logs there. Check it and clean it afterwards.
+So it can rebuild channels and contacts on a *new* identity, but it cannot restore this one [V]. Keep exports with the same care as images. The app's `.db` export holds message history and channel secrets.
 
 ## Restore (every option is a WRITE and needs explicit owner approval)
 
 **Preamble (new session):** run [Session setup](#session-setup-every-session-including-restores) first, then:
 
 ```sh
-hdiutil attach "$REPO/private/cardputer-backups.sparsebundle"
-ls "$VOL"
-B="$VOL/YYYYMMDD-HHMMSS"
-IMG="$B/flash-read1.bin"
-(cd "$B" && shasum -a 256 -c SHA256SUMS)
+B="$BK/BACKUP_DIR_NAME"
+IMG="$B/IMAGE_FILE_NAME.bin"
+P="$BK/pre-restore-$(date +%Y%m%d-%H%M%S)"
+mkdir -m 700 "$P"
+(cd "${B:?}" && shasum -a 256 -c SHA256SUMS)
+cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" > "$P/backup-verify.json"
 ```
 
-Every line must say `OK`. Then enter download mode (L1 step 1) and take a **safety read of the current flash** before writing anything. That preserves anything newer than the backup, and it is the MAC gate:
+The checksum line must say `OK`, and the summary must end with `passed`.
+
+Then enter download mode (L1 step 1) and take a **safety read of the current flash** before writing anything. That preserves anything newer than the backup:
 
 ```sh
 PORT=/dev/cu.usbmodemXXXX
-P="$VOL/pre-restore-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$P"
-esp read-mac > "$P/read-mac.txt" 2>&1
-grep '^MAC:' "$P/read-mac.txt" > "$P/mac.txt"
-test -s "$B/mac.txt" && cmp "$B/mac.txt" "$P/mac.txt" && echo MAC-MATCH
 esp read-flash 0 ALL "$P/flash-current.bin"
+cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
+rgate
 ```
 
-**Continue only if `MAC-MATCH` was printed.** Otherwise this is a different device: stop.
+- *Expect:* `GATE-OK` on the last line.
+- **No `GATE-OK`** means one of:
+  - a different device;
+  - a backup without a MAC record;
+  - secure boot or flash encryption enabled (another firmware may have turned it on, and esptool would write plaintext that cannot boot);
+  - an incomplete safety read, or one that no longer matches the device;
+  - a backup that no longer verifies.
+  
+  The line above `GATE-OK` names the reason. The writes below would then do nothing.
+- **The `compare` summary lists what the restore will change.**
+  - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
+  - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
 
-**R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds. Anything newer than the backup is lost from the device, but it is kept in `$P`.
+**R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds.
 
 ```sh
-esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
+rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
 ```
 
-**R2: SPIFFS only.** Use this only when both checks below pass: the device's current partition table is byte-identical to the backup's, and the installed app is the same build.
+**R2: SPIFFS only.** Use this only when the device still has the backup's partition table and the same firmware build, and only the data needs to go back. Before writing:
+- `rgate` proves the safety read matches the device right now.
+- `r2check` **recomputes** the comparison against that safety read, so an old report can't authorise the write. It requires:
+  - identical bootloader, table and app, and the same boot slot;
+  - a complete read;
+  - the backup's table to have `spiffs` at `0x670000`, size `0x180000`.
+- `r2extract` cuts exactly 1,572,864 bytes.
 
 ```sh
-dd if="$P/flash-current.bin" of="$P/ptable.bin" bs=4096 skip=8 count=1 2>/dev/null
-cmp "$P/ptable.bin" "$B/ptable.bin" && echo TABLE-MATCH
-dd if="$P/flash-current.bin" of="$P/app0.bin" bs=4096 skip=$((0x10000/4096)) count=$((0x330000/4096)) 2>/dev/null
-et image-info "$P/app0.bin"
-et image-info "$B/app0.bin"
+rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
 ```
 
-Proceed only if `TABLE-MATCH` was printed **and** both `image-info` outputs show the same project, version and validation hash:
-
-```sh
-esp write-flash 0x670000 "$B/spiffs.bin"
-```
-
-**R3: into an M5Launcher layout.** A hypothesis only [HW]: resize Launcher's `spiffs` partition to exactly `0x180000`, then write `spiffs.bin` at its new offset. **Untested. Validate it on a throwaway identity first.**
+**R3: into an M5Launcher layout.** A hypothesis only [HW]: resize Launcher's data partition to exactly `0x180000`, then write the SPIFFS image at its new offset. This is being designed and tested under issues [#5](https://github.com/skwid138/cardputer-lab/issues/5) and [#9](https://github.com/skwid138/cardputer-lab/issues/9). **Untested.**
 
 **After any restore:**
-- esptool v5 verifies every write automatically [V] [8].
+- esptool v5 verifies every write automatically [V] [9].
 - `esp` leaves the chip in download mode, so power-cycle to boot.
-- Run the verification checklist below, then `cd "$REPO" && hdiutil detach "$VOL"`.
+- Run the verification checklist below.
 - Never use `--encrypt`, `--force` or `erase-flash` as part of a restore.
 - An interrupted write is recoverable: the ROM is unaffected, so re-enter download mode and rerun the write.
 
 ## Verification checklist (after any restore or migration)
 
 1. The device boots **straight to the inbox, not onboarding**. If onboarding appears: **stop, power off, do not complete setup**, and restore.
-2. **My ID** equals the baseline. If L3 works, `infos` → `public_key` equals the stored public key.
+2. **My ID** equals the baseline (and the `public_key_prefix` from `verify.json`).
 3. Name, region, frequency/BW/SF/CR/TX power and path hash mode equal the baseline.
 4. The contact count equals the baseline, and the private channel is at the same index with the same name.
 5. **Functional identity proof:**
@@ -317,10 +339,7 @@ esp write-flash 0x670000 "$B/spiffs.bin"
    - A DM from the Cardputer to the Heltec shows as delivered.
 6. **Channel proof:** one short message each way on the private channel. Keep test traffic minimal; this is normal use of the existing configuration, not experimental RF.
 7. **Negative check:** after the Cardputer sends an advert, the Heltec shows **no new or duplicate contact** with the same name and a different key.
-8. **Hygiene:**
-   - No secrets in terminal scrollback, shell history, `~/.config/meshcore/`, screenshots or issue text.
-   - The container is detached.
-   - The second copy is up to date.
+8. **Hygiene:** no secrets in terminal scrollback, shell history, screenshots or issue text.
 
 ## What survives what
 
@@ -334,37 +353,62 @@ This table comes from Launcher 3.0.0 source and file inspection [V], with physic
 | MeshCore SPIFFS (identity) | **orphaned**: intact until Launcher allocates over it | **erased** | n/a | erased | restored |
 | SD card | untouched | untouched | Launcher writes `/config.conf`, `/downloads`, `/bkp` | untouched | untouched |
 
-Under Launcher, firmwares share one `spiffs` data partition by label. **MeshCore (SPIFFS) and Bruce or Meshtastic (LittleFS) would format each other's data** on boot. This is derived from each project's source and not yet reported in the wild [I from V] [4]. Do not co-install them on a device whose MeshCore identity matters.
+**Shared data partition under Launcher.** Firmwares share one `spiffs` data partition by label, so MeshCore (SPIFFS) and Bruce or Meshtastic (LittleFS) would format each other's data on boot [I from V] [4]. This is derived from each project's source and not yet reported in the wild. Do not co-install them until issue [#9](https://github.com/skwid138/cardputer-lab/issues/9) finds a safe arrangement.
 
-## Open questions (the first real backup resolves most of them)
+## Open questions
 
-- The actual partition table and install method of the installed firmware.
-- Whether mkspiffs unpacks this SPIFFS image (its build options match; [HW]).
-- Whether the private channel uses a 128-bit or 256-bit secret. A 256-bit secret makes the protocol pull lossy.
-- Whether `meshcore-cli` connects over macOS BLE.
-- Whether a raw SPIFFS image restored into an identically sized partition at a different offset keeps the identity (relevant only to a Launcher migration).
+**Resolved 2026-11-30 from the owner's image** [V]:
+- the installed partition table is `default_8MB`;
+- the firmware is the unmodified v0.5.0 release;
+- SPIFFS parses cleanly;
+- channel secrets are 16 bytes.
+
+**Still open:**
+- The device MAC (owner step).
+- Whether download mode works reliably with the Cap attached [HW].
+- Whether a raw SPIFFS image restored into an identically sized partition at a different offset keeps the identity. This matters only for a Launcher migration [HW].
 
 ## Review history
 
-- **2026-11-30:** two independent reviews of the first draft, one for embedded correctness and recovery safety and one for security, privacy and reproducibility. Both found the same critical defect: the blocks broke in interactive zsh (no word splitting of a command-string variable, and trailing comments became arguments, writing the MAC into stray files in the repo root). That was reproduced and fixed by using functions and removing comments from blocks.
-- **Also fixed:**
-  - `python3 -I` breaking `nvs_tool`'s sibling imports, and the missing `-i` integrity check;
-  - the plaintext fallback location (removed);
-  - no detach, second copy or passphrase custody;
-  - unpinned transitive dependencies, meshcore-cli and mkspiffs;
-  - a fail-open script hash check;
-  - a restore that could not be reproduced in a fresh shell (no checksum, MAC or safety-read gates);
-  - an unverifiable R2 precondition;
-  - L3 not being labelled as a write.
-- **Corrected:** the mkspiffs configuration match (from unknown to [V]).
-- **Post-fix check:**
-  - All blocks were pasted into a stock `zsh -f -i` from a stand-in repo root, with device, network and downloaded-code commands stubbed.
-  - Result: no syntax errors, no stray files, no comment or redirection hazards.
-  - That test exposed one further hazard: a failed `cd "$B"` would have left outputs, including an unpacked `identity/_main.id` that `*.bin` rules don't ignore, in the current directory. Fixed by making every output path absolute under `$B`.
-- **Also 2026-11-30:**
-  - esptool pin moved to 5.7.0 to match the owner's backup.
-  - Added a path for adopting an existing single-read backup.
-- **Remaining:** the whole procedure still needs hardware validation.
+- **2026-11-30, first draft:** two independent reviews, one for embedded correctness and recovery safety, one for security, privacy and reproducibility.
+  - Both found the blocks broke in interactive zsh: comments became arguments, and command-string variables did not word-split.
+  - Fixed with functions, comment-free blocks and absolute output paths.
+  - Verified by pasting every block into `zsh -f -i` with device and network commands stubbed.
+- **2026-11-30, revision 2 review** (recovery safety and privacy lens). Fixed:
+  - **Critical:** restore writes were not actually gated. They are now `rgate && …`: MAC re-read at write time, safety read present, backup re-verified.
+- **2026-11-30, owner review of PR #12.** Fixed:
+  - **Safety read:** `rgate` now requires an exact 8 MiB safety read, and proves it still matches the device (`verify-flash`, which compares an on-chip digest).
+  - **`macrec`:** fails on any esptool error and on anything but exactly one valid MAC, leaving no file.
+  - **Security state:** `rgate` now enforces secure boot and flash encryption being disabled, instead of only documenting it.
+  - **R2:** recomputes `compare` rather than trusting an earlier report.
+  - **Structure:** the helpers moved into `tools/recovery/recovery.sh`, with 22 bats failure-path tests (including a zsh run). Mutation checks confirmed that removing any gate condition fails a test.
+  - **`cardlab image compare`:** now requires both images to verify, and the identity to be positively present and equal.
+  - esptool prints the MAC twice (`macrec` now prints it once).
+  - The single-read argument overstated the digest check. `verify-flash` was added, `--no-stub` is warned against, and the citation is corrected.
+  - Adopting a backup now checks My ID first.
+  - Smaller fixes: a security check before restores, R2 asserting its offsets and extracted size, `verify.json` handling, the `$BK` permissions tightened, and fail-fast variable references.
+  - The parallel `cardlab` review was fixed in the same change. Fixes:
+    - **Critical:** `compare` passing when the second read's SPIFFS was erased or formatted for another size;
+    - crash paths on malformed input;
+    - a false FAIL for a never-written file;
+    - single-block magic handling;
+    - a data-consistency check;
+    - full-key prefix matching;
+    - `compare` checking the boot slot and image size;
+    - per-file digests removed from output.
+- **2026-11-30, revision 2:**
+  - Following the owner's direction (low-risk lab; redacting tooling preferred; no elaborate encryption prerequisite), `cardlab image verify`/`compare` replaced the IDF scripts and mkspiffs.
+  - L1 now uses a single digest-verified read.
+  - The phone app's config export became L3, replacing an untested BLE pull that wrote a bond.
+  - The encrypted container became optional, with Time Machine checked rather than assumed.
+  - L2 was validated against the owner's real image.
+- **2026-11-30, hardware:** L1 and the MAC capture ran as written on the lab device:
+  - `macrec` captured exactly one MAC;
+  - `security_ok` passed;
+  - the full read took 28 s and `verify-flash` matched its digest;
+  - `verify` passed;
+  - `compare` against the original image passed (identity identical; only SPIFFS data changed).
+- **Remaining:** the restores still need hardware validation; the rollback is exercised in the #5 rehearsal.
 
 ## Sources
 
@@ -372,9 +416,15 @@ Accessed 2026-11-30. Full research notes, with file:line citations, are kept loc
 
 1. zbruceli/meshcore_cardputer, tag v0.5.0 (`a06ed3ac10977ea53f1c337c759d14ec924903c6`), release asset `meshcore-cardputer-v0.5.0.bin` sha256 `f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676`. https://github.com/zbruceli/meshcore_cardputer
 2. meshcore-dev/MeshCore @ `81dbae592ffad40b4212bc0b37e82b38da08f4bc` (companion-v1.18.0): `examples/companion_radio/{MyMesh,DataStore}.cpp`, `src/helpers/IdentityStore.cpp`. https://github.com/meshcore-dev/MeshCore
-3. arduino-esp32 2.0.17 (the framework this firmware builds with, via `espressif32@6.11.0`): `tools/partitions/default_8MB.csv` and `tools/sdk/esp32s3/sdkconfig` (SPIFFS page 256, object name length 32, meta length 4, magic and magic-length enabled; coredump-to-flash enabled). https://github.com/espressif/arduino-esp32/tree/2.0.17
+3. arduino-esp32 2.0.17 (the framework this firmware builds with, via `espressif32@6.11.0`): `tools/partitions/default_8MB.csv` and `tools/sdk/esp32s3/sdkconfig` (SPIFFS page 256, object name length 32, meta length 4, magic and magic-length enabled). ESP-IDF v4.4.7 `components/spiffs/include/spiffs_config.h` (unaligned object index tables). https://github.com/espressif/arduino-esp32/tree/2.0.17
 4. bmorcelli/Launcher 3.0.0 (`4b06de691df15b0fe6a9f09f56d1d107bbf32b12`): `src/partition_table_model.cpp`, `src/sd_functions.cpp`, `src/ble_bonds.cpp`, README. https://github.com/bmorcelli/Launcher
-5. ESP-IDF v5.5.6 (`880a203ae603d08a94d06aa01e0d6761958e5e9e`): `components/partition_table/gen_esp32part.py`, `components/nvs_flash/nvs_partition_tool/`. https://github.com/espressif/esp-idf/tree/v5.5.6
-6. igrr/mkspiffs 0.2.3: release asset `mkspiffs-0.2.3-arduino-esp32-osx.tar.gz` and its published `.sha256.txt`; `build_all_configs.sh`, `include/spiffs_config.h`. https://github.com/igrr/mkspiffs/releases/tag/0.2.3
+5. ESP-IDF partition tables, app image format and OTA data: `gen_esp32part.py`, `esp_image_format.h`, `otatool.py`. https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/partition-tables.html
+6. SPIFFS 0.3.7 on-disk format, `src/spiffs_nucleus.h` @ `0dbb3f71c5f6fae3747a9d935372773762baf852`. https://github.com/pellepl/spiffs
 7. M5Stack docs, Cardputer-Adv (download mode). https://docs.m5stack.com/en/core/Cardputer-Adv
-8. esptool v5 migration guide and commands (5.7.0, the latest on 2026-11-30, is pinned here). https://docs.espressif.com/projects/esptool/en/latest/esp32s3/migration-guide.html
+8. esptool v5.7.0 (commit `9873d4ea12a887fdbe9e769b43c5a121401ba3c4`).
+   - `esptool/loader.py` `read_flash` (lines 1679–1716) checks the stub's MD5 digest. It takes the ROM path only without the stub.
+   - `ESP32S3ROM` inherits ESP32's ROM `read_flash_slow`, which has no digest and is reachable only with `--no-stub`.
+   - The connect banner and `read-mac` each print the MAC (`__init__.py:582`, `cmds.py:1977-1986`).
+   - `verify-flash` compares the chip's MD5 of each region with the local file's digest, and reads contents back only with `--diff` (`cmds.py` `verify_flash`, line 2577 onward).
+   - https://github.com/espressif/esptool/tree/v5.7.0
+9. esptool v5 migration guide and commands (5.7.0 is pinned here). https://docs.espressif.com/projects/esptool/en/latest/esp32s3/migration-guide.html

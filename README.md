@@ -6,13 +6,12 @@ This is a personal tinkering and learning project. Expect experiments, research 
 
 ## Status
 
-**Discovery complete (2026-11-30). No code yet.** A prioritized backlog is awaiting owner approval. Approved work will be tracked as GitHub issues.
+**Backup verification and first tooling in progress (2026-11-30).** Approved work is tracked in [GitHub issues](https://github.com/skwid138/cardputer-lab/issues), starting with backup verification (#2) and the offline image inspector (#3).
 
-Device state (owner-reported, not verified by tooling):
+Device state (2026-11-30; the image facts are tool-verified, the rest is owner-reported):
 
 - The Cardputer runs zbruceli MeshCore v0.5.0 with an established identity, and has **not** been migrated to M5Launcher.
-- A full flash image and app config exports exist outside this repository.
-- The image has not yet been verified offline, and no device MAC has been recorded for the restore check.
+- A full flash image and app config exports exist outside this repository. The image passes offline verification: its firmware is byte-identical to the official v0.5.0 release, and its identity key pair is consistent. The device MAC is recorded. A fresh pre-migration read (2026-11-30) matches the original backup's code and identity.
 - A microSD card is formatted (MBR, FAT32) and empty.
 
 ### Validation status
@@ -20,13 +19,14 @@ Device state (owner-reported, not verified by tooling):
 | Artifact | State | Hardware validation |
 |---|---|---|
 | [Hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md) | Written, sources cited | Not started (see its open questions) |
-| [Identity backup runbook](docs/guides/meshcore-identity-backup.md) | Draft; independently reviewed; command blocks paste-tested in zsh | **Not run as written** |
-| Owner's flash image | Exists (single read, sha256 at rest) | Not structurally verified |
+| [Identity backup runbook](docs/guides/meshcore-identity-backup.md) | Revision 2; restore gate in [`tools/recovery`](tools/recovery/recovery.sh) with bats tests | L1 and L2 validated on the device (2026-11-30); restores **not yet run** |
+| Owner's flash images | Original plus a fresh pre-migration read (`verify-flash` matched), sha256 at rest, MAC recorded | Both verified with `cardlab`; `compare` passes (2026-11-30) |
+| [`tools/cardlab`](tools/cardlab/README.md) | `image verify` / `image compare`; pytest, ruff, mypy --strict | n/a (offline tool) |
 | [Compatibility matrix](docs/ecosystem/firmware-compatibility.md) | Snapshot 2026-11-30 | No firmware tried |
 
 ## Read this before touching hardware
 
-- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. It is currently an unvalidated draft.
+- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. Its backup and verification steps are validated on the device; its restore steps are not yet.
 - **This repository is public.** Never commit flash images, config exports, keys, GPS logs or real network details. Use `private/` (git-ignored); see [ADR-0001](docs/adr/0001-public-repo-privacy-model.md).
 - **RF:** US operation is 902–928 MHz. Verify the antenna and region settings before any transmission. See the [hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md#antenna-and-us-operation).
 
@@ -50,10 +50,12 @@ docs/
   guides/       # procedures: backup, recovery, flashing
   ecosystem/    # third-party firmware research summaries
   adr/          # decision records
+tools/
+  cardlab/      # offline, read-only host tooling (Python, uv)
 private/        # git-ignored: backups, exports, personal configs (README only is tracked)
 ```
 
-Planned, pending approval: `tools/` (host-side CLIs; language pending a decision), `firmware/` (PlatformIO projects), `manifests/` (pinned upstream firmware artifacts with provenance) and `.github/workflows/`.
+Planned: `manifests/` (pinned upstream firmware artifacts with provenance, #6) and, when firmware work is approved, `firmware/` (PlatformIO projects).
 
 Local, untracked working notes live in `.project-plans/`: dated plans, the living roadmap, `research/` and `archive/`.
 
