@@ -23,6 +23,7 @@ from cardlab.partitions import (
 from cardlab.spiffs import SpiffsError, SpiffsVolume, read_spiffs
 
 _SUBTYPE_SPIFFS = 0x82
+CARDPUTER_FLASH_SIZE = 8 * 1024 * 1024  # ESP32-S3FN8: embedded 8 MB flash (JEDEC C8 4017)
 
 
 class TransplantError(Exception):
@@ -34,9 +35,12 @@ class TransplantError(Exception):
 
 
 def table_of(blob: bytes) -> PartitionTable:
-    """Parse a partition table from a raw table dump or from a full flash image."""
+    """Parse a partition table from a raw table dump or from a full flash image, checking
+    every partition against the Cardputer's real flash capacity."""
     start = TABLE_OFFSET if len(blob) > TABLE_OFFSET else 0
-    return parse_partition_table(blob[start : start + TABLE_MAX_LENGTH])
+    return parse_partition_table(
+        blob[start : start + TABLE_MAX_LENGTH], flash_size=CARDPUTER_FLASH_SIZE
+    )
 
 
 def _volume(image: bytes, label: str) -> SpiffsVolume:
@@ -44,6 +48,8 @@ def _volume(image: bytes, label: str) -> SpiffsVolume:
         table = table_of(image)
     except PartitionTableError as error:
         raise TransplantError(f"cannot read the partition table: {error}", usage=True) from error
+    if table.md5_valid is not True or table.problems:
+        raise TransplantError(f"the image's partition table is invalid: {table.problems}")
     partition = table.by_label(label)
     if partition is None or partition.type != 0x01 or partition.subtype != _SUBTYPE_SPIFFS:
         raise TransplantError(f"no SPIFFS partition labelled '{label}'", usage=True)

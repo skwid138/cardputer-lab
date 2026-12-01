@@ -426,3 +426,59 @@ def test_table_show_includes_numeric_offsets_for_scripts(
     _, report, _ = run(capsys, "table", "show", str(write_image(tmp_path)))
     spiffs = next(p for p in report["partitions"] if p["label"] == "spiffs")
     assert (spiffs["offset_bytes"], spiffs["size_bytes"]) == (0x670000, SPIFFS_SIZE)
+
+
+def test_table_show_checks_the_cardputer_flash_size_for_raw_dumps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from builders import Entry
+
+    dump = tmp_path / "table.bin"
+    entries = [*default_8mb_entries()[:4], Entry(1, 0x82, 0x7F0000, 0x20000, "tail")]
+    dump.write_bytes(partition_table(entries).ljust(0x1000, b"\xff"))
+    code, report, _ = run(capsys, "table", "show", str(dump))
+    assert code == 1
+    assert any("beyond the end of flash" in p for p in report["problems"])
+
+
+def test_table_show_keeps_table_entry_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ESP-IDF iterates partitions in entry order (partition.c load_partitions), which is
+    # what label-less SPIFFS.begin() uses, so the order must survive into the report.
+    from builders import Entry
+
+    entries = [
+        Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+        Entry(1, 0x82, 0x300000, 0x70000, "spiffs"),
+        Entry(1, 0x82, 0x200000, 0x70000, "mcdata"),
+    ]
+    dump = tmp_path / "table.bin"
+    dump.write_bytes(partition_table(entries).ljust(0x1000, b"\xff"))
+    _, report, _ = run(capsys, "table", "show", str(dump))
+    assert [p["label"] for p in report["partitions"]] == ["nvs", "spiffs", "mcdata"]
+
+
+def test_verify_refuses_a_source_image_with_an_invalid_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = bytearray(write_image(tmp_path).read_bytes())
+    image[0x8000 + 4] ^= 0x01  # corrupt the first entry: the table's MD5 no longer matches
+    source = tmp_path / "bad-table.bin"
+    source.write_bytes(bytes(image))
+    vol = tmp_path / "volume.bin"
+    vol.write_bytes(repack(node_files(node_spiffs()), 0x20000))
+    code, report, _ = run(
+        capsys,
+        "spiffs",
+        "verify",
+        str(vol),
+        "--against",
+        str(source),
+        "--partition",
+        "spiffs",
+        "--expect-size",
+        "0x20000",
+    )
+    assert code != 0
+    assert report.get("passed") is not True
