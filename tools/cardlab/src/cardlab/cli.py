@@ -66,8 +66,10 @@ def _parser() -> argparse.ArgumentParser:
         "compare",
         help="compare two reads of the same device",
         description=(
-            "Report which regions differ. Passes when bootloader, partition table and apps "
-            "are identical and the MeshCore identity is unchanged; other data may differ."
+            "Report which regions differ. Passes only when both images pass verify on their "
+            "own, are complete 8 MiB reads, have identical bootloader, partition table, apps "
+            "and boot slot, and hold the same MeshCore identity. Messages, contacts and prefs "
+            "may differ."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -100,6 +102,9 @@ def _summarize(report: dict[str, Any]) -> None:
         status = "PASS" if check["passed"] else "FAIL"
         detail = f": {check['detail']}" if check["detail"] else ""
         print(f"{status} {check['name']}{detail}", file=sys.stderr)
+    for side in ("a", "b"):
+        for name in report.get(side, {}).get("failed_checks", []):
+            print(f"FAIL {side.upper()} {name}", file=sys.stderr)
     for region in report.get("regions", []):
         if not region["equal"]:
             print(f"DIFF {region['name']}", file=sys.stderr)

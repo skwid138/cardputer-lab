@@ -5,7 +5,8 @@ against Espressif's implementation, not against a writer of our own. All content
 
     uv run python tests/fixtures/make_fixtures.py --spiffsgen /path/to/spiffsgen.py
 
-spiffsgen.py comes from ESP-IDF v4.4.7 (the IDF inside arduino-esp32 2.0.17, which
+spiffsgen.py comes from ESP-IDF v4.4.7
+(commit 38eeba213aa695aabfd6d89aa9f5078dbe5a94c3) (the IDF inside arduino-esp32 2.0.17, which
 zbruceli MeshCore v0.5.0 builds with). Its expected SHA-256 is pinned below. The flags
 match that build's sdkconfig: 256-byte pages, 4 KiB blocks, 32-byte names, 4-byte
 metadata, magic with length, unaligned object index tables.
@@ -22,7 +23,8 @@ from cardlab.ed25519 import expand_seed, public_key_from_expanded
 
 SPIFFSGEN_SHA256 = "5779792a4d98a12383233267511735769a201b5c2c79b582186a40c22b7c6466"
 FIXTURES = Path(__file__).parent
-IMAGE_SIZE = 64 * 1024
+SMALL = 64 * 1024
+LAUNCHER_DATA = 0x70000  # the data-partition size Launcher 3.0.0 creates; the migration target
 
 # Recognisable fake secrets. Tests assert these never appear in any output.
 FAKE_SEED = bytes([0x11] * 32)
@@ -52,7 +54,7 @@ def meshcore_node_files() -> dict[str, bytes]:
     }
 
 
-def build(spiffsgen: Path, files: dict[str, bytes], output: Path) -> None:
+def build(spiffsgen: Path, files: dict[str, bytes], output: Path, image_size: int) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name, content in files.items():
@@ -64,7 +66,7 @@ def build(spiffsgen: Path, files: dict[str, bytes], output: Path) -> None:
                 sys.executable,
                 "-I",
                 str(spiffsgen),
-                str(IMAGE_SIZE),
+                str(image_size),
                 str(root),
                 str(output),
                 "--page-size",
@@ -89,8 +91,16 @@ def main() -> None:
     digest = hashlib.sha256(args.spiffsgen.read_bytes()).hexdigest()
     if digest != SPIFFSGEN_SHA256:
         sys.exit(f"spiffsgen.py SHA-256 {digest} does not match the pinned {SPIFFSGEN_SHA256}")
-    build(args.spiffsgen, meshcore_node_files(), FIXTURES / "meshcore-node.spiffs.bin")
-    build(args.spiffsgen, {}, FIXTURES / "empty.spiffs.bin")
+    for name, files, size in fixture_specs():
+        build(args.spiffsgen, files, FIXTURES / name, size)
+
+
+def fixture_specs() -> list[tuple[str, dict[str, bytes], int]]:
+    return [
+        ("meshcore-node.spiffs.bin", meshcore_node_files(), SMALL),
+        ("meshcore-node-448k.spiffs.bin", meshcore_node_files(), LAUNCHER_DATA),
+        ("empty.spiffs.bin", {}, SMALL),
+    ]
 
 
 if __name__ == "__main__":

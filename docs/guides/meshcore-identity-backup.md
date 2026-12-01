@@ -85,28 +85,28 @@ Losing this identity is recoverable in this lab: create a new identity, re-favou
 cd "$(git rev-parse --show-toplevel)"
 REPO="$PWD"
 BK="$HOME/cardputer-backups"
-et() { uvx --python 3.12 --exclude-newer 2026-11-30 --from esptool==5.7.0 esptool "$@"; }
-esp() { et --chip esp32s3 -p "$PORT" --after no-reset "$@"; }
-cardlab() { uv run --project "$REPO/tools/cardlab" cardlab "$@"; }
-macrec() { esp read-mac 2>&1 | awk '/^MAC:/{print $2}' | sort -u; }
-rgate() { test -s "${B:?}/mac.txt" && test -s "${P:?}/flash-current.bin" && macrec > "$P/mac-now.txt" && cmp -s "$B/mac.txt" "$P/mac-now.txt" && cardlab image verify "${IMG:?}" --sha256sums "$B/SHA256SUMS" > /dev/null && echo GATE-OK; }
+. "$REPO/tools/recovery/recovery.sh"
 et version
 cardlab image verify --help > /dev/null && echo CARDLAB-OK
 ```
 
 - *Expect:* `5.7.0` and `CARDLAB-OK`.
 - **`BK`** is your private backup directory. Change it if you keep backups elsewhere, for example on a mounted encrypted volume.
-- **What the functions do:**
+- **What the sourced helpers do** ([tools/recovery/recovery.sh](../../tools/recovery/recovery.sh), with failure-path tests in `tools/recovery/tests/`):
   - `et` runs esptool offline.
   - `esp` talks to the device on `$PORT` and leaves the chip in download mode afterwards.
   - `cardlab` runs this repository's read-only inspector ([tools/cardlab](../../tools/cardlab/README.md)).
-  - `macrec` prints the device's MAC once. esptool prints it twice: once in its connect banner, once for `read-mac`.
+  - `macrec FILE` records the device's MAC. It fails, leaving no file, unless esptool succeeds and prints exactly one valid address. esptool prints the MAC twice (connect banner and `read-mac`); duplicates are collapsed.
+  - `security_ok FILE` succeeds only if secure boot and flash encryption are both disabled.
   - `rgate` is the **restore gate**. Every restore write below starts with `rgate &&`, so nothing is written unless all of these hold:
     - the backup has a MAC record;
-    - a safety read of the current flash exists;
+    - the safety read is a complete 8 MiB image;
     - the connected device's MAC, read again just before the write, equals the backup's;
+    - secure boot and flash encryption are disabled;
+    - the safety read still matches the device's flash (`verify-flash`);
     - the backup still passes `cardlab image verify`.
-  - `${B:?}`-style references stop the command if a variable is empty.
+  - `r2check` and `r2extract` add the SPIFFS-only restore's own preconditions (see R2).
+  - Unset `B`, `P` or `IMG` stop the command.
 - **Pinning:** esptool, Python 3.12 and their dependencies (resolved as of 2026-11-30) are pinned and run through `uvx`/`uv` with no global install [V].
 
 ## One-time preparation (host only)
@@ -158,13 +158,13 @@ B="$BK/$(date +%Y%m%d-%H%M%S)"
 mkdir -m 700 "$B"
 { date; sw_vers; uv --version; et version; } > "$B/versions.txt" 2>&1
 esp flash-id > "$B/flash-id.txt" 2>&1
-esp get-security-info > "$B/security-info.txt" 2>&1
-macrec > "$B/mac.txt"
-cat "$B/flash-id.txt" "$B/security-info.txt" "$B/mac.txt"
+security_ok "$B/security-info.txt" && echo SECURITY-OK
+macrec "$B/mac.txt" && cat "$B/mac.txt"
+cat "$B/flash-id.txt"
 ```
 
-- *Expect:* "ESP32-S3", "Detected flash size: 8MB", flash encryption and secure boot disabled, and `mac.txt` holding exactly one MAC address.
-- *STOP* if flash encryption or Secure Download Mode is enabled, if the flash size is not 8 MB, or if `mac.txt` is empty.
+- *Expect:* `SECURITY-OK`, one MAC address, then "ESP32-S3" and "Detected flash size: 8MB".
+- *STOP* if `SECURITY-OK` or the MAC is missing, or if the flash size is not 8 MB.
 - **Never run any other `espefuse` or eFuse command.** eFuse burns are irreversible.
 
 **3. Read the whole flash, protect it, and verify it:**
@@ -215,15 +215,14 @@ jq -r '.meshcore.identity.public_key_prefix' "$B/verify.json"
 
 ```sh
 PORT=/dev/cu.usbmodemXXXX
-macrec > "$B/mac.txt"
-cat "$B/mac.txt"
+macrec "$B/mac.txt" && cat "$B/mac.txt"
 ```
 
 *Expect:* exactly one MAC address. Then power-cycle (L1 step 4).
 
 ## L2: What `cardlab image verify` checks
 
-`cardlab image verify` replaces the manual extraction steps of earlier drafts. It parses the formats documented by ESP-IDF and SPIFFS [5][6]. It runs entirely offline and prints only derived facts: sizes, counts, digests and a 4-byte public-key prefix. It never prints key material, channel names or secrets, contacts or messages ([tools/cardlab](../../tools/cardlab/README.md)).
+`cardlab image verify` replaces the manual extraction steps of earlier drafts. It parses the formats documented by ESP-IDF and SPIFFS [5][6]. It runs entirely offline and prints only derived facts: sizes, counts, verdicts, the image digest and a 4-byte public-key prefix. It never prints key material, channel names or secrets, contacts or messages ([tools/cardlab](../../tools/cardlab/README.md)).
 
 | Check | Meaning |
 |---|---|
@@ -249,7 +248,12 @@ To compare two reads of the same device (for example, an older backup and a fres
 cardlab image compare "$BK/OLDER_DIR/OLDER.bin" "$BK/NEWER_DIR/NEWER.bin"
 ```
 
-- It passes when both reads are complete, and the bootloader, partition table, apps, boot slot and identity are unchanged. It also requires the data partition to still be mountable.
+- It passes only on positive evidence:
+  - both reads pass `verify` on their own;
+  - both are complete 8 MiB images;
+  - the bootloader, partition table, apps and boot slot are identical;
+  - the MeshCore identity is present in both and identical.
+- An identity that couldn't be compared counts as a failure, and so do two identically broken images.
 - Messages, contacts and prefs may legitimately differ, and are listed as differences.
 
 ## L3: App config export (no device write)
@@ -275,20 +279,24 @@ cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" > "$P/backup-verify.jso
 
 The checksum line must say `OK`, and the summary must end with `passed`.
 
-Then enter download mode (L1 step 1). Check the chip's security state and take a **safety read of the current flash** before writing anything. That preserves anything newer than the backup:
+Then enter download mode (L1 step 1) and take a **safety read of the current flash** before writing anything. That preserves anything newer than the backup:
 
 ```sh
 PORT=/dev/cu.usbmodemXXXX
-esp get-security-info > "$P/security-info.txt" 2>&1
-cat "$P/security-info.txt"
 esp read-flash 0 ALL "$P/flash-current.bin"
 cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
 rgate
 ```
 
-- *Expect:* flash encryption and secure boot disabled, and `GATE-OK` on the last line.
-- *STOP if encryption is enabled:* another firmware may have turned it on, and esptool would write plaintext that cannot boot.
-- **No `GATE-OK`** means a different device, a backup without a MAC record, a failed safety read, or a backup that no longer verifies. The writes below would then do nothing.
+- *Expect:* `GATE-OK` on the last line.
+- **No `GATE-OK`** means one of:
+  - a different device;
+  - a backup without a MAC record;
+  - secure boot or flash encryption enabled (another firmware may have turned it on, and esptool would write plaintext that cannot boot);
+  - an incomplete safety read, or one that no longer matches the device;
+  - a backup that no longer verifies.
+  
+  The line above `GATE-OK` names the reason. The writes below would then do nothing.
 - **The `compare` summary lists what the restore will change.**
   - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
   - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
@@ -299,13 +307,16 @@ rgate
 rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
 ```
 
-**R2: SPIFFS only.** Use this only when the device still has the backup's partition table and the same firmware build, and only the data needs to go back. The command checks, before writing, that:
-- the code is identical (`code_identical`);
-- the backup's table has `spiffs` at `0x670000`, size `0x180000`;
-- the extracted partition really is 1,572,864 bytes.
+**R2: SPIFFS only.** Use this only when the device still has the backup's partition table and the same firmware build, and only the data needs to go back. Before writing:
+- `rgate` proves the safety read matches the device right now.
+- `r2check` **recomputes** the comparison against that safety read, so an old report can't authorise the write. It requires:
+  - identical bootloader, table and app, and the same boot slot;
+  - a complete read;
+  - the backup's table to have `spiffs` at `0x670000`, size `0x180000`.
+- `r2extract` cuts exactly 1,572,864 bytes.
 
 ```sh
-rgate && jq -e '.code_identical' "$P/compare.json" > /dev/null && jq -e '.partition_table.partitions[] | select(.label == "spiffs" and .offset == "0x670000" and .size == "0x180000")' "$P/backup-verify.json" > /dev/null && dd if="$IMG" of="$P/backup-spiffs.bin" bs=4096 skip=$((0x670000/4096)) count=$((0x180000/4096)) && test "$(wc -c < "$P/backup-spiffs.bin" | tr -d ' ')" = 1572864 && esp write-flash 0x670000 "$P/backup-spiffs.bin"
+rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
 ```
 
 **R3: into an M5Launcher layout.** A hypothesis only [HW]: resize Launcher's data partition to exactly `0x180000`, then write the SPIFFS image at its new offset. This is being designed and tested under issues [#5](https://github.com/skwid138/cardputer-lab/issues/5) and [#9](https://github.com/skwid138/cardputer-lab/issues/9). **Untested.**
@@ -365,6 +376,13 @@ This table comes from Launcher 3.0.0 source and file inspection [V], with physic
   - Verified by pasting every block into `zsh -f -i` with device and network commands stubbed.
 - **2026-11-30, revision 2 review** (recovery safety and privacy lens). Fixed:
   - **Critical:** restore writes were not actually gated. They are now `rgate && …`: MAC re-read at write time, safety read present, backup re-verified.
+- **2026-11-30, owner review of PR #12.** Fixed:
+  - **Safety read:** `rgate` now requires an exact 8 MiB safety read, and proves it still matches the device (`verify-flash`).
+  - **`macrec`:** fails on any esptool error and on anything but exactly one valid MAC, leaving no file.
+  - **Security state:** `rgate` now enforces secure boot and flash encryption being disabled, instead of only documenting it.
+  - **R2:** recomputes `compare` rather than trusting an earlier report.
+  - **Structure:** the helpers moved into `tools/recovery/recovery.sh`, with 22 bats failure-path tests (including a zsh run). Mutation checks confirmed that removing any gate condition fails a test.
+  - **`cardlab image compare`:** now requires both images to verify, and the identity to be positively present and equal.
   - esptool prints the MAC twice (`macrec` now prints it once).
   - The single-read argument overstated the digest check. `verify-flash` was added, `--no-stub` is warned against, and the citation is corrected.
   - Adopting a backup now checks My ID first.

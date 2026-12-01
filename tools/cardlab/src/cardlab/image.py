@@ -251,11 +251,29 @@ def _second_table(blob: bytes) -> PartitionTable | None:
         return None
 
 
+def _image_validity(blob: bytes) -> dict[str, Any]:
+    checks = verify(blob, image_name="")["checks"]
+    failed = [c["name"] for c in checks if not c["passed"]]
+    return {
+        "bytes": len(blob),
+        "sha256": hashlib.sha256(blob).hexdigest(),
+        "valid": not failed,
+        "failed_checks": failed,
+    }
+
+
 def compare(first: bytes, second: bytes) -> dict[str, Any]:
+    """Compare two reads of the same MeshCore device.
+
+    Passing requires positive evidence, never the absence of a finding: both images must
+    pass ``verify`` on their own (so identically broken inputs fail), and the identity must
+    be present in both and identical. An identity comparison that could not be made is a
+    failure, not a success.
+    """
     report: dict[str, Any] = {
         "version": 1,
-        "a": {"bytes": len(first), "sha256": hashlib.sha256(first).hexdigest()},
-        "b": {"bytes": len(second), "sha256": hashlib.sha256(second).hexdigest()},
+        "a": _image_validity(first),
+        "b": _image_validity(second),
         "identical": first == second,
     }
     regions = [("bootloader", *_REGION_BOOTLOADER), ("partition_table", *_REGION_TABLE)]
@@ -306,10 +324,12 @@ def compare(first: bytes, second: bytes) -> dict[str, Any]:
     report["meshcore_files"] = files
     report["identity_identical"] = identity_identical
     report["passed"] = (
-        report["code_identical"]
+        report["a"]["valid"]
+        and report["b"]["valid"]
+        and report["code_identical"]
         and report["same_size"]
         and report["boot_slot_identical"]
         and all(d["usable_in_b"] for d in data_partitions)
-        and identity_identical is not False
+        and identity_identical is True
     )
     return report

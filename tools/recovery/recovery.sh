@@ -1,0 +1,117 @@
+# shellcheck shell=bash
+# recovery.sh: helpers for the MeshCore identity backup and restore runbook
+# (docs/guides/meshcore-identity-backup.md).
+#
+# Sourced, not executed, into the owner's interactive zsh (or bash). That is why it sets no
+# shell options: `set -u` or `pipefail` would leak into the interactive session. Every
+# function therefore checks its own commands' exit statuses explicitly.
+#
+# Safety model: every restore write in the runbook is written as `rgate && esp write-flash
+# ...`. rgate re-reads the device's MAC and security state at write time, so a different
+# board, an encrypted device, a stale or incomplete safety read, or a backup that no longer
+# verifies stops the write instead of relying on someone noticing a printed message.
+
+CARDPUTER_FLASH_SIZE=8388608
+CARDPUTER_SPIFFS_OFFSET=0x670000
+CARDPUTER_SPIFFS_SIZE=1572864
+
+et() { uvx --python 3.12 --exclude-newer 2026-11-30 --from esptool==5.7.0 esptool "$@"; }
+esp() { et --chip esp32s3 -p "${PORT:?set PORT to the device port}" --after no-reset "$@"; }
+cardlab() { uv run --project "${REPO:?set REPO to the repository root}/tools/cardlab" cardlab "$@"; }
+
+_file_size() { wc -c <"$1" | tr -d ' '; }
+
+# macrec OUTPUT: record the connected device's MAC, exactly one valid address, or fail.
+# esptool prints the MAC twice (connect banner and read-mac), so duplicates are collapsed;
+# two different addresses, none, or an esptool failure are all errors.
+macrec() {
+  local out="${1:?usage: macrec OUTPUT_FILE}"
+  rm -f "$out"
+  if ! esp read-mac >"$out.log" 2>&1; then
+    echo "macrec: esptool read-mac failed; see $out.log" >&2
+    return 1
+  fi
+  awk '/^MAC:/ { print $2 }' "$out.log" | sort -u >"$out.tmp"
+  if [ "$(grep -c . "$out.tmp")" != 1 ] || ! grep -Eq '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' "$out.tmp"; then
+    rm -f "$out.tmp"
+    echo "macrec: expected exactly one MAC address in $out.log" >&2
+    return 1
+  fi
+  mv "$out.tmp" "$out"
+}
+
+# security_ok OUTPUT: succeed only if secure boot and flash encryption are both disabled.
+# A plaintext restore onto an encrypting device would not boot.
+security_ok() {
+  local out="${1:?usage: security_ok OUTPUT_FILE}"
+  if ! esp get-security-info >"$out" 2>&1; then
+    echo "security_ok: esptool get-security-info failed; see $out" >&2
+    return 1
+  fi
+  if ! grep -q '^Secure Boot: Disabled$' "$out" || ! grep -q '^Flash Encryption: Disabled$' "$out"; then
+    echo "security_ok: secure boot or flash encryption is not disabled; see $out" >&2
+    return 1
+  fi
+}
+
+# rgate: the restore gate. Needs B (backup dir), P (pre-restore dir), IMG (backup image).
+rgate() {
+  : "${B:?}" "${P:?}" "${IMG:?}"
+  if [ ! -s "$B/mac.txt" ]; then
+    echo "rgate: the backup has no MAC record ($B/mac.txt)" >&2
+    return 1
+  fi
+  if [ ! -f "$P/flash-current.bin" ] || [ "$(_file_size "$P/flash-current.bin")" != "$CARDPUTER_FLASH_SIZE" ]; then
+    echo "rgate: the safety read is missing or not a complete 8 MiB image" >&2
+    return 1
+  fi
+  macrec "$P/mac-now.txt" || return 1
+  if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
+    echo "rgate: the connected device's MAC differs from the backup's" >&2
+    return 1
+  fi
+  security_ok "$P/security-now.txt" || return 1
+  if ! esp verify-flash 0x0 "$P/flash-current.bin" >"$P/verify-current.log" 2>&1; then
+    echo "rgate: the safety read does not match the device's flash; take it again" >&2
+    return 1
+  fi
+  if ! cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" >"$P/backup-verify.json" 2>"$P/backup-verify.log"; then
+    echo "rgate: the backup image no longer verifies; see $P/backup-verify.log" >&2
+    return 1
+  fi
+  echo GATE-OK
+}
+
+# r2check: preconditions for restoring only the SPIFFS partition (R2). Recomputes the
+# comparison against the safety read that rgate has just proven matches the device, so a
+# stale report cannot authorise the write.
+r2check() {
+  : "${P:?}" "${IMG:?}"
+  local rc=0
+  cardlab image compare "$IMG" "$P/flash-current.bin" >"$P/compare.json" 2>"$P/compare.log" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "r2check: compare could not run; see $P/compare.log" >&2
+    return 1
+  fi
+  if ! jq -e '.code_identical == true and .same_size == true and .boot_slot_identical == true' "$P/compare.json" >/dev/null; then
+    echo "r2check: the device no longer runs the backup's bootloader, partition table and app" >&2
+    return 1
+  fi
+  if ! jq -e --arg off "$CARDPUTER_SPIFFS_OFFSET" '[.partition_table.partitions[] | select(.label == "spiffs" and .offset == $off and .size == "0x180000")] | length == 1' "$P/backup-verify.json" >/dev/null; then
+    echo "r2check: the backup's data partition is not spiffs at 0x670000, size 0x180000" >&2
+    return 1
+  fi
+}
+
+# r2extract: cut the backup's SPIFFS partition into $P/backup-spiffs.bin, exactly 1.5 MiB.
+r2extract() {
+  : "${P:?}" "${IMG:?}"
+  if ! dd if="$IMG" of="$P/backup-spiffs.bin" bs=4096 skip=$((0x670000 / 4096)) count=$((0x180000 / 4096)) 2>"$P/dd.log"; then
+    echo "r2extract: dd failed; see $P/dd.log" >&2
+    return 1
+  fi
+  if [ "$(_file_size "$P/backup-spiffs.bin")" != "$CARDPUTER_SPIFFS_SIZE" ]; then
+    echo "r2extract: the extracted partition is not $CARDPUTER_SPIFFS_SIZE bytes" >&2
+    return 1
+  fi
+}

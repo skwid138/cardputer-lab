@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 import struct
 from pathlib import Path
 from typing import Any
@@ -363,3 +364,85 @@ def test_unexpected_internal_error_exits_one_without_traceback(
     assert code == 1
     assert "internal error" in text
     assert "Traceback" not in text
+
+
+# --- compare must not equate "unknown" or "identically broken" with success ---
+
+
+def spiffs_without_identity() -> bytes:
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/prefs.json", b'{"name":"fake-node"}')
+    return builder.build()
+
+
+@pytest.mark.parametrize(
+    "spiffs",
+    [spiffs_without_identity(), b"\xff" * SPIFFS_SIZE, node_spiffs(corrupt="prefs")],
+    ids=["no-identity", "unreadable-spiffs", "damaged-file"],
+)
+def test_compare_fails_when_both_reads_share_a_defect(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], spiffs: bytes
+) -> None:
+    first = write_image(tmp_path, "a.bin", spiffs=spiffs)
+    second = write_image(tmp_path, "b.bin", spiffs=spiffs)
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["passed"] is False
+
+
+def test_compare_fails_when_second_read_has_damaged_files_despite_valid_magic(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = write_image(tmp_path, "a.bin")
+    second = write_image(tmp_path, "b.bin", spiffs=node_spiffs(corrupt="prefs"))
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["b"]["valid"] is False
+
+
+def test_compare_fails_for_identically_corrupted_images(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = bytearray(app_image())
+    app[300] ^= 0x01
+    first = write_image(tmp_path, "a.bin", app=bytes(app))
+    second = write_image(tmp_path, "b.bin", app=bytes(app))
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert code == 1
+    assert report["identical"] is True
+    assert report["a"]["valid"] is False
+
+
+def test_compare_reports_failed_checks_of_each_image(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = FAKE_PUBLIC + bytes(64)
+    first = write_image(tmp_path, "a.bin")
+    second = write_image(tmp_path, "b.bin", spiffs=node_spiffs(identity=broken))
+    _, report, text = run(capsys, "image", "compare", str(first), str(second))
+    assert "identity_keypair_consistent" in report["b"]["failed_checks"]
+    assert report["a"]["failed_checks"] == []
+    assert_no_secrets(text)
+
+
+def test_verify_accepts_an_espressif_packed_448k_identity_volume(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End-to-end check of the migration target: an identity volume packed by spiffsgen at the
+    0x70000 size Launcher creates, verified inside a full image."""
+    fixture = Path(__file__).parent / "fixtures" / "meshcore-node-448k.spiffs.bin"
+    if not fixture.exists():
+        if os.environ.get("REQUIRE_SPIFFS_ORACLE"):
+            pytest.fail("meshcore-node-448k.spiffs.bin missing; run make_fixtures.py")
+        pytest.skip("spiffsgen fixtures not generated")
+    from fixtures.make_fixtures import FAKE_SEED
+
+    image = write_image(
+        tmp_path, entries=default_8mb_entries(spiffs_size=0x70000), spiffs=fixture.read_bytes()
+    )
+    public = public_key_from_expanded(expand_seed(FAKE_SEED))
+    code, report, text = run(
+        capsys, "image", "verify", str(image), "--expect-pubkey-prefix", public.hex()[:8]
+    )
+    assert code == 0, text
+    assert report["data_partitions"][0]["formatted_size"] == "0x70000"
