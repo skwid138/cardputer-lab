@@ -28,3 +28,28 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest
+
+  recovery:
+    name: recovery helpers (shellcheck, bats incl. zsh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bats and zsh
+        run: |
+          # Retry: apt mirrors on hosted runners occasionally fail (pattern from the owner's
+          # ai-dev-bootstrap-mac CI).
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --fix-missing bats zsh; then
+              exit 0
+            fi
+            echo "apt attempt $attempt failed; sleeping 5s" >&2
+            sleep 5
+          done
+          exit 1
+      - run: shellcheck -S warning tools/recovery/recovery.sh tools/recovery/tests/recovery.bats
+      - run: bats tools/recovery/tests
+        env:
+          REQUIRE_ZSH: "1"
