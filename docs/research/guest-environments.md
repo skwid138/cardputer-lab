@@ -69,6 +69,7 @@ A **guest environment** is a firmware that Launcher installs into one shared app
 | P4 | **Reuse or capture.** Reuse a committed generation equal to A's live data, or capture a new one. Read it back, verify it, commit it on SD |
 | P5 | Write **STAGING(A@g′ → B@h)** |
 | P6 | **Stage B, unit by unit.** Write sector 0 with the magic left at 0xFF, then the body, data and `nvs`. **Skip a unit only if its content hash matches the target** |
+| P6′ | **G3c:** before the first unit that overwrites A's data, re-verify g′. If it's unreadable while A's data is still live, capture again and re-point STAGING (added 2026-12-01, see [Model hardening](#model-hardening-2026-12-01-review)) |
 | P8 | Write **ACTIVE(B@h)**: the commit |
 | P9 | **Enable B:** program its magic 0xFF→0xE9, then verify the image |
 
@@ -79,7 +80,9 @@ A **guest environment** is a firmware that Launcher installs into one shared app
    - **ACTIVE** with enable pending → P9 only; **never touch data**.
    - **LEAVING** → P3.
    - **STAGING** → P6.
-   - Target generation unreadable → roll back by rolling forward to A@g′.
+   - Target generation unreadable:
+     - if every unit already matches B's manifest hashes, **finish the switch** (G5′);
+     - otherwise roll back by rolling forward to A@g′.
 
 **Model results** [model; [`deep-runs.txt`](../../research/guest-environments/results/deep-runs.txt)]:
 
@@ -90,10 +93,29 @@ A **guest environment** is a firmware that Launcher installs into one shared app
 | P, 3 body blocks, B→A→B | exhaustive to 5 | none |
 | P + resident + B1′ | exhaustive to 6 | none |
 | P, three configurations × 100k random runs, ≤ 12 faults | — | none (safe stops only) |
+| P (hardened), any one generation unreadable | exhaustive to 5; 100k random | none |
+| P (hardened), two generations unreadable | exhaustive to 4 | no data violations; read-only recovery stops when both environments' only copies are lost |
 
 - **Mutants [model]:** each guard was removed in turn, and every non-equivalent removal produced a violation (15 of 15).
   - *Verified-skip* and *scrub* are each equivalent alone, but required together.
 - **Livelock [model]:** P converges if each session gets roughly one 64 KiB unit of progress. D needs a whole uninterrupted staging pass.
+
+## Model hardening (2026-12-01 review)
+
+An independent review of the models raised four items. Details and mutation results are in the [models README](../../research/guest-environments/README.md#changes-since-the-baseline).
+
+### Corrupted generations (item 2)
+
+- **The problem:** the original model let P reuse a capture that had become unreadable, and counted unreadable generations as valid copies.
+- **Why the original runs missed it:** only the switch target could become unreadable in them, so the bug was latent.
+- **With a fault that can make any generation unreadable,** and INV3 counting only readable copies, **P as researched loses writes** [model]:
+  - **Rollback over the target's data:** a target generation becomes unreadable after the target is fully staged. P rolls back, overwriting the only readable copy of the target's data.
+  - **Staging over the outgoing data:** the outgoing capture becomes unreadable before staging overwrites the outgoing data.
+- **The two guards added above (G3c, G5′) plus "verify before reuse" at P4** make P clean with any one unreadable generation (exhaustive to 5 faults; 100k random runs).
+- **With two unreadable generations,** P stops in read-only recovery only when both environments' only copies are gone [model].
+- **Remaining assumptions:**
+  - Rot between G3c's verification and the first overwrite within one session isn't modelled.
+  - A single SD store with no replica can always lose data that exists only there.
 
 ## Finding 3: bootloader changes
 

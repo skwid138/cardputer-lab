@@ -19,16 +19,25 @@ What is modelled (abstractly):
 Faults: crash before any op, torn op (every torn variant), marginal programs,
 reset class choice (L = Launcher-selected, O = otadata-selected), SD absent for a
 session, target generation becoming unreadable, weak image validation (JTAG
-debugger attached or hash_appended=0).
+debugger attached or hash_appended=0).  Optional (2026-12-01 hardening):
+gen_rot=N = any committed generation becoming unreadable at a crash point, up to N
+unreadable generations at once.
 
 Invariants:
   INV1  a guest only executes a complete image on its own data lineage
   INV2  (P) a guest only executes while the authoritative record is ACTIVE/LEAVING
         for that guest  (D: recorded as an observation, the owner's question)
   INV3  every guest write is either live in flash or in a committed generation
+        that is still readable (existence is not integrity).  Writes whose only
+        copy is destroyed by an injected media fault are an accepted loss of the
+        single-store design; the harness stops tracking them (see rot()).
+  INV4  a STAGING record never references an unreadable generation
   INVR  a resident never runs while a transaction is unresolved (shared nvs)
   LIVE  after the last fault, uninterrupted Launcher sessions reach ACTIVE(target)
         with a bootable image, or an explicit safe refusal
+
+"corrupt" means detectably unreadable (a failed hash/AEAD check), not silent
+corruption, which is out of scope.
 """
 from __future__ import annotations
 
@@ -48,7 +57,8 @@ S = namedtuple('S', 'magic hdr body data nvs lra sdp gens heads ghost ver sdseq 
 class Cfg:
     def __init__(self, proto='P', keyboot='stock', resident=False, otadata='G',
                  weak=False, nb=2, unstable=True, mutants=(), sd_faults=True,
-                 corrupt_mid=False, gen_corrupt=False, store_seq_rule=False):
+                 corrupt_mid=False, gen_corrupt=False, store_seq_rule=False,
+                 gen_rot=0):
         self.proto = proto
         self.keyboot = keyboot          # 'stock' | 'B1' | 'B1p'
         self.resident = resident
@@ -61,14 +71,22 @@ class Cfg:
         self.corrupt_mid = corrupt_mid
         self.gen_corrupt = gen_corrupt
         self.store_seq_rule = store_seq_rule  # D 2.8: record.store_seq < sd seq -> RECOVERY
+        self.gen_rot = gen_rot          # up to this many generations may become unreadable (0 = off)
 
     def mut(self, name):
         return name in self.mutants
 
     def __repr__(self):
         m = ','.join(sorted(self.mutants)) or '-'
+        extra = [n for n in ('corrupt_mid', 'gen_corrupt', 'store_seq_rule') if getattr(self, n)]
+        extra += [f'gen_rot{self.gen_rot}'] if self.gen_rot else []
         return (f'{self.proto}/kb={self.keyboot}/res={int(self.resident)}{self.otadata}'
-                f'/weak={int(self.weak)}/nb={self.nb}/unst={int(self.unstable)}/mut={m}')
+                f'/weak={int(self.weak)}/nb={self.nb}/unst={int(self.unstable)}/mut={m}'
+                + (f'/faults={",".join(extra)}' if extra else ''))
+
+
+class ModelViolation(Exception):
+    """An invariant checked inside a protocol step (reported as an error status)."""
 
 
 # ---------------------------------------------------------------- state helpers
@@ -103,11 +121,37 @@ def initial_state(cfg):
     ga = Gen(('g', 'A0'), 'A', a0, a0, None)
     gb = Gen(('g', 'B0'), 'B', b0, b0, None)
     rec = Rec(1, 'ACTIVE', 'A', ga.gid, None, None, 1)
+    # gen_corrupt: B's only generation is unreadable from the start, so B's data is
+    # already lost to the media fault; INV3 tracks only B's later writes.
     return S(magic='E9', hdr='A', body=('A',) * cfg.nb, data=a0, nvs=a0,
              lra=(rec, None), sdp=True, gens=frozenset({ga, gb}),
              heads=(('A', ga.gid), ('B', gb.gid)),
-             ghost=(('A', (a0, a0)), ('B', (b0, b0))), ver=1, sdseq=1,
+             ghost=(('A', (a0, a0)), ('B', None if cfg.gen_corrupt else (b0, b0))), ver=1, sdseq=1,
              corrupt=frozenset({gb.gid}) if cfg.gen_corrupt else frozenset())
+
+
+def intact(s, g):
+    return g.gid not in s.corrupt
+
+
+def rot(s, gid):
+    """Fault: generation `gid` becomes (detectably) unreadable.
+
+    Returns (state, envs whose latest writes this fault destroyed).  If the rotten
+    generation held the only copy of an environment's latest writes, the loss is the
+    fault's, not the protocol's (a single store with no replica), so INV3 stops
+    tracking those writes until the guest writes again.
+    """
+    s = upd(s, corrupt=s.corrupt | {gid})
+    ghost, lost = dict(s.ghost), []
+    for env, w in s.ghost:
+        if w is None or (s.data, s.nvs) == w:
+            continue
+        copies = [g for g in s.gens if g.env == env and (g.data, g.nvs) == w]
+        if any(g.gid == gid for g in copies) and not any(intact(s, g) for g in copies):
+            ghost[env] = None
+            lost.append(env)
+    return upd(s, ghost=tuple(sorted(ghost.items()))), lost
 
 
 # ---------------------------------------------------------------- reads
@@ -274,6 +318,11 @@ def write_record(ctx, rec):
     cfg = ctx.cfg
     slot = 0 if ctx.slot is None else 1 - ctx.slot
     r = rec._replace(seq=ctx.seq + 1, store_seq=ctx.s.sdseq)
+    if r.state == 'STAGING' and r.tgt != r.env and r.gen in ctx.s.corrupt:
+        # INV4: once STAGING(E@g'->T) is durable, E's data may be overwritten, so the
+        # recorded copy must be readable *now* (checked here, at decision time).  A
+        # rollback record (T == E) overwrites nothing of E's.
+        raise ModelViolation(f'INV4:staging-references-unreadable-generation-of-{r.env}')
     yield Op(f'erase-lra{slot}', lambda s: set_lra(s, slot, None))
     torn = [lambda s: set_lra(s, slot, None)]
     if cfg.unstable:
@@ -301,10 +350,17 @@ def repersist(ctx):
         yield Op(f'scrub-lra{other}', lambda s: set_lra(s, other, None))
 
 
-def find_committed(s, env, live):
-    for g in s.gens:
+def find_committed(s, env, live, cfg=None):
+    """A committed, still-readable generation of `env` equal to its live data.
+
+    Existence is not integrity: an unreadable capture is never reused (in P this
+    means P4 verifies a reused generation end to end, not just its manifest hash).
+    Mutant reuse_unreadable restores the original behaviour.
+    """
+    for g in sorted(s.gens, key=repr):
         if g.env == env and (g.data, g.nvs) == live:
-            return g
+            if intact(s, g) or (cfg is not None and cfg.mut('reuse_unreadable')):
+                return g
     return None
 
 
@@ -340,6 +396,23 @@ def target_gen(ctx, tgen):
     if g is None or tgen in ctx.s.corrupt:
         return None
     return g
+
+
+def source(ctx, gid):
+    """G5' (2026-12-01 hardening): a generation is needed only for units that differ.
+
+    If its file is unreadable but every data unit in flash already matches its
+    manifest hashes, nothing has to be read, so staging can still complete.  Mutant
+    strict_source restores the researched rule (an unreadable file always blocks).
+    """
+    g = target_gen(ctx, gid)
+    if g is not None:
+        return g
+    g = gen_by_id(ctx.s, gid)
+    if (g is not None and (ctx.s.data, ctx.s.nvs) == (g.data, g.nvs)
+            and not ctx.cfg.mut('strict_source') and not ctx.cfg.mut('noskip')):
+        return g
+    return None
 
 
 # ---------------------------------------------------------------- protocol P
@@ -402,7 +475,7 @@ def leave_P(ctx):
     if cfg.mut('stale_capture'):
         g = gen_by_id(ctx.s, head(ctx.s, A))      # trust newest capture, no live check
     else:
-        g = find_committed(ctx.s, A, live)          # G3b: g' must equal live content
+        g = find_committed(ctx.s, A, live, cfg)     # G3b: g' must equal live content and be readable
     if g is None:
         gid = yield from capture(ctx, A, R.gen)
         if gid is None:
@@ -417,7 +490,18 @@ def stage_P(ctx):
     cfg, R = ctx.cfg, ctx.R
     if not ctx.s.sdp:
         return 'wait-sd'
-    g = target_gen(ctx, R.tgt_gen)
+    out_g = gen_by_id(ctx.s, R.gen)
+    if (R.tgt != R.env and out_g is not None and R.gen in ctx.s.corrupt
+            and (ctx.s.data, ctx.s.nvs) == (out_g.data, out_g.nvs) and not cfg.mut('no_reverify')):
+        # G3c (2026-12-01 hardening): before staging can overwrite the outgoing data,
+        # re-verify g'.  If it became unreadable while the data is still live,
+        # capture again and re-point STAGING; otherwise the live data is the only copy.
+        gid = yield from capture(ctx, R.env, R.gen)
+        if gid is None:
+            return 'wait-sd'
+        yield from write_record(ctx, Rec(0, 'STAGING', R.env, gid, R.tgt, R.tgt_gen, 0))
+        R = ctx.R
+    g = source(ctx, R.tgt_gen)
     if g is None:
         if cfg.mut('fresh_on_missing'):
             g = Gen(None, R.tgt, ('fresh', R.tgt), ('fresh', R.tgt), None)
@@ -426,7 +510,7 @@ def stage_P(ctx):
         else:   # rollback by roll-forward to the captured outgoing generation
             yield from write_record(ctx, Rec(0, 'STAGING', R.env, R.gen, R.env, R.gen, 0))
             R = ctx.R
-            g = target_gen(ctx, R.tgt_gen)
+            g = source(ctx, R.tgt_gen)
             if g is None:
                 return 'recovery:rollback-source-unavailable'
     tgt = R.tgt
@@ -478,7 +562,7 @@ def session_D(ctx):
             if pre:
                 return pre
             live = (s.data, s.nvs)
-            g = find_committed(s, R.env, live)                     # step 1 skip-if-unchanged
+            g = find_committed(s, R.env, live, cfg)                # step 1 skip-if-unchanged
             gid = g.gid if g else (yield from capture(ctx, R.env, R.gen))
             if gid is None:
                 return 'wait-sd'
@@ -545,16 +629,33 @@ def run_session(s, cfg, res, intent, max_ops=400):
             op = gen.send(None)
     except StopIteration as e:
         return trace, ctx.s, e.value
+    except ModelViolation as e:
+        return trace, ctx.s, f'error:{e}'
 
 
 def check_inv3(s):
-    for env, (d, n) in s.ghost:
-        if (s.data, s.nvs) == (d, n):
+    for env, w in s.ghost:
+        if w is None or (s.data, s.nvs) == w:
             continue
-        if any(g.env == env and (g.data, g.nvs) == (d, n) for g in s.gens):
+        copies = [g for g in s.gens if g.env == env and (g.data, g.nvs) == w]
+        if any(intact(s, g) for g in copies):
             continue
+        if copies:
+            return f'INV3:writes-of-{env}-only-in-unreadable-generation'
         return f'INV3:lost-writes-of-{env}'
     return None
+
+
+def rot_choices(s, cfg, intent):
+    """Generations a fault may make unreadable at this crash point."""
+    out = []
+    if cfg.corrupt_mid and intent and head(s, intent) and head(s, intent) not in s.corrupt:
+        out.append((head(s, intent), ' +target-gen-corrupted'))
+    if cfg.gen_rot and len(s.corrupt) < cfg.gen_rot:
+        for g in sorted(s.gens, key=repr):
+            if intact(s, g) and all(g.gid != gid for gid, _t in out):
+                out.append((g.gid, f' +gen-{g.gid[1]}-unreadable'))
+    return out
 
 
 def guest_run(s, cfg, res, env, obs):
@@ -652,9 +753,11 @@ def explore(cfg, intents=('B', 'A'), depth=2, max_nodes=3_000_000, stop_first=Tr
                                     s2 = upd(s2, sdp=True)
                                 step = f'{ltag}: ops[{i}] {op.name} {vname}'
                                 stack.append((s2, ii, d - 1, 'O', tr + (step,)))
-                                if cfg.corrupt_mid and intents[ii] and head(s2, intents[ii]):
-                                    s3 = upd(s2, corrupt=s2.corrupt | {head(s2, intents[ii])})
-                                    stack.append((s3, ii, d - 1, 'O', tr + (step + ' +target-gen-corrupted',)))
+                                for gid, tag in rot_choices(s2, cfg, intents[ii]):
+                                    s3, lost = rot(s2, gid)
+                                    if lost:
+                                        obs['media-loss-injected'] += 1
+                                    stack.append((s3, ii, d - 1, 'O', tr + (step + tag,)))
                     if sd_out:
                         if d > 0:
                             stack.append((upd(s_end, sdp=True), ii, d - 1, 'O', tr + (ltag + f' => {status}',)))
@@ -754,8 +857,11 @@ def random_runs(cfg, n_runs, max_faults, seed=1):
                 choices = [None] + list(op.torn)
                 f = rng.choice(choices)
                 s = sb if f is None else f(sb)
-                if cfg.corrupt_mid and rng.random() < 0.1 and head(s, intents[ii]):
-                    s = upd(s, corrupt=s.corrupt | {head(s, intents[ii])})
+                if (cfg.corrupt_mid or cfg.gen_rot) and rng.random() < 0.1:
+                    choices = rot_choices(s, cfg, intents[ii])
+                    if choices:
+                        pick = choices[0] if len(choices) == 1 else rng.choice(choices)
+                        s, _lost = rot(s, pick[0])
                 s = upd(s, sdp=True)
                 faults += 1
                 mode = 'O'
@@ -795,7 +901,8 @@ def fmt(outcomes):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--suite', default='all', choices=['all', 'baseline', 'mutants', 'livelock', 'random', 'keyboot'])
+    ap.add_argument('--suite', default='all',
+                    choices=['all', 'baseline', 'mutants', 'livelock', 'random', 'keyboot', 'hardening'])
     ap.add_argument('--depth', type=int, default=2)
     ap.add_argument('--random-runs', type=int, default=20000)
     args = ap.parse_args()
@@ -844,6 +951,10 @@ def main():
             ('no_scrub (alone: equivalent while verified-skip present)', Cfg('P', mutants=['no_scrub'])),
             ('no_scrub+noskip', Cfg('P', mutants=['no_scrub', 'noskip'])),
             ('rp_other_slot+no_scrub', Cfg('P', mutants=['rp_other_slot', 'no_scrub'])),
+            # 2026-12-01 hardening guards (killed only once generations can become unreadable)
+            ('reuse_unreadable (gen_rot=1)', Cfg('P', gen_rot=1, mutants=['reuse_unreadable'])),
+            ('strict_source (gen_rot=1)', Cfg('P', gen_rot=1, mutants=['strict_source'])),
+            ('no_reverify (gen_rot=1)', Cfg('P', gen_rot=1, mutants=['no_reverify'])),
         ]
         for name, cfg in cases:
             found = None
@@ -861,6 +972,21 @@ def main():
                     print('      ', t)
             else:
                 print(f'[survived] {name}: no violation up to depth {args.depth + 1}')
+    if args.suite in ('all', 'hardening'):
+        print('== 2026-12-01 hardening: stricter fault assumptions (depth', args.depth, ')')
+        researched = ['reuse_unreadable', 'strict_source', 'no_reverify']
+        for label, cfg in (
+                ('P as researched, target corrupted mid-switch', Cfg('P', corrupt_mid=True, mutants=researched)),
+                ('P as researched, 1 unreadable generation', Cfg('P', gen_rot=1, mutants=researched)),
+                ('P hardened, target corrupted mid-switch', Cfg('P', corrupt_mid=True)),
+                ('P hardened, 1 unreadable generation', Cfg('P', gen_rot=1)),
+                ('P hardened, 2 unreadable generations', Cfg('P', gen_rot=2))):
+            out, obs, first, nodes = explore(cfg, depth=args.depth, stop_first=False)
+            print(f'{label} | {cfg}: nodes={nodes} {fmt(out)}')
+            for v, tr in sorted(first.items()):
+                print(f'   first {v}:')
+                for t in tr:
+                    print('      ', t)
     if args.suite in ('all', 'livelock'):
         print('== livelock: power cut after every k ops; sessions to converge (None = never)')
         for nb in (2, 8, 32):

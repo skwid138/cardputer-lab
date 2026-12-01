@@ -17,7 +17,8 @@ These are the host-side models behind the guest-environment research for M5Launc
 |---|---|
 | `models/txn_model.py` | Switch-transaction model: design D versus protocol P, fault injection, invariants, mutants, livelock |
 | `models/crypto_model.py` | Symbolic (key, nonce) reuse model for chunked AEAD under restores and retries |
-| `models/deep_runs.py` | The slower runs behind the findings' results table (about a minute) |
+| `models/deep_runs.py` | The slower runs behind the findings' results table (about two minutes) |
+| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 3 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
 ## Provenance
@@ -60,15 +61,17 @@ python3 -I crypto_model.py
 ```
 
 - To regenerate the tracked results, from `models/`:
-  - `python3 -I txn_model.py --suite all --depth 4 > ../results/suite-all-depth4.txt` (about 15 s);
-  - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about a minute; timings go to stderr);
+  - `python3 -I txn_model.py --suite all --depth 4 > ../results/suite-all-depth4.txt` (about 20 s);
+  - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about two minutes; timings go to stderr);
   - `python3 -I crypto_model.py > ../results/crypto.txt`.
-- Suites are `baseline`, `keyboot`, `mutants`, `livelock` and `random`.
+- Suites are `baseline`, `keyboot`, `mutants`, `hardening`, `livelock` and `random`.
+- **Regression checks,** from the repository root: `python3 -m unittest discover -s research/guest-environments/tests -v`.
 - `--depth` is the number of injected faults for the exhaustive searches.
 
 ### Results provenance
 
-- **`results/` was regenerated from the tracked models,** not copied from the research cache.
+- **`results/` is regenerated from the current tracked models,** not copied from the research cache.
+- **The unmodified baseline's outputs** are in the commit that first added `results/` ("add reproducible model results"). For configurations without unreadable generations, the hardened model gives the same D and P numbers.
 - **Some cached `out-*.txt` files predate the final model revision,** so their node counts differ slightly, for example in the P rows at depth 3. Their conclusions are the same.
 - **Regenerated results match the research note's figures,** including D's 312 violating runs out of 100k and the clean P rows.
 
@@ -84,10 +87,70 @@ python3 -I crypto_model.py
 2. **The physics is assumed, not measured.** "Marginal" programs (cells that read differently from boot to boot) are an adversarial assumption [I].
 3. **The 2026-12-01 independent review raised four items:**
    1. **In-place re-programming** (`repersist()`) re-programs the authoritative record in place, and the model gives that operation no torn variant. That rests on an unverified physical assumption.
-   2. **Corrupt generations:** `find_committed()` and `check_inv3()` don't exclude generations marked corrupt. A capture that can't be recovered could be reused, or counted as a valid copy.
+   2. **Corrupt generations:** `find_committed()` and `check_inv3()` don't exclude generations marked corrupt. A capture that can't be recovered could be reused, or counted as a valid copy. **Addressed;** see [Changes since the baseline](#changes-since-the-baseline).
    3. **SD durability:** the SD generation commit (file write plus A/B manifest) is modelled as atomic. FAT32, `fsync`/`close`/`rename` and SD-controller durability across abrupt power loss are unvalidated.
    4. **The crypto model is symbolic.** It labels key-derivation inputs and nonces to find (key, nonce) reuse scenarios. It is not a cryptographic implementation and not a proof. Any implementation needs specialist review, real test vectors, interoperability tests and an offline-recovery rehearsal.
 
 ## Changes since the baseline
 
-None yet.
+Each change is a separate commit, with tests in `tests/test_txn_model.py`.
+
+### Review item 2: a generation's existence is not its integrity
+
+**Model corrections:**
+- **`find_committed()`** skips unreadable generations. In P, this means step P4 must verify a reused generation end to end, not just compare manifest hashes.
+  - Mutant `reuse_unreadable` restores the old behaviour.
+- **`check_inv3()`** counts only **readable** copies. It reports `INV3:writes-of-E-only-in-unreadable-generation` separately from writes that are in no generation at all.
+- **INV4 (new):** a forward `STAGING(E@g′→T)`, with T ≠ E, must reference a readable g′ at the moment it is written.
+- **Fault accounting, `rot()`:**
+  - Some losses are caused by the fault itself: the copy it made unreadable was the only one. The harness records these as `media-loss-injected` and stops tracking those writes.
+  - That's the accepted single-store risk; a host replica mitigates it.
+  - **Every other loss is the protocol's.**
+
+**New fault class:** `gen_rot=N` lets any committed generation become unreadable at a crash point, with at most N unreadable at once. Before this, only the switch *target* could become unreadable (`corrupt_mid`), so the bug in `find_committed()` was latent.
+
+**What the stricter model found in P as researched.** That is `mutants=['reuse_unreadable', 'strict_source', 'no_reverify']`.
+
+| Fault | Result |
+|---|---|
+| Target corrupted mid-switch (`corrupt_mid`), depth 4 | INV3 ×370 |
+| One unreadable generation (`gen_rot=1`), depth 4 | INV3 ×1,679, INV4 ×366 |
+
+The baseline's "no violations" relied on counting unreadable generations as copies.
+
+**Two failure mechanisms:**
+1. **The target's only readable copy is overwritten.** The target generation becomes unreadable *after* the target is fully staged. P then rolls back, overwriting the only readable copy of the target's data, which is in flash.
+2. **The outgoing data is overwritten.** The outgoing capture g′ becomes unreadable after STAGING is written but before the outgoing data is overwritten. Staging then destroys the only copy.
+
+**Refinements to P, each removable by a mutant and each killed:**
+
+| Guard | Rule | Mutant |
+|---|---|---|
+| **G3c** | Before staging can overwrite the outgoing data, re-verify g′. If it is unreadable and the live data still matches its manifest hash, capture again and re-point STAGING | `no_reverify` |
+| **G5′** | A generation's file is needed only for units that still differ. If every data unit already matches the target's manifest hashes, an unreadable target file doesn't block the commit, so staging rolls forward rather than back | `strict_source` |
+
+**Results for hardened P** (`deep-runs.txt`):
+
+| Fault | Result |
+|---|---|
+| One unreadable generation, exhaustive to depth 5 (44,899 nodes) | **clean** |
+| One unreadable generation, 100k random runs | **clean** |
+| Two unreadable generations | **STUCK** (read-only recovery, owner decides) and no INV violations: depth 4 ×2,024; 92 of 100k random runs |
+
+Every STUCK case is a double media fault that destroyed both environments' only copies. No automatic action is possible then.
+
+**Targeted mutation checks of the changes.** Each change was broken in turn in a scratch copy:
+
+| Mutant | Result |
+|---|---|
+| Rot accounting always forgets | killed |
+| INV4 removed | killed |
+| INV3 counts unreadable copies | killed |
+| `find_committed` ignores integrity | killed |
+| Live-equal source without a hash match | killed |
+| G3c also applied to rollback records | **equivalent**: performance only, it recaptures data that is still live |
+| G5′ ignoring `noskip` | **equivalent**: it only affects the `noskip` mutant |
+
+A pre-check before the rollback record was dropped as equivalent once INV4 exempted rollback records.
+
+**Remaining granularity limit:** faults, rot included, are injected only between Launcher's flash operations. In reality a generation can rot between G3c's verification and the overwrite within one session. Keep that window short: verify immediately before the first outgoing-data unit [I].

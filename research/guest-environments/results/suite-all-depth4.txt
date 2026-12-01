@@ -58,7 +58,7 @@ D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: nodes=34717 INV1:A-ran-on-wrong-or-t
        reset=L -> Launcher: ops[10] prog-lra1:STAGEDB->A torn#1
        reset=O res={('lra', 1): True} -> Launcher: ops[3] prog-lra0:ACTIVEA-> torn#1
        reset=L res={('lra', 0): False, ('lra', 1): False} -> Launcher => recovery:no-record
-D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: nodes=20866 INV1:A-ran-on-wrong-or-torn-data=623, INV1:B-ran-on-wrong-or-torn-data=319, INV3:lost-writes-of-A=108, INV3:lost-writes-of-B=64, STUCK:recovery:active-image-invalid=1038, STUCK:recovery:no-record=2697, STUCK:recovery:store-seq<sd (2.8 full-image-restore rule)=2642, converged=27183, safe-stop:recovery:store-seq<sd (2.8 full-image-restore rule)=3304
+D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=store_seq_rule: nodes=20866 INV1:A-ran-on-wrong-or-torn-data=623, INV1:B-ran-on-wrong-or-torn-data=319, INV3:lost-writes-of-A=108, INV3:lost-writes-of-B=64, STUCK:recovery:active-image-invalid=1038, STUCK:recovery:no-record=2697, STUCK:recovery:store-seq<sd (2.8 full-image-restore rule)=2642, converged=27183, safe-stop:recovery:store-seq<sd (2.8 full-image-restore rule)=3304
    observations: D:A-ran-while-record-STAGED=1016, D:A-ran-while-record-STAGING=441, D:A-ran-while-record-none=218, D:B-ran-while-record-STAGED=578, D:B-ran-while-record-STAGING=1169, D:B-ran-while-record-none=419
    first INV1:A-ran-on-wrong-or-torn-data:
        reset=L -> Launcher [SD absent] => refused:no-sd
@@ -198,8 +198,9 @@ D/kb=stock/res=0G/weak=1/nb=2/unst=1/mut=-: nodes=34717 INV1:A-ran-on-wrong-or-t
        reset=O res={('lra', 1): True} -> Launcher: ops[3] prog-lra0:ACTIVEA-> torn#1
        reset=L res={('lra', 0): False, ('lra', 1): False} -> Launcher => recovery:no-record
 P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: nodes=2149 converged=3219
-P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: nodes=11027 converged=6541, safe-stop:refused:target-unavailable=1074
-P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: nodes=21 safe-stop:refused:target-unavailable=21
+P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=corrupt_mid: nodes=10611 converged=6949, safe-stop:refused:target-unavailable=1074
+   observations: media-loss-injected=35426
+P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_corrupt: nodes=21 safe-stop:refused:target-unavailable=21
 P/kb=stock/res=0G/weak=1/nb=2/unst=1/mut=-: nodes=21 safe-stop:refused:weak-validation=21
 P/kb=stock/res=0G/weak=1/nb=2/unst=1/mut=no_weak_refuse: nodes=2149 INV1:torn-image-executed=55, converged=3178
    first INV1:torn-image-executed:
@@ -380,11 +381,11 @@ P/kb=B1p/res=1R/weak=0/nb=2/unst=1/mut=-: nodes=447 violations=none
 [KILLED] no_precheck+fresh_on_missing: depth=1 INV1:B-ran-on-wrong-or-torn-data (nodes=2)
        reset=L -> Launcher => switched
        normal use
-[KILLED] fresh_on_missing (mid-switch loss): depth=1 INV1:A-ran-on-wrong-or-torn-data (nodes=18)
+[KILLED] fresh_on_missing (mid-switch loss): depth=1 INV1:A-ran-on-wrong-or-torn-data (nodes=24)
        reset=L -> Launcher => switched
        B used; user asks for A
-       reset=L -> Launcher: ops[14] prog-lra0:ACTIVEA-> torn#1 +target-gen-corrupted
-       reset=L res={('lra', 0): False} -> Launcher => switched
+       reset=L -> Launcher: ops[12] nvs:=('A', 0) torn#0 +target-gen-corrupted
+       reset=L -> Launcher => switched
        normal use
 [KILLED] no_weak_refuse: depth=1 INV1:torn-image-executed (nodes=27)
        reset=L -> Launcher => switched
@@ -411,6 +412,101 @@ P/kb=B1p/res=1R/weak=0/nb=2/unst=1/mut=-: nodes=447 violations=none
        reset=L -> Launcher: ops[14] prog-lra0:ACTIVEA-> torn#1
        reset=O res={('lra', 0): True} -> Launcher [SD absent]: ops[1] prog-lra1:ACTIVEA-> torn#1
        reset=L res={('lra', 0): False, ('lra', 1): False} -> Launcher => recovery:no-record
+[KILLED] reuse_unreadable (gen_rot=1): depth=1 error:INV4:staging-references-unreadable-generation-of-B (nodes=91)
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[6] prog-lra1:STAGINGB->A torn#1 +gen-2-unreadable
+       reset=L res={('lra', 1): False} -> Launcher => error:INV4:staging-references-unreadable-generation-of-B
+[KILLED] strict_source (gen_rot=1): depth=1 INV3:writes-of-A-only-in-unreadable-generation (nodes=29)
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[14] prog-lra0:ACTIVEA-> torn#1 +gen-A0-unreadable
+       reset=O res={('lra', 0): False} -> Launcher => switched
+[KILLED] no_reverify (gen_rot=1): depth=1 INV3:writes-of-B-only-in-unreadable-generation (nodes=51)
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[11] data:=('A', 0) crash-before +gen-2-unreadable
+       reset=L -> Launcher => switched
+       normal use
+== 2026-12-01 hardening: stricter fault assumptions (depth 4 )
+P as researched, target corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=no_reverify,reuse_unreadable,strict_source/faults=corrupt_mid: nodes=11333 INV3:writes-of-A-only-in-unreadable-generation=293, INV3:writes-of-B-only-in-unreadable-generation=77, converged=6541, safe-stop:refused:target-unavailable=1074
+   first INV3:writes-of-A-only-in-unreadable-generation:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[14] prog-lra0:ACTIVEA-> torn#1 +target-gen-corrupted
+       reset=O res={('lra', 0): False} -> Launcher => switched
+   first INV3:writes-of-B-only-in-unreadable-generation:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[14] prog-lra1:ACTIVEB-> torn#1 +target-gen-corrupted
+       reset=O res={('lra', 1): False} -> Launcher => switched
+P as researched, 1 unreadable generation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=no_reverify,reuse_unreadable,strict_source/faults=gen_rot1: nodes=12274 INV3:writes-of-A-only-in-unreadable-generation=556, INV3:writes-of-B-only-in-unreadable-generation=1123, converged=9938, error:INV4:staging-references-unreadable-generation-of-A=120, error:INV4:staging-references-unreadable-generation-of-B=246, safe-stop:refused:target-unavailable=724
+   first INV3:writes-of-A-only-in-unreadable-generation:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[14] prog-lra0:ACTIVEA-> torn#1 +gen-4-unreadable
+       reset=O res={('lra', 0): False} -> Launcher => switched
+   first INV3:writes-of-B-only-in-unreadable-generation:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[11] data:=('A', 3) crash-before +gen-6-unreadable
+       reset=L -> Launcher => switched
+       normal use
+   first error:INV4:staging-references-unreadable-generation-of-A:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher: ops[6] prog-lra0:STAGINGA->B torn#1 +gen-4-unreadable
+       reset=L res={('lra', 0): False} -> Launcher => error:INV4:staging-references-unreadable-generation-of-A
+   first error:INV4:staging-references-unreadable-generation-of-B:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[6] prog-lra1:STAGINGB->A torn#1 +gen-6-unreadable
+       reset=L res={('lra', 1): False} -> Launcher => error:INV4:staging-references-unreadable-generation-of-B
+P hardened, target corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=corrupt_mid: nodes=10611 converged=6949, safe-stop:refused:target-unavailable=1074
+P hardened, 1 unreadable generation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1: nodes=17643 converged=21260, safe-stop:refused:target-unavailable=724
+P hardened, 2 unreadable generations | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot2: nodes=59074 STUCK:recovery:rollback-source-unavailable=2024, converged=60530, safe-stop:refused:target-unavailable=3186
+   first STUCK:recovery:rollback-source-unavailable:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[12] nvs:=('A', 2) torn#0 +gen-5-unreadable
+       reset=O -> Launcher [SD absent]: ops[0] reprog-lra1 crash-before +gen-3-unreadable
+       reset=L -> Launcher => recovery:rollback-source-unavailable
 == livelock: power cut after every k ops; sessions to converge (None = never)
 nb= 2 D: k=2:None k=3:None k=4:None k=6:None k=8:3 k=12:1 k=16:1 k=24:1 k=48:1
 nb= 2 P: k=2:None k=3:7 k=4:5 k=6:3 k=8:2 k=12:2 k=16:1 k=24:1 k=48:1
@@ -461,5 +557,5 @@ D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: INV1:A-ran-on-wrong-or-torn-data=13,
        O -> guest B wrote
        L Launcher ops[4] nvs:=('B', 0) torn
 P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: ok=17989, stop:refused:no-sd=2011
-P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: ok=13853, stop:refused:no-sd=1956, stop:refused:target-unavailable=4191
+P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=corrupt_mid: ok=14967, stop:refused:no-sd=1968, stop:refused:target-unavailable=3065
 P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=-: ok=17977, stop:refused:no-sd=2023

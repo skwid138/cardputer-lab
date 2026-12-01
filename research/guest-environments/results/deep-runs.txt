@@ -3,7 +3,7 @@ D, torn reads always invalid | D/kb=stock/res=0G/weak=0/nb=2/unst=0/mut=- depth=
    violation kinds: none
 D, torn reads always invalid | D/kb=stock/res=0G/weak=0/nb=2/unst=0/mut=- depth=5 intents=BA: nodes=86944 converged=111002
    violation kinds: none
-D, torn reads always invalid, §2.8 store_seq rule | D/kb=stock/res=0G/weak=0/nb=2/unst=0/mut=- depth=4 intents=BA: nodes=10925 converged=11942, safe-stop:recovery:store-seq<sd (2.8 full-image-restore rule)=1184
+D, torn reads always invalid, §2.8 store_seq rule | D/kb=stock/res=0G/weak=0/nb=2/unst=0/mut=-/faults=store_seq_rule depth=4 intents=BA: nodes=10925 converged=11942, safe-stop:recovery:store-seq<sd (2.8 full-image-restore rule)=1184
    violation kinds: none
 D, marginal cells | D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=3 intents=BA: nodes=5467 INV1:A-ran-on-wrong-or-torn-data=84, INV1:B-ran-on-wrong-or-torn-data=64, INV3:lost-writes-of-A=11, INV3:lost-writes-of-B=11, STUCK:recovery:active-image-invalid=554, STUCK:recovery:no-record=448, converged=7239
    violation kinds: ['INV1:A-ran-on-wrong-or-torn-data', 'INV1:B-ran-on-wrong-or-torn-data', 'INV3:lost-writes-of-A', 'INV3:lost-writes-of-B', 'STUCK:recovery:active-image-invalid', 'STUCK:recovery:no-record']
@@ -13,7 +13,7 @@ P, marginal cells | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=6 intents=B
    violation kinds: none
 P, marginal cells | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=7 intents=BA: nodes=15778 converged=26452
    violation kinds: none
-P, target generation corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=- depth=5 intents=BA: nodes=25805 converged=15254, safe-stop:refused:target-unavailable=2443
+P, target generation corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=corrupt_mid depth=5 intents=BA: nodes=24739 converged=16196, safe-stop:refused:target-unavailable=2443
    violation kinds: none
 P, 3 body blocks, B->A->B | P/kb=stock/res=0G/weak=0/nb=3/unst=1/mut=- depth=5 intents=BAB: nodes=15201 converged=20321
    violation kinds: none
@@ -21,8 +21,16 @@ P + resident + B1p, otadata -> guest | P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=- 
    violation kinds: none
 P + resident + B1p, otadata -> resident | P/kb=B1p/res=1R/weak=0/nb=2/unst=1/mut=- depth=4 intents=BA: nodes=447 converged=668
    violation kinds: none
+P as researched, 1 unreadable generation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=no_reverify,reuse_unreadable,strict_source/faults=gen_rot1 depth=4 intents=BA: nodes=12274 INV3:writes-of-A-only-in-unreadable-generation=556, INV3:writes-of-B-only-in-unreadable-generation=1123, converged=9938, error:INV4:staging-references-unreadable-generation-of-A=120, error:INV4:staging-references-unreadable-generation-of-B=246, safe-stop:refused:target-unavailable=724
+   violation kinds: ['INV3:writes-of-A-only-in-unreadable-generation', 'INV3:writes-of-B-only-in-unreadable-generation', 'error:INV4:staging-references-unreadable-generation-of-A', 'error:INV4:staging-references-unreadable-generation-of-B']
+P hardened, 1 unreadable generation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1 depth=5 intents=BA: nodes=44899 converged=58437, safe-stop:refused:target-unavailable=1571
+   violation kinds: none
+P hardened, 2 unreadable generations | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot2 depth=4 intents=BA: nodes=59074 STUCK:recovery:rollback-source-unavailable=2024, converged=60530, safe-stop:refused:target-unavailable=3186
+   violation kinds: ['STUCK:recovery:rollback-source-unavailable']
 == random: 100k runs, <=12 faults, 4 intents each, seed=7
 D | D/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: INV1:A-ran-on-wrong-or-torn-data=58, INV1:B-ran-on-wrong-or-torn-data=102, INV3:lost-writes-of-A=57, INV3:lost-writes-of-B=95, ok=86884, stop:recovery:active-image-invalid=357, stop:recovery:no-record=1090, stop:refused:no-sd=11357
 P | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: ok=89700, stop:refused:no-sd=10300
-P, target generation corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-: ok=68074, stop:refused:no-sd=10343, stop:refused:target-unavailable=21583
+P, target generation corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=corrupt_mid: ok=73557, stop:refused:no-sd=10432, stop:refused:target-unavailable=16011
 P + resident + B1p | P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=-: ok=89851, stop:refused:no-sd=10149
+P hardened, 1 unreadable generation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1: ok=80407, stop:refused:no-sd=10284, stop:refused:target-unavailable=9309
+P hardened, 2 unreadable generations | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot2: ok=78941, stop:recovery:rollback-source-unavailable=92, stop:refused:no-sd=10212, stop:refused:target-unavailable=10755
