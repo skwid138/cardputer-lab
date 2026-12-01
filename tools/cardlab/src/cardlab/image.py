@@ -174,9 +174,16 @@ def _verify_data(
     for partition in _spiffs_partitions(table):
         entry: dict[str, Any] = {"label": partition.label, "filesystem": "spiffs"}
         report["data_partitions"].append(entry)
+        region = _slice(blob, partition)
         try:
-            volume = read_spiffs(_slice(blob, partition))
+            volume = read_spiffs(region)
         except SpiffsError as error:
+            other = _other_filesystem(region)
+            if other is not None:
+                # Under Launcher a guest's LittleFS (or a not-yet-formatted partition) shares
+                # the SPIFFS subtype. Not ours to parse; MeshCore's own data is checked below.
+                entry["filesystem"] = other
+                continue
             entry["error"] = str(error)
             checks.append(Check(f"data_partition_{partition.label}_readable", False, str(error)))
             continue
@@ -202,6 +209,20 @@ def _verify_data(
             checks.extend(_meshcore_checks(summary, expected_prefix))
     if report["meshcore"] is None:
         checks.append(Check("meshcore_identity_present", False, "no MeshCore identity found"))
+
+
+_LITTLEFS_MAGIC = b"littlefs"
+
+
+def _other_filesystem(region: bytes) -> str | None:
+    """Recognise data that is legitimately not SPIFFS in a SPIFFS-subtype partition."""
+    if region.count(0xFF) == len(region):
+        return "erased"
+    # LittleFS v2 keeps its superblock in block 0 or 1: revision (4 bytes), tag (4 bytes),
+    # then the magic "littlefs" (littlefs/lfs.c, lfs_dir_commit of the superblock).
+    if any(region[b + 8 : b + 16] == _LITTLEFS_MAGIC for b in (0, 4096)):
+        return "littlefs"
+    return None
 
 
 def _meshcore_checks(summary: dict[str, Any], expected_prefix: str | None) -> list[Check]:

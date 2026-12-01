@@ -468,3 +468,60 @@ def test_compare_fails_when_only_the_boot_slot_changes(
     assert report["b"]["valid"]
     assert report["boot_slot_identical"] is False
     assert code == 1
+
+
+# --- Launcher layouts: MeshCore in mcdata, a guest's LittleFS (or nothing yet) in spiffs ---
+
+LITTLEFS_SUPERBLOCK = (b"\x01\x00\x00\x00" + b"\x00\x00\x10\x20" + b"littlefs").ljust(4096, b"\xff")
+
+
+def launcher_image(tmp_path: Path, guest_data: bytes, mcdata: bytes | None = None) -> Path:
+    from builders import Entry, place
+
+    entries = [
+        Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+        Entry(1, 0x00, 0xE000, 0x2000, "otadata"),
+        Entry(0, 0x20, 0x10000, 0x150000, "launcher"),
+        Entry(0, 0x10, 0x170000, 0x170000, "app0"),  # MeshCore, labelled app0 for the builder
+        Entry(1, 0x82, 0x2E0000, SPIFFS_SIZE, "mcdata"),
+        Entry(1, 0x82, 0x300000, SPIFFS_SIZE, "spiffs"),
+    ]
+    path = write_image(
+        tmp_path, "launcher.bin", entries=entries, spiffs=guest_data.ljust(SPIFFS_SIZE, b"\xff")
+    )
+    flash = bytearray(path.read_bytes())
+    place(flash, 0x10000, app_image(project="launcher"))
+    place(flash, 0x2E0000, mcdata if mcdata is not None else node_spiffs())
+    path.write_bytes(bytes(flash))
+    return path
+
+
+@pytest.mark.parametrize("guest", [LITTLEFS_SUPERBLOCK, b""], ids=["littlefs", "erased"])
+def test_verify_accepts_a_launcher_layout_with_a_guest_partition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], guest: bytes
+) -> None:
+    code, report, text = run(capsys, "image", "verify", str(launcher_image(tmp_path, guest)))
+    assert code == 0, text
+    assert report["meshcore"]["partition"] == "mcdata"
+    filesystems = {d["label"]: d["filesystem"] for d in report["data_partitions"]}
+    assert filesystems == {"mcdata": "spiffs", "spiffs": "littlefs" if guest else "erased"}
+
+
+def test_verify_fails_when_meshcore_data_was_reformatted_as_littlefs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = launcher_image(
+        tmp_path, LITTLEFS_SUPERBLOCK, mcdata=LITTLEFS_SUPERBLOCK.ljust(SPIFFS_SIZE, b"\xff")
+    )
+    code, report, _ = run(capsys, "image", "verify", str(image))
+    assert code == 1
+    assert "meshcore_identity_present" in failed_checks(report)
+
+
+def test_verify_still_fails_on_an_unrecognisable_data_partition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    garbage = hashlib.sha256(b"x").digest() * (SPIFFS_SIZE // 32)
+    code, report, _ = run(capsys, "image", "verify", str(launcher_image(tmp_path, garbage)))
+    assert code == 1
+    assert "data_partition_spiffs_readable" in failed_checks(report)
