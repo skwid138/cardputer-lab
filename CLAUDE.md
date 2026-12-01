@@ -21,6 +21,8 @@ The owner decides product direction. The agent owns engineering execution of **a
 - Upstream issues/PRs/posts, new repositories, visibility changes, purchases.
 - Force pushes, history rewrites, destructive cleanup, and anything else hard to reverse.
 
+**Project non-goals (never, not approval items):** burning eFuses, enabling irreversible security features (secure boot, flash encryption), disabling recovery interfaces (USB, JTAG, download mode), or any other permanent hardware modification. Keep the Cardputer a flexible, recoverable development platform. Removable hardware changes (SD cards, antennas, expansion modules) are fine under the approvals above.
+
 Product approval is not permission to operate hardware or live infrastructure. Design such features offline first, with mocks or emulators. If blocked on hardware, continue other useful work and state exactly what the owner must do.
 
 ## Privacy (this repository is public)
@@ -73,6 +75,11 @@ Product approval is not permission to operate hardware or live infrastructure. D
 - Pin toolchains and dependencies. Record artifact sizes and RAM/flash usage when meaningful.
 - Use TDD for understood behavior. Spikes may precede tests when behavior is unknown. Test failure and recovery paths for persistence, firmware tooling and any consequential operation. No mock-only tests, no coverage chasing.
 - Never assume arbitrary firmware binaries can be merged, run concurrently, or booted from SD.
+- **Targeted mutation checks for consequential logic:** recovery and restore gates, integrity and corruption detection, fail-closed paths, transaction state machines, storage migration, security and privacy safeguards, and destructive-operation preconditions.
+  - In a scratch copy, break each guarded condition and confirm a test fails.
+  - Close real gaps with tests. Document equivalent mutants.
+  - Report the results in the review summary.
+  - No mutation tooling, no score targets, and no use on ordinary low-risk changes.
 
 ## Definition of done (track explicitly in issues)
 
