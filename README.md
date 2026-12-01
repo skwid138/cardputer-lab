@@ -49,7 +49,10 @@ docs/
   hardware/     # hardware reference (with source citations and confidence labels)
   guides/       # procedures: backup, recovery, flashing
   ecosystem/    # third-party firmware research summaries
+  research/     # promoted research findings (labelled; not approved designs)
   adr/          # decision records
+research/
+  guest-environments/  # B8 host models, reproducible results and regression checks (stdlib Python)
 tools/
   cardlab/      # offline, read-only host tooling (Python, uv)
 private/        # git-ignored: backups, exports, personal configs (README only is tracked)
