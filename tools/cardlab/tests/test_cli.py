@@ -446,3 +446,25 @@ def test_verify_accepts_an_espressif_packed_448k_identity_volume(
     )
     assert code == 0, text
     assert report["data_partitions"][0]["formatted_size"] == "0x70000"
+
+
+def test_compare_fails_when_only_the_boot_slot_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both slots hold the same valid app, so only the boot-slot check can catch the switch."""
+    from builders import place
+
+    def with_app_in_both_slots(name: str, ota: tuple[int | None, int | None]) -> Path:
+        path = write_image(tmp_path, name, ota=ota)
+        flash = bytearray(path.read_bytes())
+        place(flash, 0x340000, app_image())
+        path.write_bytes(bytes(flash))
+        return path
+
+    first = with_app_in_both_slots("a.bin", (1, None))
+    second = with_app_in_both_slots("b.bin", (1, 2))
+    code, report, _ = run(capsys, "image", "compare", str(first), str(second))
+    assert report["a"]["valid"]
+    assert report["b"]["valid"]
+    assert report["boot_slot_identical"] is False
+    assert code == 1

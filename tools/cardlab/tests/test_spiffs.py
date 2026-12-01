@@ -66,6 +66,8 @@ def test_filesystem_formatted_for_another_size_is_detected() -> None:
     volume = read_spiffs(builder.build())
     assert volume.magic_valid is False
     assert volume.formatted_size == SIZE
+    # The diagnosis matters for migrations: it names the size the data was formatted for.
+    assert any(f"formatted for {SIZE} bytes" in p for p in volume.problems)
 
 
 def test_erased_partition_is_an_error() -> None:
