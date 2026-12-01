@@ -76,4 +76,4 @@ Details are in [CLAUDE.md](CLAUDE.md).
 
 ## License
 
-Not yet chosen; this is pending an owner decision. Until a license is added, no rights are granted. Third-party projects referenced here keep their own licenses.
+Original cardputer-lab code and documentation are released under the [MIT License](LICENSE). Third-party projects referenced or downloaded here keep their own licenses.

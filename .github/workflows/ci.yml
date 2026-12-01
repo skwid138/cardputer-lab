@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cardlab:
+    name: cardlab (ruff, mypy, pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/cardlab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest -rs
+        env:
+          # The Espressif spiffsgen fixtures are the independent SPIFFS check; never skip it.
+          REQUIRE_SPIFFS_ORACLE: "1"
+
+  recovery:
+    name: recovery helpers (shellcheck, bats incl. zsh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bats and zsh
+        run: |
+          # Retry: apt mirrors on hosted runners occasionally fail (pattern from the owner's
+          # ai-dev-bootstrap-mac CI).
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --fix-missing bats zsh; then
+              exit 0
+            fi
+            echo "apt attempt $attempt failed; sleeping 5s" >&2
+            sleep 5
+          done
+          exit 1
+      - run: shellcheck -S warning tools/recovery/recovery.sh tools/recovery/tests/recovery.bats
+      - run: bats tools/recovery/tests
+        env:
+          REQUIRE_ZSH: "1"

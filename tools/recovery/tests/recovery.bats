@@ -217,7 +217,10 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 # --- zsh, the owner's interactive shell ---
 
 @test "zsh: the helpers work and still block a mismatched device" {
-  command -v zsh >/dev/null || skip "zsh not installed"
+  if ! command -v zsh >/dev/null; then
+    [ -z "${REQUIRE_ZSH-}" ] || { echo "zsh is required in CI" >&2; return 1; }
+    skip "zsh not installed"
+  fi
   cat >"$BATS_TEST_TMPDIR/run.zsh" <<EOF
 source "$LIB"
 B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null
