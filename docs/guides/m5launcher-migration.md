@@ -113,8 +113,8 @@ P0="$BK/PREMIGRATION_DIR_NAME"
    SD=/Volumes/CARDPUTER
    touch "$SD/.metadata_never_index"
    mkdir -p "$SD/firmware/zbruceli-meshcore/v0.5.0" "$SD/firmware/bit-pirate/v1.8"
-   cp -X "$FW/zbruceli-v0.5.0/meshcore-cardputer-v0.5.0.bin" "$SD/firmware/zbruceli-meshcore/v0.5.0/"
-   cp -X "$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" "$SD/firmware/bit-pirate/v1.8/"
+   /bin/cp -X "$FW/zbruceli-v0.5.0/meshcore-cardputer-v0.5.0.bin" "$SD/firmware/zbruceli-meshcore/v0.5.0/"
+   /bin/cp -X "$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" "$SD/firmware/bit-pirate/v1.8/"
    dot_clean -m "$SD"
    (cd "$SD/firmware" && shasum -a 256 zbruceli-meshcore/v0.5.0/meshcore-cardputer-v0.5.0.bin bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin)
    diskutil eject "$SD"
@@ -122,6 +122,9 @@ P0="$BK/PREMIGRATION_DIR_NAME"
 
    - *Expect:* the two SD digests match the table.
    - No `._*` files are left behind; Launcher would list them as installable binaries.
+   - **`/bin/cp`** is macOS's own `cp`, used deliberately: GNU coreutils' `cp`, if it comes first on `PATH`, has no `-X`.
+   - `dot_clean` reporting that it cannot enter `.Spotlight-V100` is expected: macOS protects that folder, and it holds no firmware files.
+   - **Done 2026-12-01** on the lab card (`disk4`, 15.5 GB, MBR/FAT32): both digests matched and no AppleDouble files remained.
    - Turning Spotlight indexing fully off for the card needs `sudo mdutil -i off`; that's your call.
 
 ## Rehearsal (disposable identity)
