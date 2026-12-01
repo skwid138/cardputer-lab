@@ -114,6 +114,7 @@ class _Scan:
         for block in range(block_count):
             for entry in range(_PAGES_PER_BLOCK - _LOOKUP_PAGES):
                 lookup_id = _u16(blob, block * BLOCK_SIZE + entry * 2)
+                # 0x0000 (deleted) also lacks the index flag; the explicit check documents intent.
                 if lookup_id in (_FREE, _DELETED_ID) or not lookup_id & _IX_FLAG:
                     continue
                 page = block * _PAGES_PER_BLOCK + _LOOKUP_PAGES + entry

@@ -1,8 +1,8 @@
 # MeshCore identity backup, verification and restore (Cardputer ADV)
 
 > **Status:**
-> - **L2 (offline verification) is validated** on the owner's real image (2026-11-30).
-> - The device-facing steps (L1 reads, MAC capture, restores) have **not yet been run as written**.
+> - **L1 (read, MAC capture, security check) and L2 (offline verification) are validated** on the lab device (2026-11-30).
+> - **Restores have not yet been run as written.** The full-image rollback is exercised in the migration rehearsal (#5).
 >
 > Steps that read the device are non-destructive. Steps that **write** to the device are marked **WRITE** and need an explicit owner decision every time.
 
@@ -14,7 +14,7 @@ This runbook protects the MeshCore identity on the Cardputer: its private key, c
   - the identity is present and its key pair is self-consistent;
   - contacts and channels are well formed.
 - **Export:** the owner's app config export carries the same public key, channels and contacts.
-- **Still to do:** record the device MAC (see [Adopting an existing backup](#adopting-an-existing-backup)).
+- **Device:** the MAC is recorded. A fresh, `verify-flash`-checked pre-migration read (2026-11-30) passes `verify` and `compare` against the original image: identity identical, only messages and contacts changed.
 
 Labels: **[V]** verified against a cited source or the real image · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved.
 
@@ -103,7 +103,7 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
     - the safety read is a complete 8 MiB image;
     - the connected device's MAC, read again just before the write, equals the backup's;
     - secure boot and flash encryption are disabled;
-    - the safety read still matches the device's flash (`verify-flash`);
+    - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's);
     - the backup still passes `cardlab image verify`.
   - `r2check` and `r2extract` add the SPIFFS-only restore's own preconditions (see R2).
   - Unset `B`, `P` or `IMG` stop the command.
@@ -182,7 +182,7 @@ cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" --expect-pubkey-prefix 
 - *Expect:* `verify-flash` reports that the flash matches the file. The `cardlab` lines end with `passed`.
 - **One read plus `verify-flash` is enough.**
   - By default esptool reads through its flasher stub, which checks an MD5 computed on the device against the bytes received over USB. A corrupted transfer fails with "Digest mismatch" [V] [8]. Never add `--no-stub`: the ROM read path has no digest.
-  - `verify-flash` then re-reads the flash on the chip and compares it with the saved file. That catches a bad read, not just a bad transfer. Never add `--diff`, which would print differing bytes, and those can be secrets.
+  - `verify-flash` then has the chip compute an MD5 digest of its own flash and compares it with the digest of the saved file. Only the digest crosses USB, not the contents. A match shows the saved file equals the flash, which catches a bad read as well as a bad transfer [V] [8]. Never add `--diff`, which reads and prints differing bytes, and those can be secrets.
   - If either step fails or times out, power-cycle back into download mode and repeat this step.
 - **What `cardlab` cannot check:** the content of contacts, channels, messages and NVS, beyond their sizes. Those rely on the read checks above.
 - **Keep `verify.json` with the backup, not in public places.** It holds the image digest, the partition layout and the public-key prefix. It never holds per-file digests or secrets. The PASS/FAIL summary is safe to share.
@@ -377,7 +377,7 @@ This table comes from Launcher 3.0.0 source and file inspection [V], with physic
 - **2026-11-30, revision 2 review** (recovery safety and privacy lens). Fixed:
   - **Critical:** restore writes were not actually gated. They are now `rgate && …`: MAC re-read at write time, safety read present, backup re-verified.
 - **2026-11-30, owner review of PR #12.** Fixed:
-  - **Safety read:** `rgate` now requires an exact 8 MiB safety read, and proves it still matches the device (`verify-flash`).
+  - **Safety read:** `rgate` now requires an exact 8 MiB safety read, and proves it still matches the device (`verify-flash`, which compares an on-chip digest).
   - **`macrec`:** fails on any esptool error and on anything but exactly one valid MAC, leaving no file.
   - **Security state:** `rgate` now enforces secure boot and flash encryption being disabled, instead of only documenting it.
   - **R2:** recomputes `compare` rather than trusting an earlier report.
@@ -402,7 +402,13 @@ This table comes from Launcher 3.0.0 source and file inspection [V], with physic
   - The phone app's config export became L3, replacing an untested BLE pull that wrote a bond.
   - The encrypted container became optional, with Time Machine checked rather than assumed.
   - L2 was validated against the owner's real image.
-- **Remaining:** L1 and the restores still need hardware validation.
+- **2026-11-30, hardware:** L1 and the MAC capture ran as written on the lab device:
+  - `macrec` captured exactly one MAC;
+  - `security_ok` passed;
+  - the full read took 28 s and `verify-flash` matched its digest;
+  - `verify` passed;
+  - `compare` against the original image passed (identity identical; only SPIFFS data changed).
+- **Remaining:** the restores still need hardware validation; the rollback is exercised in the #5 rehearsal.
 
 ## Sources
 
@@ -419,5 +425,6 @@ Accessed 2026-11-30. Full research notes, with file:line citations, are kept loc
    - `esptool/loader.py` `read_flash` (lines 1679–1716) checks the stub's MD5 digest. It takes the ROM path only without the stub.
    - `ESP32S3ROM` inherits ESP32's ROM `read_flash_slow`, which has no digest and is reachable only with `--no-stub`.
    - The connect banner and `read-mac` each print the MAC (`__init__.py:582`, `cmds.py:1977-1986`).
+   - `verify-flash` compares the chip's MD5 of each region with the local file's digest, and reads contents back only with `--diff` (`cmds.py` `verify_flash`, line 2577 onward).
    - https://github.com/espressif/esptool/tree/v5.7.0
 9. esptool v5 migration guide and commands (5.7.0 is pinned here). https://docs.espressif.com/projects/esptool/en/latest/esp32s3/migration-guide.html

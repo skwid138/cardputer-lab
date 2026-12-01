@@ -330,6 +330,8 @@ def compare(first: bytes, second: bytes) -> dict[str, Any]:
         and report["same_size"]
         and report["boot_slot_identical"]
         and all(d["usable_in_b"] for d in data_partitions)
+        # Unreachable as None once both images verify (verify requires an identity); kept so
+        # an unknown comparison can never count as success if that ever changes.
         and identity_identical is True
     )
     return report

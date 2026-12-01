@@ -11,7 +11,7 @@ This is a personal tinkering and learning project. Expect experiments, research 
 Device state (2026-11-30; the image facts are tool-verified, the rest is owner-reported):
 
 - The Cardputer runs zbruceli MeshCore v0.5.0 with an established identity, and has **not** been migrated to M5Launcher.
-- A full flash image and app config exports exist outside this repository. The image passes offline verification: its firmware is byte-identical to the official v0.5.0 release, and its identity key pair is consistent. The device MAC, needed for the restore check, has not been recorded yet.
+- A full flash image and app config exports exist outside this repository. The image passes offline verification: its firmware is byte-identical to the official v0.5.0 release, and its identity key pair is consistent. The device MAC is recorded. A fresh pre-migration read (2026-11-30) matches the original backup's code and identity.
 - A microSD card is formatted (MBR, FAT32) and empty.
 
 ### Validation status
@@ -19,14 +19,14 @@ Device state (2026-11-30; the image facts are tool-verified, the rest is owner-r
 | Artifact | State | Hardware validation |
 |---|---|---|
 | [Hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md) | Written, sources cited | Not started (see its open questions) |
-| [Identity backup runbook](docs/guides/meshcore-identity-backup.md) | Revision 2; command blocks paste-tested in zsh | L2 validated on the real image; L1 and restores **not run as written** |
-| Owner's flash image | Single digest-verified read, sha256 at rest | Verified offline with `cardlab` (2026-11-30); MAC pending |
+| [Identity backup runbook](docs/guides/meshcore-identity-backup.md) | Revision 2; restore gate in [`tools/recovery`](tools/recovery/recovery.sh) with bats tests | L1 and L2 validated on the device (2026-11-30); restores **not yet run** |
+| Owner's flash images | Original plus a fresh pre-migration read (`verify-flash` matched), sha256 at rest, MAC recorded | Both verified with `cardlab`; `compare` passes (2026-11-30) |
 | [`tools/cardlab`](tools/cardlab/README.md) | `image verify` / `image compare`; pytest, ruff, mypy --strict | n/a (offline tool) |
 | [Compatibility matrix](docs/ecosystem/firmware-compatibility.md) | Snapshot 2026-11-30 | No firmware tried |
 
 ## Read this before touching hardware
 
-- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. Its offline steps are validated; its device steps are not yet.
+- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. Its backup and verification steps are validated on the device; its restore steps are not yet.
 - **This repository is public.** Never commit flash images, config exports, keys, GPS logs or real network details. Use `private/` (git-ignored); see [ADR-0001](docs/adr/0001-public-repo-privacy-model.md).
 - **RF:** US operation is 902–928 MHz. Verify the antenna and region settings before any transmission. See the [hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md#antenna-and-us-operation).
 
