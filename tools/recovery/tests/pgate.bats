@@ -27,19 +27,19 @@ setup() {
   : >"$CALLS"
   B="$BATS_TEST_TMPDIR/backup"
   P="$BATS_TEST_TMPDIR/work"
-  SRC="$B/source.bin"
-  SRCPART=spiffs
+  SRC="$P/flash-current.bin"
+  SRCPART=mcdata
   PART=mcdata
+  PARTSIZE=0x70000
   VOL="$P/volume.bin"
   PORT=/dev/null
   mkdir -p "$B" "$P"
   printf '%s\n' "$FAKE_MAC" >"$B/mac.txt"
   dd if=/dev/zero of="$P/flash-current.bin" bs=1048576 count=8 2>/dev/null
   dd if=/dev/zero of="$VOL" bs=4096 count=112 2>/dev/null
-  : >"$SRC"
   ESP_READ_MAC_OUT=$(printf 'MAC:                %s\nMAC:                %s\n' "$FAKE_MAC" "$FAKE_MAC")
   TABLE_JSON="$(table_json)"
-  export B P SRC SRCPART PART VOL PORT
+  export B P SRC SRCPART PART PARTSIZE VOL PORT
 
   esp() {
     echo "esp $*" >>"$CALLS"
@@ -69,9 +69,71 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
   grep -q 'esp write-flash 0x190000' "$CALLS"
 }
 
-@test "pgate: checks the volume against the source partition at the volume's size" {
+@test "pgate: checks the volume against the source partition at the intended size" {
   run write
-  grep -q "cardlab spiffs verify $VOL --against $SRC --partition spiffs --expect-size 458752" "$CALLS"
+  grep -q "cardlab spiffs verify $VOL --against $SRC --partition mcdata --expect-size 458752" "$CALLS"
+}
+
+spiffs_pair() {
+  # Two SPIFFS partitions in a chosen table order: $1/$2 = first label/offset, $3/$4 = second.
+  cat <<JSON
+{"partitions": [
+ {"label": "$1", "type": "data", "subtype": "spiffs", "offset": "$(printf '0x%x' "$2")", "offset_bytes": $2, "size_bytes": 458752},
+ {"label": "$3", "type": "data", "subtype": "spiffs", "offset": "$(printf '0x%x' "$4")", "offset_bytes": $4, "size_bytes": 458752}]}
+JSON
+}
+
+@test "pgate: mcdata at the lowest offset but not first in table order blocks the write" {
+  # ESP-IDF's label-less SPIFFS mount takes the first entry in table order, so MeshCore
+  # would mount 'spiffs' here even though mcdata has the lower offset.
+  TABLE_JSON="$(spiffs_pair spiffs 3145728 mcdata 1638400)"
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "pgate: mcdata first in table order but not at the lowest offset blocks the write" {
+  # Launcher rewrites tables sorted by offset; the selection must survive that re-sort.
+  TABLE_JSON="$(spiffs_pair mcdata 3145728 spiffs 1638400)"
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "pgate: mcdata first in table order and at the lowest offset is accepted" {
+  TABLE_JSON="$(spiffs_pair mcdata 1638400 spiffs 3145728)"
+  run write
+  [ "$status" -eq 0 ]
+  grep -q 'esp write-flash 0x190000' "$CALLS"
+}
+
+@test "pgate: a volume that is not exactly PARTSIZE blocks the write" {
+  dd if=/dev/zero of="$VOL" bs=4096 count=111 2>/dev/null
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "pgate: a source that is neither the current read nor the approved backup blocks the write" {
+  SRC="$BATS_TEST_TMPDIR/some-other-device.bin"
+  cp "$P/flash-current.bin" "$SRC"
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "pgate: the approved backup is accepted only while it matches its checksum" {
+  SRC="$B/flash.bin"
+  SRCPART=spiffs
+  cp "$P/flash-current.bin" "$SRC"
+  (cd "$B" && shasum -a 256 flash.bin >SHA256SUMS)
+  run write
+  [ "$status" -eq 0 ]
+  printf 'x' >>"$SRC"
+  : >"$CALLS"
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
 }
 
 @test "pgate: a missing target partition blocks the write" {
@@ -155,8 +217,12 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 }
 
 @test "pgate: unset variables block the write" {
-  unset SRCPART
-  run write
-  [ "$status" -ne 0 ]
+  for var in SRCPART PARTSIZE; do
+    (
+      unset "$var"
+      run write
+      [ "$status" -ne 0 ]
+    )
+  done
   refute_written
 }

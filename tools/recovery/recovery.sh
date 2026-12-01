@@ -119,14 +119,21 @@ r2extract() {
 # pgate: the partition-write gate for the M5Launcher migration (docs/guides/m5launcher-migration.md).
 # Writes one SPIFFS volume (VOL) into one named data partition (PART) of a device that has
 # already been rearranged by Launcher. Needs:
-#   B        backup dir whose mac.txt identifies this device
-#   P        work dir holding flash-current.bin, a full read taken just before the write
-#   VOL      the volume to write (e.g. repacked with Espressif's spiffsgen.py)
-#   SRC      the flash image VOL was made from; SRCPART the partition label inside SRC
-#   PART     the target partition label on the device (e.g. mcdata)
+#   B         backup dir whose mac.txt identifies this device
+#   P         work dir holding flash-current.bin, a full read taken just before the write
+#   VOL       the volume to write (repacked with Espressif's spiffsgen.py)
+#   SRC       the flash image VOL was made from; SRCPART the partition label inside SRC
+#   PART      the target partition label on the device (e.g. mcdata)
+#   PARTSIZE  the intended partition size (e.g. 0x70000); partition and volume must match it
 # The write is: pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
+#
+# Source binding (no identity from anywhere else can be written):
+#   rehearsal  SRC is "$P/flash-current.bin": this device's current contents, proven by
+#              verify-flash below, so the identity written back is the one already on it;
+#   migration  SRC is "$B/flash.bin", checksum-verified by "$B/SHA256SUMS", in the backup
+#              dir whose mac.txt matches the connected device.
 pgate() {
-  : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}"
+  : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}"
   local size
   # Redundant with the cmp below (a missing record cannot match); kept for a clear message.
   if [ ! -s "$B/mac.txt" ]; then
@@ -135,6 +142,14 @@ pgate() {
   fi
   if [ ! -f "$P/flash-current.bin" ] || [ "$(_file_size "$P/flash-current.bin")" != "$CARDPUTER_FLASH_SIZE" ]; then
     echo "pgate: take a full read of the device first (the rollback point)" >&2
+    return 1
+  fi
+  if [ "$SRC" != "$P/flash-current.bin" ] && [ "$SRC" != "$B/flash.bin" ]; then
+    echo "pgate: SRC must be \$P/flash-current.bin (rehearsal) or \$B/flash.bin (approved backup)" >&2
+    return 1
+  fi
+  if [ "$SRC" = "$B/flash.bin" ] && ! (cd "$B" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then
+    echo "pgate: $B/flash.bin does not match $B/SHA256SUMS" >&2
     return 1
   fi
   macrec "$P/mac-now.txt" || return 1
@@ -148,24 +163,33 @@ pgate() {
     return 1
   fi
   if ! cardlab table show "$P/flash-current.bin" >"$P/table-now.json" 2>"$P/table-now.log"; then
-    echo "pgate: the device's partition table is invalid; see $P/table-now.log" >&2
+    echo "pgate: the device's partition table is invalid; see $P/table-now.json" >&2
     return 1
   fi
-  size="$(_file_size "$VOL")"
+  size=$((PARTSIZE))
+  if [ "$(_file_size "$VOL")" != "$size" ]; then
+    echo "pgate: the volume is not exactly PARTSIZE ($size bytes)" >&2
+    return 1
+  fi
+  # MeshCore's label-less SPIFFS.begin() mounts the FIRST SPIFFS-subtype entry in table
+  # order (ESP-IDF v4.4.7 esp_spiffs.c:163-166, partition.c load_partitions). Require PART to
+  # be that entry, and also the lowest-offset one, so Launcher re-sorting the table by
+  # offset (partition_table_model.cpp) cannot change which partition MeshCore mounts.
   if ! jq -er --arg part "$PART" --argjson size "$size" '
       [.partitions[] | select(.type == "data" and .subtype == "spiffs")] as $sp
       | ($sp | map(select(.label == $part))) as $m
       | select(($m | length) == 1)
+      | select($sp[0].label == $part)
       | select(($sp | min_by(.offset_bytes)).label == $part)
       | select($m[0].size_bytes == $size)
       | $m[0].offset' "$P/table-now.json" >"$P/part-offset.txt"; then
     rm -f "$P/part-offset.txt"
-    echo "pgate: '$PART' must be the device's lowest-offset SPIFFS partition and exactly $size bytes" >&2
+    echo "pgate: '$PART' must be the first and lowest-offset SPIFFS partition, exactly $size bytes" >&2
     return 1
   fi
   if ! cardlab spiffs verify "$VOL" --against "$SRC" --partition "$SRCPART" --expect-size "$size" >"$P/volume-verify.json" 2>"$P/volume-verify.log"; then
     rm -f "$P/part-offset.txt"
-    echo "pgate: the volume does not hold exactly the source partition's files; see $P/volume-verify.log" >&2
+    echo "pgate: the volume does not hold exactly the source partition's files; see $P/volume-verify.json" >&2
     return 1
   fi
   echo "PGATE-OK $PART at $(cat "$P/part-offset.txt")"
