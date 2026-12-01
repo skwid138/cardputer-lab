@@ -1,0 +1,139 @@
+"""Parse an ESP-IDF partition table (the 0xC00-byte region at flash offset 0x8000).
+
+Format: 32-byte entries (magic AA 50, type, subtype, offset, size, 16-byte label, flags),
+optionally followed by an MD5 entry (EB EB, 14 x FF, then the MD5 of all prior entries),
+then erased bytes (FF). Reference: ESP-IDF gen_esp32part.py and the partition-tables guide.
+"""
+
+import hashlib
+import itertools
+import struct
+from dataclasses import dataclass, field
+
+TABLE_OFFSET = 0x8000
+TABLE_MAX_LENGTH = 0xC00
+_ENTRY = struct.Struct("<2sBBII16sI")
+_ENTRY_MAGIC = b"\xaa\x50"
+_MD5_MAGIC = b"\xeb\xeb" + b"\xff" * 14
+_APP_ALIGNMENT = 0x10000
+
+_TYPE_NAMES = {0x00: "app", 0x01: "data"}
+_APP_SUBTYPES = {0x00: "factory", 0x20: "test", **{0x10 + n: f"ota_{n}" for n in range(16)}}
+_DATA_SUBTYPES = {
+    0x00: "ota",
+    0x01: "phy",
+    0x02: "nvs",
+    0x03: "coredump",
+    0x04: "nvs_keys",
+    0x05: "efuse",
+    0x06: "undefined",
+    0x80: "esphttpd",
+    0x81: "fat",
+    0x82: "spiffs",
+    0x83: "littlefs",
+}
+
+
+class PartitionTableError(ValueError):
+    """The bytes are not a readable partition table."""
+
+
+@dataclass(frozen=True)
+class Partition:
+    type: int
+    subtype: int
+    offset: int
+    size: int
+    label: str
+    flags: int
+
+    @property
+    def type_name(self) -> str:
+        return _TYPE_NAMES.get(self.type, f"0x{self.type:02x}")
+
+    @property
+    def subtype_name(self) -> str:
+        names = _APP_SUBTYPES if self.type == 0x00 else _DATA_SUBTYPES
+        return names.get(self.subtype, f"0x{self.subtype:02x}")
+
+    @property
+    def end(self) -> int:
+        return self.offset + self.size
+
+
+@dataclass
+class PartitionTable:
+    partitions: list[Partition]
+    md5_valid: bool | None
+    problems: list[str] = field(default_factory=list)
+
+    def by_label(self, label: str) -> Partition | None:
+        return next((p for p in self.partitions if p.label == label), None)
+
+    def app_partitions(self) -> list[Partition]:
+        return [p for p in self.partitions if p.type == 0x00]
+
+    def ota_app_partitions(self) -> list[Partition]:
+        """OTA app slots in subtype order (ota_0, ota_1, ...), as the bootloader indexes them."""
+        slots = [p for p in self.partitions if p.type == 0x00 and 0x10 <= p.subtype <= 0x1F]
+        return sorted(slots, key=lambda p: p.subtype)
+
+    def first_of(self, type_: int, subtype: int) -> Partition | None:
+        return next((p for p in self.partitions if (p.type, p.subtype) == (type_, subtype)), None)
+
+
+def parse_partition_table(blob: bytes, *, flash_size: int | None = None) -> PartitionTable:
+    """Parse a partition table and report structural problems without raising for them."""
+    data = blob[:TABLE_MAX_LENGTH]
+    if not data or data[:2] not in (_ENTRY_MAGIC, _MD5_MAGIC[:2]):
+        if data.count(0xFF) == len(data):
+            raise PartitionTableError("the partition table region is erased (all 0xFF)")
+        raise PartitionTableError(
+            "no partition table at this offset; the flash may be encrypted or this is not "
+            "an ESP32 flash image"
+        )
+
+    partitions: list[Partition] = []
+    problems: list[str] = []
+    md5_valid: bool | None = None
+    position = 0
+    while position + _ENTRY.size <= len(data):
+        chunk = data[position : position + _ENTRY.size]
+        if chunk[:2] == _ENTRY_MAGIC:
+            _, type_, subtype, offset, size, label, flags = _ENTRY.unpack(chunk)
+            name = label.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+            partitions.append(Partition(type_, subtype, offset, size, name, flags))
+        elif chunk[:16] == _MD5_MAGIC:
+            md5_valid = chunk[16:] == hashlib.md5(data[:position]).digest()
+            if not md5_valid:
+                problems.append("partition table MD5 does not match its entries")
+            position += _ENTRY.size
+            break
+        elif chunk == b"\xff" * _ENTRY.size:
+            break
+        else:
+            problems.append(f"unexpected bytes at table offset 0x{position:x}")
+            break
+        position += _ENTRY.size
+
+    if md5_valid is None:
+        problems.append("no MD5 entry; the table cannot be checked for corruption")
+    problems.extend(_layout_problems(partitions, flash_size))
+    return PartitionTable(partitions, md5_valid, problems)
+
+
+def _layout_problems(partitions: list[Partition], flash_size: int | None) -> list[str]:
+    problems = []
+    for p in partitions:
+        if p.type == 0x00 and p.offset % _APP_ALIGNMENT:
+            problems.append(f"app partition '{p.label}' is not 64 KiB aligned")
+        if flash_size is not None and p.end > flash_size:
+            problems.append(f"partition '{p.label}' extends beyond the end of flash")
+    ordered = sorted(partitions, key=lambda p: p.offset)
+    for previous, current in itertools.pairwise(ordered):
+        if current.offset < previous.end:
+            problems.append(f"partition '{current.label}' overlaps '{previous.label}'")
+    labels = [p.label for p in partitions]
+    for label in sorted({label for label in labels if labels.count(label) > 1}):
+        problems.append(f"duplicate partition label '{label}'")
+    return problems
