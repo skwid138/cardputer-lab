@@ -1,0 +1,241 @@
+#!/usr/bin/env bats
+# Failure-path tests for the restore safety helpers. esptool and cardlab are replaced by
+# stubs so the gate logic is tested without a device. All values are fake.
+
+LIB="$BATS_TEST_DIRNAME/../recovery.sh"
+FAKE_MAC="02:00:00:00:00:01"
+OTHER_MAC="02:00:00:00:00:02"
+SECURITY_DISABLED=$'Secure Boot: Disabled\nFlash Encryption: Disabled'
+GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{"label": "spiffs", "offset": "0x670000", "size": "0x180000"}]}}'
+GOOD_COMPARE='{"version": 1, "passed": false, "code_identical": true, "same_size": true, "boot_slot_identical": true}'
+
+setup() {
+  # shellcheck source=../recovery.sh
+  source "$LIB"
+  CALLS="$BATS_TEST_TMPDIR/calls.log"
+  : >"$CALLS"
+  B="$BATS_TEST_TMPDIR/backup"
+  P="$BATS_TEST_TMPDIR/pre-restore"
+  IMG="$B/flash.bin"
+  PORT=/dev/null
+  mkdir -p "$B" "$P"
+  printf '%s\n' "$FAKE_MAC" >"$B/mac.txt"
+  dd if=/dev/zero of="$IMG" bs=1048576 count=8 2>/dev/null
+  cp "$IMG" "$P/flash-current.bin"
+  : >"$B/SHA256SUMS"
+  ESP_READ_MAC_OUT=$(printf 'MAC:                %s\nMAC:                %s\n' "$FAKE_MAC" "$FAKE_MAC")
+  export B P IMG PORT
+
+  esp() {
+    echo "esp $*" >>"$CALLS"
+    case "$1" in
+      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT"; return "${ESP_READ_MAC_RC:-0}" ;;
+      get-security-info) printf '%s\n' "${ESP_SECURITY_OUT-$SECURITY_DISABLED}"; return "${ESP_SECURITY_RC:-0}" ;;
+      verify-flash) return "${ESP_VERIFY_RC:-0}" ;;
+      write-flash) echo WROTE; return 0 ;;
+    esac
+  }
+  cardlab() {
+    echo "cardlab $*" >>"$CALLS"
+    case "$2" in
+      verify) printf '%s\n' "${CARDLAB_VERIFY_JSON-$GOOD_VERIFY}"; return "${CARDLAB_VERIFY_RC:-0}" ;;
+      compare) printf '%s\n' "${CARDLAB_COMPARE_JSON-$GOOD_COMPARE}"; return "${CARDLAB_COMPARE_RC:-1}" ;;
+    esac
+  }
+}
+
+r1() { rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"; }
+r2() { rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"; }
+
+refute_written() { ! grep -q 'write-flash' "$CALLS"; }
+
+# --- macrec ---
+
+@test "macrec: collapses esptool's duplicate MAC lines into one address" {
+  run macrec "$P/mac.txt"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$P/mac.txt")" = "$FAKE_MAC" ]
+}
+
+@test "macrec: fails when esptool fails, even if MAC lines were printed" {
+  ESP_READ_MAC_RC=2
+  run macrec "$P/mac.txt"
+  [ "$status" -eq 1 ]
+  [ ! -e "$P/mac.txt" ]
+}
+
+@test "macrec: fails on no MAC, two different MACs, or a malformed MAC" {
+  for output in "nothing here" "MAC: $FAKE_MAC"$'\n'"MAC: $OTHER_MAC" "MAC: not-a-mac"; do
+    ESP_READ_MAC_OUT="$output"
+    run macrec "$P/mac.txt"
+    [ "$status" -eq 1 ]
+    [ ! -e "$P/mac.txt" ]
+  done
+}
+
+@test "macrec: removes a stale record before trying" {
+  printf '%s\n' "$OTHER_MAC" >"$P/mac.txt"
+  ESP_READ_MAC_RC=2
+  run macrec "$P/mac.txt"
+  [ ! -e "$P/mac.txt" ]
+}
+
+# --- security_ok ---
+
+@test "security_ok: passes only when secure boot and flash encryption are disabled" {
+  run security_ok "$P/sec.txt"
+  [ "$status" -eq 0 ]
+  ESP_SECURITY_OUT=$'Secure Boot: Enabled\nFlash Encryption: Disabled'
+  run security_ok "$P/sec.txt"
+  [ "$status" -eq 1 ]
+  ESP_SECURITY_OUT=$'Secure Boot: Disabled\nFlash Encryption: Enabled'
+  run security_ok "$P/sec.txt"
+  [ "$status" -eq 1 ]
+}
+
+@test "security_ok: fails when esptool fails" {
+  ESP_SECURITY_RC=2
+  run security_ok "$P/sec.txt"
+  [ "$status" -eq 1 ]
+}
+
+# --- rgate and the R1 chain ---
+
+@test "rgate: passes and R1 writes when every condition holds" {
+  run r1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *GATE-OK* ]]
+  grep -q 'write-flash' "$CALLS"
+}
+
+@test "rgate: a backup without a MAC record blocks the write" {
+  rm "$B/mac.txt"
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "rgate: a missing or truncated safety read blocks the write" {
+  head -c 4096 "$IMG" >"$P/flash-current.bin"
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+  rm "$P/flash-current.bin"
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "rgate: a different device blocks the write" {
+  ESP_READ_MAC_OUT="MAC:                $OTHER_MAC"
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "rgate: an esptool failure while reading the MAC blocks the write" {
+  ESP_READ_MAC_RC=2
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "rgate: enabled flash encryption blocks the write" {
+  ESP_SECURITY_OUT=$'Secure Boot: Disabled\nFlash Encryption: Enabled'
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "rgate: a safety read that no longer matches the device blocks the write" {
+  ESP_VERIFY_RC=2
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "rgate: a backup that no longer verifies blocks the write" {
+  CARDLAB_VERIFY_RC=1
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "rgate: unset variables block the write" {
+  unset IMG
+  run r1
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+# --- R2 ---
+
+@test "r2: writes when the gate passes and the device runs the backup's code" {
+  run r2
+  [ "$status" -eq 0 ]
+  [ "$(wc -c <"$P/backup-spiffs.bin" | tr -d ' ')" = 1572864 ]
+  grep -q 'write-flash 0x670000' "$CALLS"
+}
+
+@test "r2: recomputes compare instead of trusting an old report" {
+  echo '{"code_identical": true, "same_size": true, "boot_slot_identical": true}' >"$P/compare.json"
+  CARDLAB_COMPARE_JSON='{"code_identical": false, "same_size": true, "boot_slot_identical": true}'
+  run r2
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "r2: compare that cannot run blocks the write" {
+  CARDLAB_COMPARE_RC=2
+  CARDLAB_COMPARE_JSON=''
+  run r2
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "r2: a compare crash blocks the write even if it printed plausible JSON" {
+  CARDLAB_COMPARE_RC=2
+  run r2
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "r2: a backup whose data partition is not spiffs at 0x670000 blocks the write" {
+  CARDLAB_VERIFY_JSON='{"partition_table": {"partitions": [{"label": "spiffs", "offset": "0x200000", "size": "0x180000"}]}}'
+  run r2
+  [ "$status" -ne 0 ]
+  refute_written
+}
+
+@test "r2: a short backup image blocks the write" {
+  head -c 4096 "$IMG" >"$B/short.bin"
+  IMG="$B/short.bin"
+  run r2extract
+  [ "$status" -ne 0 ]
+}
+
+# --- zsh, the owner's interactive shell ---
+
+@test "zsh: the helpers work and still block a mismatched device" {
+  command -v zsh >/dev/null || skip "zsh not installed"
+  cat >"$BATS_TEST_TMPDIR/run.zsh" <<EOF
+source "$LIB"
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null
+esp() {
+  case "\$1" in
+    read-mac) print "MAC:                \$ZSH_MAC"; print "MAC:                \$ZSH_MAC" ;;
+    get-security-info) print 'Secure Boot: Disabled'; print 'Flash Encryption: Disabled' ;;
+    verify-flash) return 0 ;;
+    write-flash) print WROTE ;;
+  esac
+}
+cardlab() { print '{}'; return 0; }
+rgate && esp write-flash 0x0 "\$IMG"
+EOF
+  run env ZSH_MAC="$FAKE_MAC" zsh -f "$BATS_TEST_TMPDIR/run.zsh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *WROTE* ]]
+  run env ZSH_MAC="$OTHER_MAC" zsh -f "$BATS_TEST_TMPDIR/run.zsh"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *WROTE* ]]
+}
