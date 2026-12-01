@@ -418,3 +418,11 @@ def test_extract_removes_partial_output_when_a_write_fails(
     assert code == 1
     assert calls["n"] == 3
     assert not out.exists()
+
+
+def test_table_show_includes_numeric_offsets_for_scripts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, report, _ = run(capsys, "table", "show", str(write_image(tmp_path)))
+    spiffs = next(p for p in report["partitions"] if p["label"] == "spiffs")
+    assert (spiffs["offset_bytes"], spiffs["size_bytes"]) == (0x670000, SPIFFS_SIZE)

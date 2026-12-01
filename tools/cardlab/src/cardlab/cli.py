@@ -207,6 +207,8 @@ def _table_report(blob: bytes) -> dict[str, Any]:
                 "subtype": p.subtype_name,
                 "offset": f"0x{p.offset:x}",
                 "size": f"0x{p.size:x}",
+                "offset_bytes": p.offset,  # numeric copies for jq, which cannot parse hex
+                "size_bytes": p.size,
             }
             for p in table.partitions
         ],
