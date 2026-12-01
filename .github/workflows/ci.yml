@@ -52,7 +52,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - run: shellcheck -S warning tools/recovery/recovery.sh tools/recovery/tests/recovery.bats
+      - run: shellcheck -S warning tools/recovery/recovery.sh tools/recovery/tests/*.bats
       - run: bats tools/recovery/tests
         env:
           REQUIRE_ZSH: "1"
