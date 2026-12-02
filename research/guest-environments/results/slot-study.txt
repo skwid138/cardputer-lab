@@ -1,0 +1,100 @@
+== 1. G1c slot counts (premise R dropped; one 4 KiB sector per slot)
+   wear: 48 uninterrupted switches; "first" = first blank slot (as researched), "next" = rotate
+S= 3: flash=12 KiB; record erases/switch=6.00, programs/switch=3.00, record time/switch=302 ms typ, 1807 ms max
+   hottest sector: first=3.00 erases/switch (~33,333 switches to 100,000); next=2.00 (~50,000 switches)
+   recovery after one interruption (conservative), worst case: sessions=1, record erases=7, record programs=3, flash ops=18, record time<=2107 ms; stops: none
+   livelock nb=2: k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1
+S= 4: flash=16 KiB; record erases/switch=6.00, programs/switch=3.00, record time/switch=302 ms typ, 1807 ms max
+   hottest sector: first=3.00 erases/switch (~33,333 switches to 100,000); next=1.50 (~66,666 switches)
+   recovery after one interruption (conservative), worst case: sessions=1, record erases=7, record programs=3, flash ops=18, record time<=2107 ms; stops: none
+   livelock nb=2: k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1
+S= 8 (baseline): flash=32 KiB; record erases/switch=6.00, programs/switch=3.00, record time/switch=302 ms typ, 1807 ms max
+   hottest sector: first=3.00 erases/switch (~33,333 switches to 100,000); next=0.75 (~133,333 switches)
+   recovery after one interruption (conservative), worst case: sessions=1, record erases=7, record programs=3, flash ops=18, record time<=2107 ms; stops: none
+   livelock nb=2: k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1
+S=16: flash=64 KiB; record erases/switch=6.00, programs/switch=3.00, record time/switch=302 ms typ, 1807 ms max
+   hottest sector: first=3.00 erases/switch (~33,333 switches to 100,000); next=0.38 (~266,666 switches)
+   recovery after one interruption (conservative), worst case: sessions=1, record erases=7, record programs=3, flash ops=18, record time<=2107 ms; stops: none
+   livelock nb=2: k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1
+   worst cleanup before a stop (after S-2 torn copies, one uninterrupted session):
+   S= 3: record erases=3, record programs=1, record time 151 ms typ, 902 ms max
+   S= 4: record erases=4, record programs=1, record time 201 ms typ, 1202 ms max
+   S= 8: record erases=8, record programs=1, record time 401 ms typ, 2402 ms max
+   S=16: record erases=16, record programs=1, record time 801 ms typ, 4802 ms max
+   fault bound S-1 (exhaustive first stops for S=2..5: premise-r-runs.txt):
+   S=8: 7 torn copies that read valid -> wait:no-blank-record-slot
+   S=16: 15 torn copies that read valid -> wait:no-blank-record-slot
+   S=8, exhaustive: none up to 5 faults (nodes=152732)
+== 2. random fault storms: 100k runs, <=12 faults, 4 intents, seed=7, conservative
+G1c, 3 slots | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3: did-not-converge=2664, ok=78187, stop:refused:no-sd=10106, stop:refused:target-unavailable=9043
+G1c, 4 slots | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx4: did-not-converge=205, ok=80426, stop:refused:no-sd=10047, stop:refused:target-unavailable=9322
+G1c, 8 slots | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8: ok=80550, stop:refused:no-sd=10079, stop:refused:target-unavailable=9371
+G1c, 16 slots | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx16: ok=80550, stop:refused:no-sd=10079, stop:refused:target-unavailable=9371
+== 3. wear-levelling rotation (pick=next): safety
+G1c, 3 slots, rotation, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3/pick=next depth=4: nodes=133821
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=61768
+G1c, 4 slots, rotation | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid/records=copyx4/pick=next depth=5: nodes=71985
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=22408
+== 4. owner-assisted recovery: reserve slots only an owner-confirmed session may use
+G1c, 3 slots + 1 reserve, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3/reserve=1 depth=4: nodes=305426
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=14595, owner-checkpoint=142513
+G1c, 2 slots + 2 reserve | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid/records=copyx2/reserve=2 depth=4: nodes=47898
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=2008, owner-checkpoint=40636
+   2+1: first automatic stop = owner checkpoint; first unresolved stop: 2 faults (STUCK:wait:no-blank-record-slot; nodes=291)
+   3+1: first automatic stop = owner checkpoint; first unresolved stop: 3 faults (STUCK:wait:no-blank-record-slot; nodes=2246)
+   2+2: first automatic stop = owner checkpoint; first unresolved stop: 3 faults (STUCK:wait:no-blank-record-slot; nodes=2811)
+   3+2: first automatic stop = owner checkpoint; first unresolved stop: 4 faults (STUCK:wait:no-blank-record-slot; nodes=14518)
+[policy only] reserve_auto: automatic sessions use the reserve: depth=3 nodes=6289 owner checkpoints=160 safety=none first unresolved stop: 3 faults (STUCK:wait:no-blank-record-slot; nodes=2135)
+[policy only] reserve_unused: the owner session cannot use it: depth=3 nodes=6523 owner checkpoints=1348 safety=none first unresolved stop: 2 faults (STUCK:wait:no-blank-record-slot; nodes=244)
+G1c, 3 slots + 1 reserve | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3/reserve=1: did-not-converge=189, ok=80247, owner-confirmed=44193, stop:refused:no-sd=10177, stop:refused:target-unavailable=9387
+G1c, 8 slots + 1 reserve | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/reserve=1: ok=80550, stop:refused:no-sd=10079, stop:refused:target-unavailable=9371
+== 5. liveness: re-read scrub (a record that reads both ways is torn; scrub it unless authoritative)
+G1c, 3 slots, re-read, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3/reread depth=4: nodes=209953
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=110112
+[KILLED (safety)] reread_any (also scrubs a solid record): depth=3 nodes=6482 ['INV2:A-ran-while-record-none', 'INV2:B-ran-while-record-none']
+   re-read, 3 slots: first stop 2 faults (STUCK:wait:no-blank-record-slot; nodes=243)
+G1c, 3 slots, re-read | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3/reread: did-not-converge=2604, ok=78338, stop:refused:no-sd=10046, stop:refused:target-unavailable=9012
+   re-read, 4 slots: first stop 3 faults (STUCK:wait:no-blank-record-slot; nodes=2134)
+G1c, 4 slots, re-read | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx4/reread: did-not-converge=192, ok=80398, stop:refused:no-sd=10064, stop:refused:target-unavailable=9346
+== 6. log-structured packing: K sectors x E entries, ordered by log position
+   correlated faults: a torn sector erase leaves every record in it marginal;
+   "disturb": a torn entry program can also leave every other record in its sector marginal
+K=2 E=2: flash=8 KiB, entries=4; first stop: 2 faults (STUCK:wait:no-blank-record-slot; nodes=220); hottest sector 1.50 erases/switch (~66,666 switches), record erases/switch=3.00
+K=2 E=2 disturb: flash=8 KiB, entries=4; first stop: 1 faults (STUCK:wait:no-blank-record-slot; nodes=14); hottest sector 3.00 erases/switch (~33,333 switches), record erases/switch=6.00
+K=2 E=3: flash=8 KiB, entries=6; first stop: 3 faults (STUCK:wait:no-blank-record-slot; nodes=1972); hottest sector 1.00 erases/switch (~100,000 switches), record erases/switch=2.00
+K=2 E=3 disturb: flash=8 KiB, entries=6; first stop: 1 faults (STUCK:wait:no-blank-record-slot; nodes=14); hottest sector 3.00 erases/switch (~33,333 switches), record erases/switch=6.00
+K=2 E=4: flash=8 KiB, entries=8; first stop: 4 faults (STUCK:wait:no-blank-record-slot; nodes=21325); hottest sector 0.75 erases/switch (~133,333 switches), record erases/switch=1.50
+K=2 E=4 disturb: flash=8 KiB, entries=8; first stop: 1 faults (STUCK:wait:no-blank-record-slot; nodes=14); hottest sector 3.00 erases/switch (~33,333 switches), record erases/switch=6.00
+K=3 E=2: flash=12 KiB, entries=6; first stop: 4 faults (STUCK:wait:no-blank-record-slot; nodes=13847); hottest sector 1.50 erases/switch (~66,666 switches), record erases/switch=3.00
+K=3 E=2 disturb: flash=12 KiB, entries=6; first stop: 2 faults (STUCK:wait:no-blank-record-slot; nodes=245); hottest sector 3.00 erases/switch (~33,333 switches), record erases/switch=6.00
+K=4 E=2: flash=16 KiB, entries=8; first stop: 6 faults (STUCK:wait:no-blank-record-slot; nodes=289092); hottest sector 1.50 erases/switch (~66,666 switches), record erases/switch=3.00
+K=4 E=2 disturb: flash=16 KiB, entries=8; first stop: 3 faults (STUCK:wait:no-blank-record-slot; nodes=2494); hottest sector 3.00 erases/switch (~33,333 switches), record erases/switch=6.00
+K=3 E=3: flash=12 KiB, entries=9; first stop: 6 faults (STUCK:wait:no-blank-record-slot; nodes=265254); hottest sector 1.00 erases/switch (~100,000 switches), record erases/switch=2.00
+K=3 E=3 disturb: flash=12 KiB, entries=9; first stop: 2 faults (STUCK:wait:no-blank-record-slot; nodes=245); hottest sector 3.00 erases/switch (~33,333 switches), record erases/switch=6.00
+packing 2x4, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/pack=2x4 depth=4: nodes=267953
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=25320
+packing 3x2, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx6/pack=3x2 depth=4: nodes=231690
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=8702
+packing 2x2 disturb, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx4/pack=2x2/disturb depth=4: nodes=166965
+   safety violations: none
+   stops and owner checkpoints: STUCK:wait:no-blank-record-slot=186192
+   targeted mutants of packing:
+[KILLED] pack_seq_readable: seq = authoritative + 1 (G1c rule): depth=3 ['INV3:lost-writes-of-B'] (nodes=9463)
+[KILLED] same_sector_append under disturb: depth=1 ['INV2:A-ran-while-record-none'] (nodes=85)
+[KILLED] gc_own_sector: cleanup also erases the new record's sector: depth=1 ['INV2:A-ran-while-record-none', 'INV2:B-ran-while-record-none'] (nodes=34)
+[KILLED] scrub_any_sector: scrub sectors holding valid records: depth=2 ['INV2:B-ran-while-record-none'] (nodes=909)
+packing 2x4 | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/pack=2x4: did-not-converge=107, ok=80284, stop:refused:no-sd=9882, stop:refused:target-unavailable=9727
+packing 4x2 | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/pack=4x2: did-not-converge=1, ok=80305, stop:refused:no-sd=10020, stop:refused:target-unavailable=9674
+packing 4x2 disturb | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/pack=4x2/disturb: did-not-converge=233, ok=80271, stop:refused:no-sd=10047, stop:refused:target-unavailable=9449
+== 7. livelock (power cut after every k ops; sessions to converge, None = never), nb=2
+G1c x8: k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1
+G1c x8 rotation: k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1
+packing 2x4: k=4:5 k=6:3 k=8:2 k=12:1 k=16:1 k=24:1
+packing 8x1 (= G1c x8): k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1

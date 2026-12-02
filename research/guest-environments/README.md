@@ -19,7 +19,8 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `models/crypto_model.py` | Symbolic (key, nonce) reuse model for chunked AEAD under restores and retries |
 | `models/deep_runs.py` | The slower runs behind the findings' results table (about two minutes) |
 | `models/premise_r_runs.py` | The slower runs behind [designing out premise R](#designing-out-premise-r-g1c) (about seven minutes) |
-| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 6 s), run in CI |
+| `models/slot_study.py` | The runs behind the [G1c slot study](#g1c-slot-study-owner-adopted-baseline-8-slots) (about fourteen minutes) |
+| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 7 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
 ## Provenance
@@ -28,16 +29,17 @@ These are the host-side models behind the guest-environment research for M5Launc
 |---|---|
 | Research date | 2026-12-01 (B8 v3 review, issue #9) |
 | Written by | The lab's agent, for the owner. The docstring's `.project-plans/research/…` path is the local, git-ignored research note; its durable findings are in `docs/research/` |
-| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). G1c runs and the byte-identity checks: CPython 3.12.15 (`uv run --no-project --python 3.12`). Standard library only |
+| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). G1c runs and the byte-identity checks: CPython 3.12.15 (`uv run --no-project --python 3.12`). Slot study and its byte-identity checks: CPython 3.15.2. Standard library only |
 | Determinism | The exhaustive search order doesn't depend on hash order. Random runs use fixed seeds (`random_runs(seed=1)` in the CLI). Repeated runs and both Python versions gave identical output |
 
 ### Original files and hashes
 
-| File | Original SHA-256 (research cache) | Tracked baseline | After hardening (#27) | Tracked now (after G1c) |
-|---|---|---|---|---|
-| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` | `7fc1431e693f56dbd1e8b5f4bfc9f73110f86955971823dfc15706f8b75efcfd` |
-| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) | unchanged |
-| `premise_r_runs.py` | — (new) | — | — | `ccc9da21f6b0cfcff8bff3e8beffa47f0354b0bdd3fa73b30efa3b03226ef9dc` |
+| File | Original SHA-256 (research cache) | Tracked baseline | After hardening (#27) | After G1c (#30) | Tracked now (after the slot study) |
+|---|---|---|---|---|---|
+| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` | `7fc1431e693f56dbd1e8b5f4bfc9f73110f86955971823dfc15706f8b75efcfd` | `bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf` |
+| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) | unchanged | unchanged |
+| `premise_r_runs.py` | — (new) | — | — | `ccc9da21f6b0cfcff8bff3e8beffa47f0354b0bdd3fa73b30efa3b03226ef9dc` | unchanged |
+| `slot_study.py` | — (new) | — | — | — | `2b0f9fa95098b95f3fbbb9c84a7b4a4d502adb3a3f6369acb46f43ca48130914` |
 
 - **Privacy review before committing:** no keys, MACs, device data, image digests, private folder names or absolute paths. The only path is the repo-relative reference to the local note. **No sanitization was needed.**
 - **Later commits** change `txn_model.py` (hardening, then G1c); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get any earlier revision back: the baseline is the commit that added this README. G1c's defaults keep every earlier result reproducible from the current model.
@@ -66,6 +68,7 @@ python3 -I crypto_model.py
   - `python3 -I txn_model.py --suite all --depth 4 > ../results/suite-all-depth4.txt` (about 20 s);
   - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about two minutes; timings go to stderr);
   - `python3 -I premise_r_runs.py > ../results/premise-r-runs.txt` (about seven minutes; timings go to stderr);
+  - `python3 -I slot_study.py > ../results/slot-study.txt` (about fourteen minutes; timings go to stderr);
   - `python3 -I crypto_model.py > ../results/crypto.txt`.
 - Suites are `baseline`, `keyboot`, `mutants`, `hardening`, `livelock` and `random`.
 - **Regression checks,** from the repository root: `python3 -m unittest discover -s research/guest-environments/tests -v`.
@@ -271,7 +274,7 @@ The magic byte was already modelled without premise R: its torn outcomes are adv
 - **Not modelled:**
   - witnesses as a second commit record (magic byte or sector 0 state; the stock keyboot would still boot under a regressed record, so they'd need B1′);
   - write hold-up hardware;
-  - log-structured packing of many records per sector (a large S cheaply, but a per-sector reclaim rule).
+  - log-structured packing of many records per sector (modelled since in the [slot study](#g1c-slot-study-owner-adopted-baseline-8-slots)).
 
 **Targeted mutants of G1c** (built in; 3 slots):
 
@@ -298,6 +301,125 @@ The magic byte was already modelled without premise R: its torn outcomes are adv
 - `SafeStop` reports a `wait:` status.
 - `explore()` records `wait:` stops and keeps exploring out of them.
 - **Old results reproduce byte-for-byte:** `--suite all --depth 4` equals `suite-all-depth4.txt`, and `deep_runs.py` equals `deep-runs.txt`.
+
+### G1c slot study (owner-adopted baseline: 8 slots)
+
+**Owner decision, 2026-12-01:** G1c is the preferred research direction for record firming, accepting less automatic recovery in exchange for stronger modelled data-preservation guarantees. **Eight slots** is the initial research baseline. This is research, not a production flash layout or an approved architecture.
+
+Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn record erases and one unreadable generation. Output: `results/slot-study.txt`.
+
+**Slot counts** (one independently erasable 4 KiB sector per slot):
+
+| S | Flash | Worst-case faults before an automatic stop | Hottest sector, erases per switch: first blank / rotation | Switches until that sector reaches 100k cycles | Worst cleanup before a stop | Random fault storms not converged (100k runs, ≤ 12 faults) |
+|---|---|---|---|---|---|---|
+| 3 | 12 KiB | 2 | 3.00 / 2.00 | ~33k / ~50k | 3 erases, ≤ 0.9 s | 2,664 |
+| 4 | 16 KiB | 3 | 3.00 / 1.50 | ~33k / ~67k | 4 erases, ≤ 1.2 s | 205 |
+| **8** | 32 KiB | 7 | 3.00 / 0.75 | ~33k / ~133k | 8 erases, ≤ 2.4 s | **0** |
+| 16 | 64 KiB | 15 | 3.00 / 0.38 | ~33k / ~267k | 16 erases, ≤ 4.8 s | 0 (the run's 12-fault budget is below 15) |
+
+- **The same for every S:**
+  - an uninterrupted switch writes 3 records: 3 programs and 6 record erases (each record is erased before it is programmed, and its predecessor is cleaned up). That's about 0.3 s typical and 1.8 s worst case of record-store time [datasheet timings: 4 KiB erase 50 ms typ / 300 ms max; page program 0.6 / 2.4 ms];
+  - recovery after **one** interruption anywhere in a switch, with marginal cells read either way: 1 session, ≤ 7 record erases, 3 programs, 18 flash operations;
+  - livelock: a session needs at least 6 uninterrupted flash operations to make progress.
+- **The fault bound is S − 1** [model]: exhaustive first stops for S = 2–5 (`premise-r-runs.txt`); for S = 8, exhaustive with no stop up to 5 faults (152,732 nodes) plus a constructive witness that stops after exactly 7 torn copies; for S = 16, the witness stops after 15.
+- **Worst cleanup before a stop:** after S − 2 torn copies, the next uninterrupted session erases all S slots once. Recovery time therefore grows with S, by one sector erase (≤ 0.3 s) per slot.
+- **Endurance [S/I]:** 100k program/erase cycles per sector is the GD25Q64C datasheet figure; this board's in-package flash is GD25Q64-class, exact part unknown. Taking the first blank slot (as researched) concentrates wear on two sectors (3 erases per switch). **Rotation** (`pick='next'`: append into the next blank slot after the authoritative one) spreads it evenly, and is safe (exhaustive: 3 slots conservative to 4 faults; 4 slots to 5 faults). With 8 rotating slots the record store wears more slowly than the guest-slot sectors it protects, which are rewritten about once per switch [I].
+
+**Owner-assisted recovery when no blank slot remains** (`reserve=V`; modelled):
+- **What stops:** automatic G1c stops (`wait:no-blank-record-slot`) without writing. The model checks every later boot from the stopped state (`check_stopped()`).
+- **What the owner may do:**
+  1. **Remove the likely cause first.** S − 1 interruptions before one session completes points to a power problem.
+  2. **Confirm one reserve-slot session.** Launcher appends the firm copy into a **reserve slot**: blank, never used by automatic sessions. Once that copy completes, the normal cleanup erases every other slot.
+  3. Read-only actions (reads, host backups) at any time.
+- **Model results:** exhaustive, no safety violations (3 + 1 conservative to 4 faults; 2 + 2 to 4 faults). An unresolved stop needs **S + V − 1** faults (2+1: 2, 3+1: 3, 2+2: 3, 3+2: 4). Random storms: 3 + 1 leaves 189 of 100k unconverged (44,193 owner confirmations); 8 + 1 never needed the owner.
+- **Trade-off:** a reserve gives no more worst-case tolerance than S + V automatic slots. It turns the last V slots into an owner checkpoint, an alarm for a fault storm. Two policy mutants, neither affecting safety:
+  - `reserve_auto` lets automatic sessions use the reserve too, which delays the checkpoint until the whole store is full (the same as S + V automatic slots);
+  - `reserve_unused` leaves stops unresolved after S − 1 faults.
+- **Never safe, even for the owner:**
+  - erasing or formatting the record store;
+  - choosing a record because it "looks right" (which record is solid cannot be observed);
+  - erasing the oldest record to make room (mutant `reclaim_valid`, killed);
+  - writing back an old copy of the record store.
+- **If the reserve is used up,** the device stays in the checked stopped state. The only remaining path is outside the protocol: a host full-image restore, an explicit owner decision that can lose writes made since that image.
+
+**Log-structured packing** (`per_sector=E`: K sectors of E record entries; ordered by log position):
+- **Correlated faults are modelled explicitly:**
+  - erases work on whole sectors, and a torn sector erase leaves **every** record in it marginal;
+  - with `disturb`, a torn entry program can also leave every other record in its sector marginal (program disturb).
+- **Results** [model]:
+
+  | Shape (K × E) | Flash | Entries | First automatic stop: no disturb / disturb | Hottest sector, erases per switch: no disturb / disturb |
+  |---|---|---|---|---|
+  | 2 × 2 | 8 KiB | 4 | 2 / 1 | 1.50 / 3.00 |
+  | 2 × 3 | 8 KiB | 6 | 3 / 1 | 1.00 / 3.00 |
+  | 2 × 4 | 8 KiB | 8 | 4 / 1 | 0.75 / 3.00 |
+  | 3 × 2 | 12 KiB | 6 | 4 / 2 | 1.50 / 3.00 |
+  | 4 × 2 | 16 KiB | 8 | 6 / 3 | 1.50 / 3.00 |
+  | 3 × 3 | 12 KiB | 9 | 6 / 2 | 1.00 / 3.00 |
+  | G1c, 8 slots (for comparison) | 32 KiB | 8 | 7 | 3.00 (0.75 rotating) |
+
+  - **First stop = (K − 1) × E faults without program disturb, and K − 1 with it.**
+  - Safety, exhaustive to 4 faults, conservative profile: 2 × 4 and 3 × 2 clean; 2 × 2 with disturb clean.
+  - Random storms (100k, ≤ 12 faults, conservative, seed 7): 2 × 4 leaves 107 unconverged, 4 × 2 leaves 1, and 4 × 2 with disturb 233. G1c with 8 independent slots leaves none.
+  - Livelock: packing without disturb needs only k ≥ 4 uninterrupted operations per session (an append into an open sector needs no erase), against k ≥ 6 for G1c.
+- **Correlated-failure findings:**
+  1. **G1c's ordering rule is unsafe with packing.** A torn entry that shares a sector with valid records cannot be scrubbed. A later copy numbered "authoritative seq + 1" can tie it, and a later boot can then regress to the torn decision and re-stage over the guest's writes (INV3 at 3 faults, 2 × 4; mutant `pack_seq_readable`, with a deterministic regression test). **Fix in the model:** order by log position, so a new entry follows every occupied entry, readable or not. A real encoding (per-sector epoch plus entry index) that survives torn headers is not modelled [I].
+  2. **With program disturb, appending into a sector that holds any record is unsafe** (INV2 at 1 fault; mutant `same_sector_append`). The store then holds one record per sector, and **packing is G1c with K slots**: the extra entries buy no fault tolerance, and no wear benefit.
+  3. **Without disturb, entries do add tolerance and cut wear** (2 × 4 in 8 KiB: 4 faults, 0.75 erases per switch on the hottest sector), but always less tolerance than the same number of independently erasable slots ((K − 1) × E < K × E − 1).
+  4. **Whether an interrupted page program can disturb other records in the same sector on this flash is unknown [?].** The datasheet covers completed partial-page programs only. Until that is shown on hardware, the conservative reading is one record per sector, so **logical entries should not be counted as fault tolerance.**
+- **Packing mutants, all killed:**
+  - `pack_seq_readable`: INV3 at 3 faults;
+  - `same_sector_append` under disturb: INV2 at 1 fault;
+  - cleanup that also erases the new record's own sector (`gc_own_sector`): INV2 at 1 fault;
+  - scrubbing a sector that still holds a valid record (`scrub_any_sector`): INV2 at 2 faults.
+
+**Liveness without premise R:**
+- **The worst-case bound stays S − 1** (or (K − 1) × E for packing without disturb). It is inherent without R: whichever valid record the protocol erased could be the only solid one. Only more independently erasable slots raise it.
+- **More slots:** at 8 slots, none of the 100k random storms of up to 12 faults failed to converge.
+- **Re-read scrub** (`reread`): a record that reads both ways within a session is torn, so it can be scrubbed unless it is authoritative.
+  - Safe in the model (3 slots, conservative, exhaustive to 4 faults), because a completed program always reads valid (premise 1). The mutant that also scrubs a solid record (`reread_any`) is killed (INV2 at 2 faults).
+  - Detection can fail, so the worst case is unchanged (2 and 3 faults for 3 and 4 slots). The average gain is small: 2,664 → 2,604 unconverged runs (3 slots), 205 → 192 (4 slots). Not worth its complexity on its own [I].
+- **Rotation** changes wear only.
+- **Owner reserve** converts stops into owner checkpoints (above).
+- **Livelock is unchanged for every S** (k ≥ 6): progress under periodic power cuts depends on how much one session gets done, not on the number of slots. Packing without disturb lowers it to k ≥ 4.
+- **Not modelled:** write hold-up hardware. If an in-flight program can always complete, "completed" becomes observable, which is what premise R stood in for [I].
+
+**What G1c still requires [I]:**
+1. A record program that completes is solid: it always reads valid.
+2. An interrupted program or erase affects only the slot being written (with packing and no disturb: only the entry being programmed).
+3. A torn record reads invalid, or as its intended content; never as different valid content (CRC acceptance).
+4. Each slot is its own erase unit and its own failure domain.
+5. With packing: log order survives torn entries.
+6. P's other assumptions still apply: faults happen only between Launcher's flash operations; SD durability; the symbolic crypto model.
+
+**What these model results do not establish:**
+- physical flash-write durability (premise 1 is assumed, not measured);
+- independence of physical failure domains (premises 2 and 4: sectors can share a block, the charge pump, the page buffer);
+- correct CRC-based acceptance under every corruption (premise 3: a CRC has a non-zero miss rate);
+- SD durability (review item 3, below);
+- cryptographic implementation correctness (review item 4).
+
+**Model changes, defaults unchanged:**
+- `Cfg(per_sector, disturb, reserve, pick, reread)`: G1c-only, and rejected for `firm='rp'`. `__repr__` changes only for non-defaults.
+- `run_session(owner=)`: an owner-confirmed session.
+- `explore()` adds an owner-checkpoint branch, and `random_runs()` an owner confirmation, only when `reserve > 0`.
+- `resolutions(s, cfg)` adds a `reread` choice only when `reread`.
+- **Old results reproduce byte-for-byte:** `--suite all --depth 4`, `deep_runs.py` and `premise_r_runs.py`.
+
+**Targeted mutation checks** of the new code (scratch copies, full test suite): **17 of 17 killed**:
+- the reserve ignored by automatic sessions;
+- rotation disabled;
+- re-read scrubbing any record, or ignoring the session's read;
+- a packed sector scrubbed when *any* (not every) record in it is torn, or the authoritative record's own sector scrubbed (killed by a re-read + packing test added for it);
+- the disturb restriction removed;
+- cleanup erasing the new record's sector;
+- no erase before a sector's first entry;
+- packing numbered "authoritative + 1";
+- no disturb torn variants, or disturb affecting nothing;
+- an untorn sector erase;
+- no owner branch in `explore()`, or the owner session not marked as one;
+- `random_runs()` never confirming;
+- no `reread` choice in `resolutions()`.
 
 ### Review item 3: SD durability (assumption kept, not modelled)
 

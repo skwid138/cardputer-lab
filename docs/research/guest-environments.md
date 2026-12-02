@@ -12,6 +12,7 @@ The durable findings of the 2026-12-01 guest-environment research.
 - **Two caveats from the 2026-12-01 model review:**
   - P as researched **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
     - **Designed out in the model** by variant **G1c** (firm by appending a copy, never by re-programming). Its price is liveness: after S − 1 well-placed faults, S being the number of record slots, recovery stops for the owner instead of guessing. See [Designing out premise R](#designing-out-premise-r-g1c).
+    - **Owner decision (2026-12-01):** G1c is the preferred research direction, with an **eight-slot** initial research baseline. That is not a production flash layout. See [G1c slot study](#g1c-slot-study-2026-12-01).
   - It also depends on an **SD-durability assumption**.
   - See [Model hardening](#model-hardening-2026-12-01-review).
 - **Labels:**
@@ -181,9 +182,52 @@ An independent review of the models raised four items. Details and mutation resu
 - **Not modelled:**
   - **Witnesses as a second commit record** (the magic byte, sector 0 state): the stock keyboot would still boot an enabled image under a regressed record, so it would also need B1′ [I].
   - **Write hold-up hardware** [HW].
-- **For an implementation [I]:**
-  - Packing records as log entries in a sector makes S large cheaply, but the reclaim rule then works per sector. That is not modelled.
-  - Each firm costs an erase, a program and a cleanup erase; a sector erase takes 50–300 ms (datasheet).
+- **For an implementation [I]:** each firm costs an erase, a program and a cleanup erase; a sector erase takes 50–300 ms (datasheet). Packing records into sectors is studied below.
+
+### G1c slot study (2026-12-01)
+
+The owner adopted G1c as the preferred research direction, accepting less automatic recovery for stronger modelled data preservation, with **eight slots** as the initial research baseline. Not a production layout. Details, mutants and commands: [models README](../../research/guest-environments/README.md#g1c-slot-study-owner-adopted-baseline-8-slots); output: [`slot-study.txt`](../../research/guest-environments/results/slot-study.txt). Premise R is dropped in every row [model].
+
+| Slots | Flash | Faults before an automatic stop (worst case) | Hottest sector erases per switch: first blank / rotating | Worst cleanup before a stop | Random storms not converged (100k, ≤ 12 faults) |
+|---|---|---|---|---|---|
+| 3 | 12 KiB | 2 | 3.00 / 2.00 | ≤ 0.9 s | 2,664 |
+| 4 | 16 KiB | 3 | 3.00 / 1.50 | ≤ 1.2 s | 205 |
+| **8** | 32 KiB | 7 | 3.00 / 0.75 | ≤ 2.4 s | 0 |
+| 16 | 64 KiB | 15 | 3.00 / 0.38 | ≤ 4.8 s | 0 |
+
+- **Independent of S:**
+  - each switch writes 3 records (6 record erases, about 0.3 s typical and 1.8 s worst case);
+  - recovery after one interruption is a single session;
+  - a session needs at least 6 uninterrupted flash operations to make progress.
+- **Endurance [S/I]:** at the datasheet's 100k cycles, the hottest record sector lasts about 33k switches when the first blank slot is reused, and about 133k with **rotation** over 8 slots. Rotation is safe in the model.
+- **Owner-assisted recovery when no blank slot remains:**
+  - Launcher stops without writing; every later boot from the stopped state is checked.
+  - The owner removes the likely cause (power), then may confirm **one session that appends into a reserve slot** automatic sessions never use. The normal cleanup then frees the store.
+  - Safe in the model; an unresolved stop then needs S + V − 1 faults.
+  - Never safe: erasing or formatting the store; choosing a record by inspection; erasing the oldest record; writing back an old store image.
+  - Beyond the reserve, only a host full-image restore remains: an owner decision that can lose recent writes.
+- **Log-structured packing** (K sectors × E entries), with correlated faults (a torn sector erase degrades every record in it; optional program disturb):
+  - the first automatic stop needs **(K − 1) × E** faults without program disturb, but only **K − 1** with it;
+  - with disturb, a store must keep one record per sector, so packing becomes G1c with K slots;
+  - G1c's "authoritative + 1" numbering is **unsafe** with packing (a torn, unscrubbable entry can tie it; INV3 at 3 faults). Ordering by log position fixes it in the model;
+  - without disturb it also cuts wear (2 × 4 in 8 KiB: 0.75 erases per switch on the hottest sector) and needs fewer uninterrupted operations per session (k ≥ 4 instead of 6);
+  - whether an interrupted program disturbs other records in its sector on this flash is unknown [?]. **Logical entries should not be counted as fault tolerance** until that is shown.
+- **Liveness without R:**
+  - the worst case is set by the number of independently erasable slots;
+  - a "re-read" scrub of records that read both ways is safe but barely helps (2,664 → 2,604 unconverged runs at 3 slots);
+  - rotation helps wear, not liveness;
+  - write hold-up hardware is not modelled.
+- **G1c still requires [I]:**
+  - completed record programs are solid;
+  - an interrupted operation affects only its own slot;
+  - a torn record never reads as different valid content;
+  - each slot is its own erase unit and failure domain.
+- **These model results do not establish:**
+  - physical flash-write durability;
+  - independent physical failure domains;
+  - CRC acceptance under every corruption;
+  - SD durability;
+  - cryptographic implementation correctness.
 
 ### SD durability (item 3): an explicit, unvalidated assumption
 

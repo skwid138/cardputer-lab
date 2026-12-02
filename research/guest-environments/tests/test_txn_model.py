@@ -9,6 +9,7 @@ Deeper exhaustive and random runs stay manual (models/deep_runs.py).
 
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -358,6 +359,158 @@ class StoppedStateHarness(unittest.TestCase):
             lambda s: ([], s, 'error:retried'),
         ])
         self.assertIn('error:retried', first)
+
+
+G1C_NO_R = dict(firm='copy', reprogram_torn='invalid')
+ACTIVE_B = tm.Rec(4, 'ACTIVE', 'B', ('g', 'B0'), None, None, 3)
+
+
+def enable_pending(cfg, lra):
+    """g1c_enable_pending's device state (B staged, torn enable) with any record store."""
+    s = tm.initial_state(cfg)
+    b0 = ('B', 0)
+    return s._replace(magic=('U', 'E9', 'XE'), hdr='B', body=('B',) * cfg.nb, data=b0, nvs=b0,
+                      lra=tuple(lra), ghost=(('A', (('A', 0),) * 2), ('B', (b0, b0))), sdseq=3)
+
+
+def op_names(trace):
+    return [op.name for _s, op in trace]
+
+
+class SlotStudy(unittest.TestCase):
+    """2026-12-01 slot study (owner-adopted G1c, eight-slot research baseline)."""
+
+    def test_variants_are_g1c_only_and_off_by_default(self):
+        self.assertEqual(repr(tm.Cfg('P', firm='copy', slots=8)),
+                         'P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/records=copyx8')
+        for kw in (dict(slots=4, per_sector=2), dict(reserve=1), dict(pick='next'), dict(reread=True),
+                   dict(disturb=True)):
+            with self.subTest(**kw), self.assertRaises(AssertionError):
+                tm.Cfg('P', **kw)
+
+    # ---- owner-assisted recovery: reserve slots
+    def test_a_full_store_stops_and_an_owner_confirmed_session_may_use_a_reserve_slot(self):
+        cfg = tm.Cfg('P', slots=3, reserve=1, **G1C_NO_R)
+        full = enable_pending(cfg, (ACTIVE_B, ('U', ACTIVE_B._replace(seq=5)), ('U', ACTIVE_B._replace(seq=6)), None))
+        res = {'magic': False}
+        self.assertEqual(tm.run_session(full, cfg, res, 'B'), ([], full, 'wait:no-blank-record-slot'))
+        trace, s_end, status = tm.run_session(full, cfg, res, 'B', owner=True)
+        self.assertEqual(status, 'enabled')
+        self.assertEqual(op_names(trace)[:2], ['erase-lra3', 'prog-lra3:ACTIVEB->'])
+        self.assertEqual([r is not None for r in s_end.lra], [False, False, False, True])
+        self.assertTrue(tm.stable_for(s_end, cfg, 'B'))
+
+    def test_the_owner_resolves_every_automatic_stop_until_s_plus_v_minus_1_faults(self):
+        cfg = tm.Cfg('P', slots=2, reserve=1, **G1C_NO_R)
+        out, _obs, first, _n = tm.explore(cfg, depth=1, stop_first=False)
+        self.assertGreater(out['owner-checkpoint'], 0)   # the two automatic slots stop after one fault
+        self.assertEqual(safety_kinds(first) + stop_kinds(first), [])
+        self.assertEqual(stop_kinds(tm.explore(cfg, depth=2, stop_first=True)[2]),
+                         ['STUCK:wait:no-blank-record-slot'])
+
+    def test_reserve_policy_mutants(self):
+        auto = tm.Cfg('P', slots=2, reserve=1, mutants=['reserve_auto'], **G1C_NO_R)
+        self.assertEqual(tm.explore(auto, depth=1, stop_first=False)[0]['owner-checkpoint'], 0)
+        unused = tm.Cfg('P', slots=2, reserve=1, mutants=['reserve_unused'], **G1C_NO_R)
+        self.assertEqual(stop_kinds(tm.explore(unused, depth=1, stop_first=True)[2]),
+                         ['STUCK:wait:no-blank-record-slot'])
+
+    def test_random_runs_let_the_owner_confirm_after_a_stop(self):
+        bad, _ex = tm.random_runs(tm.Cfg('P', slots=2, reserve=1, **G1C_NO_R), 300, 6, seed=3)
+        self.assertGreater(bad['owner-confirmed'], 0)
+        self.assertEqual([k for k in bad if str(k).startswith(('INV', 'error'))], [])
+
+    # ---- wear levelling
+    def test_rotation_spreads_record_erases_and_stays_safe(self):
+        def erases(cfg):
+            s, hits = tm.initial_state(cfg), Counter()
+            for n in range(8):
+                trace, s, status = tm.run_session(s, cfg, {}, 'BA'[n % 2])
+                self.assertEqual(status, 'switched')
+                hits.update(int(op.name.split('-lra')[1]) for _s, op in trace
+                            if op.name.startswith(('erase-lra', 'gc-lra')))
+            return hits
+        self.assertEqual(sorted(erases(tm.Cfg('P', slots=4, **G1C_NO_R))), [0, 1])
+        spread = erases(tm.Cfg('P', slots=4, pick='next', **G1C_NO_R))
+        self.assertEqual(sorted(spread), [0, 1, 2, 3])
+        self.assertEqual(len(set(spread.values())), 1)
+        cfg = tm.Cfg('P', slots=3, pick='next', erase_torn=True, **G1C_NO_R)
+        self.assertEqual(safety_kinds(tm.explore(cfg, depth=2, stop_first=False)[2]), [])
+
+    # ---- liveness: re-read scrub
+    def test_reread_scrubs_a_torn_record_that_reads_valid_but_never_a_solid_one(self):
+        cfg = tm.Cfg('P', slots=3, reread=True, **G1C_NO_R)
+        full = enable_pending(cfg, (ACTIVE_B, ('U', ACTIVE_B._replace(seq=5)), ('U', ACTIVE_B._replace(seq=6))))
+        self.assertIn('reread', next(tm.resolutions(full, cfg)))
+        self.assertEqual(tm.run_session(full, cfg, {'magic': False, 'reread': False}, 'B')[2],
+                         'wait:no-blank-record-slot')
+        trace, s_end, status = tm.run_session(full, cfg, {'magic': False, 'reread': True}, 'B')
+        self.assertEqual(op_names(trace)[:3], ['scrub-lra1', 'erase-lra1', 'prog-lra1:ACTIVEB->'])
+        self.assertEqual(status, 'enabled')
+        self.assertTrue(tm.stable_for(s_end, cfg, 'B'))
+        safe = tm.Cfg('P', slots=3, reread=True, erase_torn=True, **G1C_NO_R)
+        self.assertEqual(safety_kinds(tm.explore(safe, depth=2, stop_first=False)[2]), [])
+        any_record = tm.Cfg('P', slots=3, reread=True, mutants=['reread_any'], **G1C_NO_R)
+        self.assertTrue(safety_kinds(tm.explore(any_record, depth=2, stop_first=False)[2]))
+
+    # ---- log-structured packing
+    def test_packing_orders_a_new_entry_after_an_unreadable_one(self):
+        """Counterexample regression: with G1c's "authoritative seq + 1", a copy ties a
+        torn entry that shares the authoritative sector and so cannot be scrubbed; a
+        later boot can then regress to the torn decision and re-stage over B's writes."""
+        torn = ('U', tm.Rec(5, 'LEAVING', 'B', ('g', 'B0'), 'A', None, 3))
+        for mutants, seq in (([], 6), (['pack_seq_readable'], 5)):
+            with self.subTest(mutants=mutants):
+                cfg = tm.Cfg('P', slots=4, per_sector=2, mutants=mutants, **G1C_NO_R)
+                s = enable_pending(cfg, (ACTIVE_B, torn, None, None))
+                trace, s_end, status = tm.run_session(s, cfg, {'magic': False, ('lra', 1): False}, 'B')
+                self.assertEqual(op_names(trace)[:3], ['erase-sec1', 'prog-lra2:ACTIVEB->', 'gc-sec0'])
+                self.assertEqual((status, s_end.lra[2].seq), ('enabled', seq))
+        tie = tm.Cfg('P', slots=8, per_sector=4, mutants=['pack_seq_readable'], **G1C_NO_R)
+        self.assertIn('INV3:lost-writes-of-B', tm.explore(tie, depth=3, stop_first=True)[2])
+
+    def test_packing_scrubs_a_sector_only_when_every_record_in_it_is_torn(self):
+        cfg = tm.Cfg('P', slots=4, per_sector=2, **G1C_NO_R)
+        older = tm.Rec(3, 'STAGING', 'A', ('g', 'A0'), 'B', ('g', 'B0'), 3)
+        torn = ('U', tm.Rec(2, 'LEAVING', 'A', ('g', 'A0'), 'B', None, 2))
+        res = {'magic': False, ('lra', 3): False}
+        s = enable_pending(cfg, (ACTIVE_B, None, older, torn))
+        self.assertNotIn('scrub-sec1', op_names(tm.run_session(s, cfg, res, 'B')[0]))
+        s = enable_pending(cfg, (ACTIVE_B, None, None, torn))
+        self.assertEqual(op_names(tm.run_session(s, cfg, res, 'B')[0])[0], 'scrub-sec1')
+
+    def test_packing_never_scrubs_the_authoritative_sector_even_after_a_reread(self):
+        cfg = tm.Cfg('P', slots=4, per_sector=2, reread=True, **G1C_NO_R)
+        s = enable_pending(cfg, (('U', ACTIVE_B), None, None, None))   # marginal, reads valid now
+        trace, s_end, status = tm.run_session(s, cfg, {'magic': False, 'reread': True}, 'B')
+        self.assertEqual(op_names(trace)[0], 'prog-lra1:ACTIVEB->')
+        self.assertEqual(status, 'enabled')
+
+    def test_a_torn_sector_erase_leaves_every_record_in_it_marginal(self):
+        cfg = tm.Cfg('P', slots=4, per_sector=2, erase_torn=True, **G1C_NO_R)
+        s = enable_pending(cfg, (ACTIVE_B, None, ACTIVE_B._replace(seq=2), ACTIVE_B._replace(seq=3)))
+        (torn,) = tm.sector_erase_torn(cfg, 1)
+        self.assertEqual(torn(s).lra, (ACTIVE_B, None, ('U', s.lra[2]), ('U', s.lra[3])))
+
+    def test_program_disturb_forces_one_record_per_sector(self):
+        cfg = tm.Cfg('P', slots=4, per_sector=2, disturb=True, **G1C_NO_R)
+        s = tm.initial_state(cfg)
+        for n in range(4):
+            trace, s, status = tm.run_session(s, cfg, {}, 'BA'[n % 2])
+            for before, op in trace:
+                if op.name.startswith('prog-lra'):
+                    k = int(op.name[len('prog-lra')]) // 2
+                    self.assertEqual(before.lra[2 * k:2 * k + 2], (None, None))
+        same = tm.Cfg('P', slots=4, per_sector=2, disturb=True, mutants=['same_sector_append'], **G1C_NO_R)
+        self.assertTrue(safety_kinds(tm.explore(same, depth=1, stop_first=False)[2]))
+
+    def test_packing_fault_bound_is_k_minus_1_times_e_without_disturb_and_k_minus_1_with_it(self):
+        for disturb, bound in ((False, 2), (True, 1)):
+            with self.subTest(disturb=disturb):
+                cfg = tm.Cfg('P', slots=4, per_sector=2, disturb=disturb, **G1C_NO_R)
+                self.assertFalse(tm.explore(cfg, depth=bound - 1, stop_first=True)[2])
+                self.assertEqual(stop_kinds(tm.explore(cfg, depth=bound, stop_first=True)[2]),
+                                 ['STUCK:wait:no-blank-record-slot'])
 
 
 class Baseline(unittest.TestCase):
