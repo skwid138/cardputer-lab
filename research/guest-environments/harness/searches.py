@@ -113,6 +113,15 @@ def suite_an500():
     run('AN500, F1 (blank=scrub-all), 1txn', P(slots=3, faults='an500', rec_chunk=128, blank='scrub-all'), 3)
 
 
+def suite_bitline_units():
+    print('== BITLINE on staged units: a leak from an interrupted image-unit erase makes live data misread')
+    base = dict(slots=3, rec_chunk=64, blank='scrub-all', disable='always', skip='never', kill_hash=True,
+                sd_barrier=True, g3c_absent=True, g5_recapture=True, gen_rot=1, faults='an500',
+                phys_block=256 * K, rec_base=0x700000, rec_stride=256 * K)
+    run('3-slot candidate rules, slots spread, 1 unreadable generation', P(**base), 1)
+    run('... plus g3c_late (G3c just before the first data unit)', P(**base, g3c_late=True), 2)
+
+
 def suite_reads():
     print('== read models beyond R-CORR')
     run('R-THRESH, byte faults (G1c as specified)', P(slots=3, faults='byte', reads='thresh'), 1, full=True, show=False)
@@ -172,7 +181,7 @@ def suite_deep():
 
 
 SUITES = {'differential': suite_differential, 'premise-b': suite_premise_b, 'disable': suite_disable,
-          'skip': suite_skip, 'an500': suite_an500, 'reads': suite_reads, 'sd': suite_sd, 'codec': suite_codec,
+          'skip': suite_skip, 'an500': suite_an500, 'bitline-units': suite_bitline_units, 'reads': suite_reads, 'sd': suite_sd, 'codec': suite_codec,
           'random': suite_random}
 
 

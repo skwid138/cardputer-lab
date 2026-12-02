@@ -37,6 +37,8 @@ def res(pol, **regions):
     for name, how in regions.items():
         if name.startswith('lra'):
             idx = sy.rec_sector(pol, int(name[3:]))
+        elif name.startswith('body'):
+            idx = (sy.BODY + int(name[4:]) * sy.SECTOR) // sy.SECTOR
         else:
             idx = {'s0': sy.S0, 'nvs': sy.NVS, 'data': sy.DATA}[name] // sy.SECTOR
         out[idx] = {'lo': LO, 'hi': HI}.get(how, how)
@@ -311,6 +313,45 @@ class An500Bitline(unittest.TestCase):
         self.assertEqual(trace[0][1].name, 'reerase-lra0')
         self.assertEqual(status, 'switched')
         self.assertEqual(s_end.flash.leaky, frozenset())
+
+
+class BitlineFoolsLiveDataChecks(unittest.TestCase):
+    """AN500 BITLINE on staged units, with one unreadable generation: an interrupted,
+    over-erasing image-unit erase makes the outgoing environment's still-live nvs
+    misread, so G3c concludes the data was already overwritten and staging destroys
+    the only readable copy.  G3c just before the first data unit closes this window
+    (the image erases have completed by then), but the same leak can fool G5' one
+    step later; see results/byte-harness.txt.  Open [model]."""
+
+    BASE = dict(slots=3, rec_chunk=64, blank='scrub-all', disable='always', skip='never', kill_hash=True,
+                sd_barrier=True, g3c_absent=True, g5_recapture=True, gen_rot=1, faults='an500',
+                phys_block=256 * K, rec_base=0x700000, rec_stride=256 * K)
+
+    def witness(self, pol):
+        s = switched(self, sy.initial_state(pol), pol, {}, 'B')
+        s, _v = sy.guest_run(s, pol, {}, 'B')
+        _tr, s, status = sy.run_session(s, pol, {}, 'A')
+        self.assertEqual(status, 'pause:sd-durability-barrier')     # B captured as gen 2
+        s = crash(s, pol, {}, 'A', 'body1:=A', 'torn-prim0:overerase')
+        s, lost = sy.rot(s, ('g', 2))
+        self.assertEqual(lost, [])                                  # B's writes are still live
+        return s
+
+    def test_witness_a_leak_makes_g3c_stage_over_the_only_copy(self):
+        pol = sy.Policy(**self.BASE)
+        s = self.witness(pol)
+        r = res(pol, nvs='leak', s0='lo', body0='lo', body1='lo')
+        _tr, s, status = sy.run_session(s, pol, r, 'A')
+        self.assertEqual(status, 'switched')
+        self.assertEqual(sy.check_inv3(s), 'INV3:writes-of-B-only-in-unreadable-generation')
+
+    def test_g3c_after_the_image_units_recaptures_first(self):
+        pol = sy.Policy(**self.BASE, g3c_late=True)
+        s = self.witness(pol)
+        r = res(pol, nvs='leak', s0='lo', body0='lo', body1='lo')
+        _tr, s, status = sy.run_session(s, pol, r, 'A')
+        self.assertEqual(status, 'pause:sd-durability-barrier')     # re-captured B, then paused
+        self.assertIsNone(sy.check_inv3(s))
 
 
 class BitwiseMagicResurrection(unittest.TestCase):

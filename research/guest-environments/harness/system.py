@@ -101,7 +101,7 @@ class Policy:
                  rec_erase_faults=None, reads='corr', sd_faults=True, gen_rot=0, sd_revert=0,
                  gid='unique', mutants=(), phys_block=0, rec_base=REC0, rec_stride=SECTOR,
                  recover_blank='off', sd_barrier=False, kill_hash=False, g3c_absent=False,
-                 g5_recapture=False):
+                 g5_recapture=False, g3c_late=False):
         assert blank in ('oracle', 'ff', 'gc-all', 'scrub-all', 'erase-all') and pick in ('first', 'next')
         assert disable in ('oracle', 'always', 'read-check') and skip in ('oracle', 'content', 'never')
         assert reads in ('corr', 'thresh', 'bit') and gid in ('unique', 'sd-counter')
@@ -118,7 +118,7 @@ class Policy:
         assert recover_blank in ('off', 'abnormal', 'always')
         self.recover_blank = recover_blank
         self.sd_barrier, self.kill_hash, self.g3c_absent = sd_barrier, kill_hash, g3c_absent
-        self.g5_recapture = g5_recapture
+        self.g5_recapture, self.g3c_late = g5_recapture, g3c_late
 
     @property
     def n(self):
@@ -142,6 +142,7 @@ class Policy:
         parts += ['kill_hash'] if self.kill_hash else []
         parts += ['g3c_absent'] if self.g3c_absent else []
         parts += ['g5_recapture'] if self.g5_recapture else []
+        parts += ['g3c_late'] if self.g3c_late else []
         return '/'.join(parts)
 
 
@@ -713,10 +714,12 @@ def leave(ctx):
     return (yield from stage(ctx))
 
 
-def stage(ctx):
+def reverify(ctx):
+    """G3c: before staging can overwrite the outgoing data, re-verify g'.  If it is
+    unreadable while the live data is still g' (or, with g3c_absent, still wholly the
+    outgoing environment's), capture again and re-point STAGING.  Returns a status to
+    stop with, or None."""
     pol, R, fl = ctx.pol, ctx.R, ctx.st.flash
-    if not ctx.sd_present():
-        return 'wait-sd'
     c = ctx.committed(R.gen)
     cur = live(fl, ctx.res)
     readable = isinstance(cur[0], tuple) and isinstance(cur[1], tuple)
@@ -726,13 +729,24 @@ def stage(ctx):
                                pol.g3c_absent and cur[0][0] == R.env and cur[1][0] == R.env)
     if (R.tgt != R.env and gen_unreadable(ctx, R.gen) and still_live
             and 'no_reverify' not in pol.mutants):
-        gid = yield from capture(ctx, R.env, cur)          # G3c
+        gid = yield from capture(ctx, R.env, cur)
         if gid is None:
             return 'wait-sd'
         yield from write_record(ctx, Rec(0, 'STAGING', R.env, gid, R.tgt, R.tgt_gen, 0))
-        R = ctx.R
         if pol.sd_barrier:
             return 'pause:sd-durability-barrier'
+    return None
+
+
+def stage(ctx):
+    pol, fl = ctx.pol, ctx.st.flash
+    if not ctx.sd_present():
+        return 'wait-sd'
+    if not pol.g3c_late:
+        stop = yield from reverify(ctx)
+        if stop:
+            return stop
+    R = ctx.R
     g = source(ctx, R.tgt_gen)
     if g is None:
         if (R.env, R.gen) == (R.tgt, R.tgt_gen):
@@ -766,6 +780,14 @@ def stage(ctx):
         if matches(ctx, a, b):
             continue
         yield Op(f'body{i}:={tgt}', [('erase', a // SECTOR)] + fl.transactions(a, b))
+    if pol.g3c_late:
+        # G3c immediately before the first outgoing-data unit: the image units' erases
+        # have completed by now, which also clears any BITLINE leak an interrupted
+        # image-unit erase left on the outgoing data (AN500 6.3).
+        stop = yield from reverify(ctx)
+        if stop:
+            return stop
+        R = ctx.R
     for part, addr, tag, want in (('data', DATA, b'DATA', g[1]), ('nvs', NVS, b'NVS_', g[2])):
         raw = unit_bytes(tag, want)
         if matches(ctx, addr, raw):
