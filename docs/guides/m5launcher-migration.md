@@ -46,7 +46,8 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
 
 - **Partition Manager edits are staged** [V Launcher 3.0.0 `partitioner.cpp`].
   - Rename, Edit Size, Remove and Add change only an in-memory copy.
-  - Nothing is written until **Apply Changes → "Write table?" → confirm**. Launcher then shows "Writing table" and "Restart needed" and reboots.
+  - Nothing is written until **Apply Changes → "Write table?" → confirm**. Launcher then shows "Writing table" and "Restart needed", and **reboots when you press Enter** [V `partitioner.cpp:744-756`, `waitForSelectRelease`].
+  - The "Write table?" text is drawn just before its Confirm/Cancel menu, so it may be obscured or easily missed (rehearsal attempt 2). It is still the confirmation: choose Confirm only from the menu that follows Apply Changes.
   - Leaving any other way discards the edit.
 - **An install adopts any existing partition with the label it declares** (normally `spiffs`): it doesn't erase it, warn, or check which app owns it [V `partition_install_layout.cpp`, `sd_functions.cpp`].
   - **Never install a guest while MeshCore's data is labelled `spiffs`.**
@@ -136,8 +137,13 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
 - **Stage-specific additions** to the `cardlab image verify` line:
   - **Guest checkpoint**, after a guest's install and before its first storage use: `--guest spiffs --guest-size 0x70000`.
     - Requires exactly one `data/spiffs` partition named `spiffs`, of that size, above `mcdata`, and overlapping nothing.
-    - Its contents (`erased`, `littlefs`, `unformatted` stale bytes) are reported in `guest.filesystem`, not judged.
+    - Its contents are reported in `guest.filesystem`, not judged: `erased`, `littlefs`, `spiffs`, `unformatted` (stale bytes, such as block headers left by an earlier SPIFFS layout) or `ambiguous` (both a LittleFS and a valid SPIFFS signature; it matches no `--guest-filesystem`).
   - **After the guest saves data:** add `--guest-filesystem littlefs`. Its `guest.sha256` is the reference for the final read.
+    - Three different things:
+      - **`littlefs` is recognition only:** a LittleFS superblock signature sits where LittleFS keeps it. It is not a check that the filesystem is intact or would mount.
+      - **The digest:** `guest.sha256` with `--guest-sha256` proves the bytes didn't change.
+      - **Application-level loading:** only the app loading its saved data shows that it can still read it (Stage 4 step 8, [HW]).
+    - Leftover SPIFFS headers no longer hide the LittleFS superblock (#37).
   - **Final read:** add `--guest-filesystem littlefs --guest-sha256 DIGEST`. It fails if the guest's bytes changed in any way since the recorded read.
   - **Before deleting a guest app:** `--deleting APP --deleting-spiffs-link LABEL` (or `none`).
     - Requires an established registry in which APP is registered, links exactly `LABEL` as its data partition, and has no FAT links. A missing, unreadable or different association fails.
@@ -225,7 +231,8 @@ echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHE
 1. Launcher → PMan → the `spiffs` entry (0x70000) → **Rename** → `mcdata`.
    - *Expect:* "Partition renamed". This only stages the change.
 2. Choose **Apply Changes**, then confirm "Write table?".
-   - *Expect:* "Writing table", then "Restart needed", then the device **restarts straight into MeshCore**. That restart can't be avoided from the UI.
+   - The text may be obscured by the Confirm/Cancel menu, or easily missed. Choose Confirm only from the menu that follows Apply Changes.
+   - *Expect:* "Writing table", then "Restart needed". **Press Enter**: Launcher waits for it, then reboots **into MeshCore** [V `partitioner.cpp:753-756`]. The table is already written when "Restart needed" appears, so a reset at that screen also works (rehearsal attempt 2).
    - **This MeshCore boot is safe:** the table still has exactly one SPIFFS partition, at the same offset, holding MeshCore's own volume, and MeshCore mounts it whatever its label [V].
    - *Expect:* the **same** disposable ID, and no onboarding. **If onboarding appears, don't complete it.** Power off and take a checkpoint read as evidence.
 3. Power off, then take a **[checkpoint read](#checkpoint-read-read-only)** with the disposable prefix.
@@ -266,7 +273,7 @@ Attempt 1 left the device in this state ([findings](../research/m5launcher-rehea
 Bit Pirate already exists, so it is deleted and reinstalled to get its own partition. The owner performs the on-device steps; the agent takes the read-only checkpoints. Cap removed throughout.
 
 **A. Rename, written.** SD card in, power on, Enter for the menu, then Stage 3 steps 1–2.
-- After Apply Changes the device restarts straight into MeshCore: same ID, no onboarding. Power off.
+- After Apply Changes, press Enter at "Restart needed". The device then restarts into MeshCore: same ID, no onboarding. Power off.
 
 **B. Checkpoint before the delete:** a [checkpoint read](#checkpoint-read-read-only) with the disposable prefix plus `--deleting bitpir --deleting-spiffs-link spiffs`.
 - *Expect:* `CHECKPOINT-OK`, and in `verify.json`:
@@ -284,6 +291,7 @@ Bit Pirate already exists, so it is deleted and reinstalled to get its own parti
 **C. Delete Bit Pirate.** Power on, Enter, Bit Pirate's app tile → **"Delete bit_pirate_18_cardpu"**.
 1. The confirmation must read exactly **"Delete bit_pirate_18_cardpu?"** → Delete.
    - If it says "+ SPIFFS" or "+ FAT", choose **Cancel** and stop.
+   - The text is drawn just before its Delete/Cancel menu, so it may be obscured or easily missed. Look for it before choosing. Checkpoint B also establishes mechanically that it carries neither suffix.
 2. *Expect* "Backup data for bit_pirate_18_cardpu?", with Backup Data partition, Remove Without Backup and Cancel. Choose **Remove Without Backup**.
    - Its linked `spiffs` no longer exists, so a backup could only fail.
    - The prompt appears because automatic backup is on and the SD card's backup index lists Bit Pirate with a data partition [V SD image, 2026-12-01; `app_registry.cpp:436-452`].
@@ -305,7 +313,8 @@ Bit Pirate already exists, so it is deleted and reinstalled to get its own parti
 - For a layout menu or any other prompt, choose **Cancel** if it's offered. If Cancel isn't offered, power off without choosing. Then stop.
 
 **F. Guest checkpoint:** Stage 4 step 3.
-- *Expect:* `CHECKPOINT-OK`, with the guest `spiffs` at 0x730000, size 0x70000, `erased`.
+- *Expect:* `CHECKPOINT-OK`, with the guest `spiffs` at 0x730000, size 0x70000, and `unformatted`.
+  - Launcher doesn't erase a new data partition it has nothing to copy into [V `sd_functions.cpp:701-702`]. On this device the region still holds block headers from the pre-migration SPIFFS layout (rehearsal attempt 2). `erased` would be equally fine.
 
 **G. Use and switch:** Stage 4 steps 4–8: save a profile, take the saved-guest checkpoint, do three switches, take the Stage 5 read with the recorded guest digest, then load the profile.
 
@@ -439,7 +448,7 @@ echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHE
    - That first boot formats its new partition with a throwaway identity, so the partition holds valid SPIFFS.
    - Without onboarding (and without the Cap) nothing is ever transmitted.
 2. Power off. In Launcher's Partition Manager, rename `spiffs` to **`mcdata`**, then **Apply Changes** and confirm "Write table?", exactly as in Stage 3.
-   - The device restarts straight into MeshCore, still at onboarding. **Don't complete it.** Power off.
+   - Press Enter at "Restart needed". The device then restarts into MeshCore, still at onboarding. **Don't complete it.** Power off.
 3. [Checkpoint read](#checkpoint-read-read-only) **without** `--expect-pubkey-prefix XXXXXXXX` (the throwaway identity). *Expect:* `CHECKPOINT-OK`.
 4. Install Bit Pirate from SD, as in Stage 4 steps 1–2: power off at its first screen without using storage.
 

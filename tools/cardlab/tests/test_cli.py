@@ -1283,3 +1283,149 @@ def test_bad_stage_check_arguments_are_usage_errors(
         code = int(exit_info.code or 0)
     assert code == 2
     assert capsys.readouterr().out == ""
+
+
+# --- Guest filesystem recognition over residual metadata (issue #37) ---
+# Launcher never erases a new data partition, so a guest formats its LittleFS over whatever
+# the partition held before. On the rehearsal device that was the per-block header (magic and
+# erase count) of an older, larger SPIFFS volume. LittleFS rewrites only the blocks it uses
+# (its superblock pair, blocks 0 and 1), so SPIFFS's reader still parses the untouched
+# headers. The bytes here are synthetic; only the mechanism is the device's.
+
+FOREIGN_SPIFFS_BLOCKS = 3 * (SPIFFS_SIZE // 4096)  # the older volume was larger
+
+
+def residual_spiffs_headers() -> bytes:
+    """Nothing but the block headers an older, larger SPIFFS volume left in this window."""
+    return SpiffsBuilder(SPIFFS_SIZE, magic_block_count=FOREIGN_SPIFFS_BLOCKS).build()
+
+
+def littlefs_block(revision: int) -> bytes:
+    """A block opening with a LittleFS v2 superblock: revision, tag, then the magic."""
+    return (struct.pack("<I", revision) + b"\x00\x00\x10\x20" + b"littlefs").ljust(4096, b"\xff")
+
+
+def with_blocks(region: bytes, blocks: dict[int, bytes]) -> bytes:
+    """Replace whole 4 KiB blocks; a short block is padded as erased, never shifts the rest."""
+    out = bytearray(region)
+    for index, block in blocks.items():
+        assert len(block) <= 4096
+        out[index * 4096 : (index + 1) * 4096] = block.ljust(4096, b"\xff")
+    assert len(out) == len(region)
+    return bytes(out)
+
+
+LITTLEFS_OVER_RESIDUE = with_blocks(
+    residual_spiffs_headers(), {0: littlefs_block(1), 1: littlefs_block(2)}
+)
+
+
+def guest_filesystem(tmp_path: Path, capsys: pytest.CaptureFixture[str], contents: bytes) -> str:
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, contents))
+    code, report, text = run(capsys, "image", "verify", str(image), *check_guest())
+    assert code == 0, text
+    filesystem: str = report["guest"]["filesystem"]
+    return filesystem
+
+
+def test_a_littlefs_formatted_over_residual_spiffs_headers_is_littlefs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Regression for the 2026-12-02 saved-guest checkpoint: the residue parsed as SPIFFS (with
+    # the wrong formatted size), so the LittleFS superblock was never looked for.
+    assert guest_filesystem(tmp_path, capsys, LITTLEFS_OVER_RESIDUE) == "littlefs"
+
+
+def test_the_saved_guest_checkpoint_passes_over_residual_spiffs_headers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, LITTLEFS_OVER_RESIDUE))
+    code, report, text = run(
+        capsys, "image", "verify", str(image), *check_guest("--guest-filesystem", "littlefs")
+    )
+    assert code == 0, text
+    assert report["passed"] is True
+
+
+def valid_guest_spiffs(text: bytes = b"profile=rehearsal") -> bytes:
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/profile.txt", text)
+    return builder.build()
+
+
+def interrupted_erase(region: bytes, block: int) -> bytes:
+    """One block's header wiped, which SPIFFS tolerates and repairs at mount."""
+    return with_blocks(region, {block: b"\xff" * 4096})
+
+
+ERASED_BLOCK = b"\xff" * 4096
+SUPERBLOCK_1, SUPERBLOCK_2 = littlefs_block(1), littlefs_block(2)
+
+
+@pytest.mark.parametrize(
+    ("contents", "filesystem"),
+    [
+        (b"", "erased"),
+        (LITTLEFS_SUPERBLOCK, "littlefs"),
+        (LITTLEFS_OVER_RESIDUE, "littlefs"),
+        # Mid-compaction: the newer superblock copy alone, the other block erased.
+        (with_blocks(residual_spiffs_headers(), {0: ERASED_BLOCK, 1: SUPERBLOCK_2}), "littlefs"),
+        # Formatted over a SPIFFS volume of this very size: the rewritten pair leaves two
+        # blocks without SPIFFS magic, more than SPIFFS would repair.
+        (with_blocks(valid_guest_spiffs(), {0: SUPERBLOCK_1, 1: SUPERBLOCK_2}), "littlefs"),
+        (valid_guest_spiffs(), "spiffs"),
+        (interrupted_erase(valid_guest_spiffs(), 3), "spiffs"),
+        (valid_guest_spiffs(b"littlefs littlefs littlefs"), "spiffs"),
+        (residual_spiffs_headers(), "unformatted"),
+        (hashlib.sha256(b"stale").digest() * (SPIFFS_SIZE // 32), "unformatted"),
+        # Misleading: the magic somewhere other than a superblock's place.
+        (with_blocks(residual_spiffs_headers(), {2: littlefs_block(1)}), "unformatted"),
+        (with_blocks(residual_spiffs_headers(), {0: b"\xff" * 16 + b"littlefs"}), "unformatted"),
+        # Both signatures: a valid SPIFFS volume (one block short of its magic, which SPIFFS
+        # repairs) whose block 0 opens with a LittleFS superblock. Neither is trusted.
+        (with_blocks(valid_guest_spiffs(), {0: littlefs_block(1)}), "ambiguous"),
+    ],
+    ids=[
+        "erased",
+        "clean-littlefs",
+        "littlefs-over-residual-spiffs-headers",
+        "littlefs-superblock-in-block-1-only",
+        "littlefs-over-same-size-spiffs",
+        "valid-spiffs",
+        "valid-spiffs-one-interrupted-erase",
+        "valid-spiffs-whose-file-mentions-littlefs",
+        "residual-spiffs-headers-only",
+        "stale-bytes",
+        "littlefs-block-outside-the-superblock-pair",
+        "magic-at-the-wrong-offset",
+        "valid-spiffs-and-a-littlefs-superblock",
+    ],
+)
+def test_the_guest_filesystem_is_recognised_by_signature(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], contents: bytes, filesystem: str
+) -> None:
+    assert guest_filesystem(tmp_path, capsys, contents) == filesystem
+
+
+@pytest.mark.parametrize("expected", ["littlefs", "spiffs"])
+def test_an_ambiguous_guest_matches_no_expected_filesystem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], expected: str
+) -> None:
+    both = with_blocks(valid_guest_spiffs(), {0: littlefs_block(1)})
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, both))
+    code, report, _ = run(
+        capsys, "image", "verify", str(image), *check_guest("--guest-filesystem", expected)
+    )
+    assert code == 1
+    assert failed_checks(report) == {"guest_filesystem"}
+
+
+def test_without_guest_littlefs_over_residual_headers_still_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Unchanged by issue #37: a data partition that is not the named guest is read as SPIFFS,
+    # and residue with the wrong formatted size fails its magic check.
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, LITTLEFS_OVER_RESIDUE))
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert "data_partition_spiffs_magic" in failed_checks(report)
