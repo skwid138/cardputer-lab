@@ -18,7 +18,8 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `models/txn_model.py` | Switch-transaction model: design D versus protocol P, fault injection, invariants, mutants, livelock |
 | `models/crypto_model.py` | Symbolic (key, nonce) reuse model for chunked AEAD under restores and retries |
 | `models/deep_runs.py` | The slower runs behind the findings' results table (about two minutes) |
-| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 3 s), run in CI |
+| `models/premise_r_runs.py` | The slower runs behind [designing out premise R](#designing-out-premise-r-g1c) (about seven minutes) |
+| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 6 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
 ## Provenance
@@ -27,18 +28,19 @@ These are the host-side models behind the guest-environment research for M5Launc
 |---|---|
 | Research date | 2026-12-01 (B8 v3 review, issue #9) |
 | Written by | The lab's agent, for the owner. The docstring's `.project-plans/research/…` path is the local, git-ignored research note; its durable findings are in `docs/research/` |
-| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). Standard library only |
+| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). G1c runs and the byte-identity checks: CPython 3.12.15 (`uv run --no-project --python 3.12`). Standard library only |
 | Determinism | The exhaustive search order doesn't depend on hash order. Random runs use fixed seeds (`random_runs(seed=1)` in the CLI). Repeated runs and both Python versions gave identical output |
 
 ### Original files and hashes
 
-| File | Original SHA-256 (research cache) | Tracked baseline | Tracked now (after hardening) |
-|---|---|---|---|
-| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` |
-| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) |
+| File | Original SHA-256 (research cache) | Tracked baseline | After hardening (#27) | Tracked now (after G1c) |
+|---|---|---|---|---|
+| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` | `7fc1431e693f56dbd1e8b5f4bfc9f73110f86955971823dfc15706f8b75efcfd` |
+| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) | unchanged |
+| `premise_r_runs.py` | — (new) | — | — | `ccc9da21f6b0cfcff8bff3e8beffa47f0354b0bdd3fa73b30efa3b03226ef9dc` |
 
 - **Privacy review before committing:** no keys, MACs, device data, image digests, private folder names or absolute paths. The only path is the repo-relative reference to the local note. **No sanitization was needed.**
-- **Later commits** change `txn_model.py` (hardening); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get the baseline back: the commit that added this README.
+- **Later commits** change `txn_model.py` (hardening, then G1c); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get any earlier revision back: the baseline is the commit that added this README. G1c's defaults keep every earlier result reproducible from the current model.
 
 ### Upstream revisions the models abstract
 
@@ -63,6 +65,7 @@ python3 -I crypto_model.py
 - To regenerate the tracked results, from `models/`:
   - `python3 -I txn_model.py --suite all --depth 4 > ../results/suite-all-depth4.txt` (about 20 s);
   - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about two minutes; timings go to stderr);
+  - `python3 -I premise_r_runs.py > ../results/premise-r-runs.txt` (about seven minutes; timings go to stderr);
   - `python3 -I crypto_model.py > ../results/crypto.txt`.
 - Suites are `baseline`, `keyboot`, `mutants`, `hardening`, `livelock` and `random`.
 - **Regression checks,** from the repository root: `python3 -m unittest discover -s research/guest-environments/tests -v`.
@@ -86,7 +89,7 @@ python3 -I crypto_model.py
    - concurrency.
 2. **The physics is assumed, not measured.** "Marginal" programs (cells that read differently from boot to boot) are an adversarial assumption [I].
 3. **The 2026-12-01 independent review raised four items:**
-   1. **In-place re-programming** (`repersist()`) re-programs the authoritative record in place, and the model gives that operation no torn variant. That rests on an unverified physical assumption. **Investigated:** P depends on it. It is now an explicit, testable *premise R*; see below.
+   1. **In-place re-programming** (`repersist()`) re-programs the authoritative record in place, and the model gives that operation no torn variant. That rests on an unverified physical assumption. **Investigated:** P depends on it. It is now an explicit, testable *premise R*, and variant G1c designs it out in the model at a liveness cost; see below.
    2. **Corrupt generations:** `find_committed()` and `check_inv3()` don't exclude generations marked corrupt. A capture that can't be recovered could be reused, or counted as a valid copy. **Addressed;** see [Changes since the baseline](#changes-since-the-baseline).
    3. **SD durability:** the SD generation commit (file write plus A/B manifest) is modelled as atomic. FAT32, `fsync`/`close`/`rename` and SD-controller durability across abrupt power loss are unvalidated. **Still an explicit, unvalidated assumption;** see below.
    4. **The crypto model is symbolic.** It labels key-derivation inputs and nonces to find (key, nonce) reuse scenarios. It is not a cryptographic implementation and not a proof. Any implementation needs specialist review, real test vectors, interoperability tests and an offline-recovery rehearsal. **This scope is now stated in the model's header;** see below.
@@ -128,6 +131,8 @@ The baseline's "no violations" relied on counting unreadable generations as copi
 |---|---|---|
 | **G3c** | Before staging can overwrite the outgoing data, re-verify g′. If it is unreadable and the live data still matches its manifest hash, capture again and re-point STAGING | `no_reverify` |
 | **G5′** | A generation's file is needed only for units that still differ. If every data unit already matches the target's manifest hashes, an unreadable target file doesn't block the commit, so staging rolls forward rather than back | `strict_source` |
+
+**Owner decision, 2026-12-01:** G3c and G5′ are adopted into P's *preferred research design*, with the safeguards they implement: re-verify the outgoing generation before overwriting the outgoing data, and keep already-staged, verified data when a source becomes unreadable. P remains a research candidate, not an approved production architecture, and nothing here is hardware-validated.
 
 **Results for hardened P** (`deep-runs.txt`):
 
@@ -195,12 +200,14 @@ A pre-check before the rollback record was dropped as equivalent once INV4 exemp
 3. On the next boot ACTIVE reads invalid, so the older STAGING record wins, while the magic reads 0xE9.
 4. The stock keyboot boots B under STAGING (INV2). Launcher later re-stages over B's writes (INV3).
 
-**Conclusion:**
+**Conclusion (for P with G1 as researched):**
 - **Premise R is load-bearing for P.** No primary source found excludes a violation, and the physics makes R plausible [I]. It must be validated [HW, sacrificial device] or designed out before P could be adopted.
 - **Directions, not modelled:**
   - measure R: repeatedly interrupt the RP of a CRC-protected record with controlled power cuts, and log boot-to-boot read stability;
   - **write hold-up:** brown-out detection plus enough capacitance that an in-flight program (≤ 2.4 ms) completes;
   - store the commit decision redundantly, so that one degraded record cannot regress it.
+
+**Follow-up:** the owner chose to design premise R out rather than rely on trials (2026-12-01); see [Designing out premise R](#designing-out-premise-r-g1c).
 
 **Targeted mutation checks of the fault injection:** six mutants, all killed:
 - no torn slot erase;
@@ -209,6 +216,88 @@ A pre-check before the rollback record was dropped as equivalent once INV4 exemp
 - no invalid RP;
 - untorn scrub;
 - untorn `write_record` erase.
+
+### Designing out premise R: G1c
+
+The owner's direction (2026-12-01): prefer designing premise R out over relying on hardware trials, which give evidence but no universal guarantee. This is research, not a mandated implementation.
+
+**Conservative interruption model.** Every G1c run sets `reprogram_torn='invalid'`, and the conservative profile adds `erase_torn=True, gen_rot=1`:
+- an interrupted program of a record slot leaves it unreadable or marginal;
+- an interrupted erase leaves the old record marginal;
+- any one generation may become unreadable.
+
+The magic byte was already modelled without premise R: its torn outcomes are adversarial, and a solid value is never re-programmed.
+
+**G1c, `Cfg(firm='copy', slots=S)`.** The default `firm='rp', slots=2` is P exactly as researched.
+
+| Rule | Code | Why |
+|---|---|---|
+| Never re-program a written record | `repersist()` | Nothing can degrade a record once it is programmed |
+| Before acting, scrub torn slots, then **append a copy** (seq + 1) of the authoritative record to a blank slot | `scrub_others()`, `blank_slot()`, `write_record(firm=True)` | A torn copy leaves the authoritative record as it was, and nothing has acted on it yet |
+| **Erase valid records only after a newer record was programmed completely in this session**, then erase all of them | `collect()` | Which valid record is solid can't be observed. A record completed in this session is solid and has the highest seq. Consequence: whenever Launcher acts, the store holds exactly one record |
+| With no blank slot, **stop** (`wait:no-blank-record-slot`) | `SafeStop` | Erasing a valid record to make room is unsafe (mutant `reclaim_valid`) |
+| A copy is not a new decision, so INV4 (a decision-time check) skips it | `write_record(firm=True)` | G3c still re-verifies g′ before any overwrite. Without the exemption the model reports INV4 on copies |
+
+**Premises G1c needs [I]** (all already assumed by P):
+1. a record program that completes is solid;
+2. an interrupted program or erase affects only the slot being written;
+3. a torn record reads invalid or as its intended content (CRC), never as other valid content;
+4. each slot is its own erase unit.
+
+**Results** (`results/premise-r-runs.txt`):
+
+| Configuration | Faults | Safety (INV1–4, INVR) | Stops |
+|---|---|---|---|
+| P with G1, no premise R (reference) | exhaustive 3 | INV1, INV2, INV3 | — |
+| P with G1 + B1′ keyboot, no premise R | exhaustive 3 | INV1, INV2, INV3 | — |
+| G1c, 3 slots / 4 slots | exhaustive 5 (93,213 / 135,961 nodes) | **clean** | yes |
+| G1c, conservative profile, 3 slots | exhaustive 4 | **clean** | yes |
+| G1c, conservative profile, 4 slots | exhaustive 5 (1,231,961 nodes) | **clean** | yes |
+| G1c, conservative + resident + B1′; target corrupted mid-switch; 3 body blocks B→A→B | exhaustive 4 | **clean** | yes |
+| G1c, conservative profile, 100k random runs, ≤ 12 faults, seed 7 | — | **clean** | did not converge: 3 slots 2,664; 4 slots 205; 8 slots 0 |
+
+- **`reprogram_torn` has nothing to act on in copy mode:** outcomes are identical with `'none'` and `'invalid'` (a test checks this).
+- **Liveness: the first stop needs exactly S − 1 faults** (S = 2–5, both profiles).
+  - Each fault that lands between a completed program and `collect()`, or that tears a copy which then reads valid, leaves one more record the protocol may not erase.
+  - **This is inherent:** any valid record the protocol chose to erase could be the only solid one an earlier session acted on. Only premise R, or knowledge of which program completed, avoids it [I].
+- **Stops are checked, not assumed safe.** From a stopped state the explorer:
+  - checks the guest or resident that any next reset would boot, under every read resolution (`check_stopped()`);
+  - retries Launcher if the stopped session changed flash (it scrubbed a slot). Launcher on the same state with other reads is already explored as a sibling branch.
+- **Livelock:** with a power cut after every k flash operations, G1c needs k ≥ 6, against k ≥ 3 for G1. A copy costs an erase, a program and the cleanup.
+- **Examined and rejected:**
+  - **B1′ alone** keeps G1, and fails (table above).
+  - **Copying into the only other slot** is the old `rp_other_slot`. With G1c's rules, 2 slots are safe but stop after one fault.
+  - **"Reclaim superseded decisions"** erased records older than the authoritative record's predecessor. It was implemented, never fired because `collect()` already removes them, and was dropped as an equivalent mutant.
+- **Not modelled:**
+  - witnesses as a second commit record (magic byte or sector 0 state; the stock keyboot would still boot under a regressed record, so they'd need B1′);
+  - write hold-up hardware;
+  - log-structured packing of many records per sector (a large S cheaply, but a per-sector reclaim rule).
+
+**Targeted mutants of G1c** (built in; 3 slots):
+
+| Mutant | Result |
+|---|---|
+| `no_RP`: act without firming | **killed** (INV1, INV2, INV3) |
+| `reclaim_valid`: erase the oldest valid record to make room | **killed** (INV2, no-record) |
+| `copy_no_scrub`: append without scrubbing torn slots | safety-equivalent: stops only (a torn copy that reads invalid blocks the store; test) |
+| `no_gc`: never erase superseded records | safety-equivalent: stops with no faults at all |
+
+**Targeted mutation check of the new code** (scratch copies, full test suite): 10 of 10 killed:
+- scrub valid slots;
+- target any non-authoritative slot;
+- cleanup also erases the new record;
+- cleanup before the program;
+- no INV4 exemption for copies;
+- copy mode re-programs in place (killed by three targeted tests; the exploring tests run too long under it);
+- `SafeStop` not caught;
+- the stopped-state boot check ignored, and no retry after a stop that scrubbed (both killed by harness tests added for them).
+
+**Model changes, defaults unchanged:**
+- `Cfg(slots, firm)`: an S-slot record store; `__repr__` adds `/records=copyxS` only for non-defaults.
+- `pick_slot()` keeps the two-slot rule.
+- `SafeStop` reports a `wait:` status.
+- `explore()` records `wait:` stops and keeps exploring out of them.
+- **Old results reproduce byte-for-byte:** `--suite all --depth 4` equals `suite-all-depth4.txt`, and `deep_runs.py` equals `deep-runs.txt`.
 
 ### Review item 3: SD durability (assumption kept, not modelled)
 
