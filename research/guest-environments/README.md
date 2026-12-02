@@ -129,6 +129,8 @@ The baseline's "no violations" relied on counting unreadable generations as copi
 | **G3c** | Before staging can overwrite the outgoing data, re-verify g′. If it is unreadable and the live data still matches its manifest hash, capture again and re-point STAGING | `no_reverify` |
 | **G5′** | A generation's file is needed only for units that still differ. If every data unit already matches the target's manifest hashes, an unreadable target file doesn't block the commit, so staging rolls forward rather than back | `strict_source` |
 
+**Owner decision, 2026-12-01:** G3c and G5′ are adopted into P's *preferred research design*, with the safeguards they implement: re-verify the outgoing generation before overwriting the outgoing data, and keep already-staged, verified data when a source becomes unreadable. P remains a research candidate, not an approved production architecture, and nothing here is hardware-validated.
+
 **Results for hardened P** (`deep-runs.txt`):
 
 | Fault | Result |

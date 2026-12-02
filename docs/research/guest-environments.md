@@ -4,6 +4,11 @@ The durable findings of the 2026-12-01 guest-environment research.
 - **Models and outputs:** [`research/guest-environments/`](../../research/guest-environments/README.md).
 - **Status:** research. Nothing here is an approved architecture or a hardware-validated guarantee.
 - **Protocol P is the preferred research candidate.** It is not approved, and it is not hardware-validated.
+- **Owner decision (2026-12-01): G3c and G5′ are part of P's preferred research design**, with the safeguards they implement:
+  - re-verify the outgoing generation before staging can overwrite the outgoing data, and capture again while that data is still live;
+  - keep already-staged, verified data when a source becomes unreadable, rather than rolling back over it.
+
+  This adopts them into the research design only. P is still not an approved production architecture and not hardware-validated.
 - **Two caveats from the 2026-12-01 model review:**
   - P's safety **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
   - It also depends on an **SD-durability assumption**.
@@ -117,6 +122,7 @@ An independent review of the models raised four items. Details and mutation resu
   - **Rollback over the target's data:** a target generation becomes unreadable after the target is fully staged. P rolls back, overwriting the only readable copy of the target's data.
   - **Staging over the outgoing data:** the outgoing capture becomes unreadable before staging overwrites the outgoing data.
 - **The two guards added above (G3c, G5′) plus "verify before reuse" at P4** make P clean with any one unreadable generation (exhaustive to 5 faults; 100k random runs).
+  - **Adopted by the owner into P's preferred research design (2026-12-01).** P itself stays a research candidate.
 - **With two unreadable generations,** P stops in read-only recovery only when both environments' only copies are gone [model].
 - **Remaining assumptions:**
   - Rot between G3c's verification and the first overwrite within one session isn't modelled.
