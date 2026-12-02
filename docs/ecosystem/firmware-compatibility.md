@@ -181,7 +181,7 @@ Citations are file:line at the pinned commit in the table. Upstream URLs are in 
 
 - Use the app-only Launcher binary. The full binary erases NVS by design (named `-ERASES-NVS`) [V].
 - **Blocks the Arduino core's automatic NVS erase** by wrapping `nvs_flash_init` and `esp_partition_erase_range` (`platformio.ini:28-30`, `NvsBootGuard.cpp:28-49`) [V]. The only firmware found that does.
-- The operator can erase any namespace, including Launcher's `l_apps`. Backups go to SD `/NVSManager/backups/` with a SHA-256 manifest; they contain secrets [V].
+- The operator can erase any namespace, including Launcher's `l_apps`. A raw restore rewrites the whole shared NVS, sector by sector, rolling Launcher's registry back with it; it only ever opens NVS-subtype partitions (`src/nvs/NvsRestore.cpp:23-40`). Backups go to SD `/NVSManager/backups/` with a SHA-256 manifest; they contain secrets [V].
 
 #### MeshCore official (companion-v1.18.0, `81dbae5`)
 
@@ -216,6 +216,7 @@ Citations are file:line at the pinned commit in the table. Upstream URLs are in 
 #### Ratspeak handheld 2.3.5 (`aea4e9d`)
 
 - **Use `cardputer-standalone-launcher.bin`.** It finds its LittleFS by label `littlefs`, then `spiffs` (`src/core/storage/FlashStore.cpp:21,44-50`), formats only blank partitions and asks before formatting anything else (`:178-190,493-502`), and detects Launcher by its `test` app (`StorageStartup.h:44-60`) [V].
+- Its "return to launcher" boot switch re-arms `ota_0` only when that slot is labelled `launcher`, so under Launcher it leaves otadata alone (`src/boards/cardputer/platform/RsCardputerModeSwitch.h:64-73`). Only the bundled launcher in `cardputer-full.bin` switches slots unconditionally (`launcher/src/cardputer/main.cpp:144`) [V].
 - Factory reset (confirmed) erases all NVS (`FactoryReset.cpp:32`) and its own `/ratcom` tree on SD [V]. Default radio 915 MHz, 17 dBm, Cap RF switch driven [V].
 - `cardputer-full.bin` bundles its own launcher with two more apps (H8); `cardputer-rnode.bin`'s console mode mounts SPIFFS with a NULL label (`vendor/rnode_firmware/Console.h:160`) [V].
 - 2.3.6, 2.3.7 (2026-12-01) and 2.3.8 (2026-12-02) are not assessed.
