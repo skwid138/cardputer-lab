@@ -7,6 +7,7 @@ Deterministic: exhaustive DFS in a fixed order, and random runs with fixed seeds
     cd research/guest-environments/harness
     python3 -I searches.py > ../results/byte-harness.txt
     python3 -I searches.py --suite premise-b      # one suite
+    python3 -I searches.py --suite deep           # opt-in, about fourteen minutes
 
 Every result describes the protocol *as modelled at byte level* [model]; none is
 evidence about silicon, an SD card, or the GD25Q64-class part on the device.
@@ -93,6 +94,9 @@ def suite_skip():
     run('skip=content', P(slots=3, skip='content', faults='lite', rec_erase_faults=()), 1)
     run('skip=oracle', P(slots=3, skip='oracle', faults='lite', rec_erase_faults=()), 2)
     run('skip=never', P(slots=3, skip='never', faults='lite', rec_erase_faults=()), 2)
+    print('   rewrite-on-resume versus G5\' with one unreadable generation (gen_rot=1)')
+    run('skip=never, gen_rot=1', P(slots=3, skip='never', gen_rot=1, faults='lite'), 2)
+    run('skip=never, gen_rot=1, g5_recapture', P(slots=3, skip='never', gen_rot=1, faults='lite', g5_recapture=True), 3)
 
 
 def suite_an500():
@@ -137,7 +141,8 @@ def suite_codec():
 
 
 CANDIDATE = dict(slots=8, reserve=1, pick='next', rec_chunk=64, blank='scrub-all', disable='always', skip='never',
-                 kill_hash=True, sd_barrier=True, g3c_absent=True, faults='byte', gen_rot=1, sd_revert=1)
+                 kill_hash=True, sd_barrier=True, g3c_absent=True, g5_recapture=True, faults='byte', gen_rot=1,
+                 sd_revert=1)
 
 
 def suite_random():
@@ -145,16 +150,25 @@ def suite_random():
     print(f'   candidate: {CANDIDATE}')
     for label, extra, seed in (('R-CORR', {}, 7), ('R-THRESH', {'reads': 'thresh'}, 8),
                                ('AN500 + BITLINE, slots 256K apart', dict(faults='an500', phys_block=256 * K,
-                                                                          rec_base=0x600000, rec_stride=256 * K), 9)):
+                                                                          rec_base=0x580000, rec_stride=256 * K), 9)):
         pol = P(**{**CANDIDATE, **extra})
         t = time.time()
-        bad, ex = sy.random_runs(pol, 2000, 8, seed=seed)
+        bad, ex = sy.random_runs(pol, 20000, 8, seed=seed)
         log(f'  random {label}: {time.time() - t:.1f}s')
-        print(f'{label} (2000 runs, <= 8 faults, seed {seed}): {sy.fmt(bad)}')
+        print(f'{label} (20000 runs, <= 8 faults, seed {seed}): {sy.fmt(bad)}')
         for v, (run_no, tr) in sorted(ex.items()):
             print(f'   example {v} (run {run_no}):')
             for line in tr:
                 print('      ', line)
+
+
+def suite_deep():
+    """Opt-in (not in 'all'; about fourteen minutes): two-transaction records with the
+    natural blank rule, deeper and under R-THRESH with finer erase faults."""
+    print('== deep: two-transaction records, natural blank rule')
+    run('3 slots 2txn blank=ff', P(slots=3, rec_chunk=64, blank='ff'), 5)
+    run('3 slots 2txn blank=ff, R-THRESH, erases weak1-3',
+        P(slots=3, rec_chunk=64, blank='ff', reads='thresh', rec_erase_faults=('weak1', 'weak2', 'weak3')), 4)
 
 
 SUITES = {'differential': suite_differential, 'premise-b': suite_premise_b, 'disable': suite_disable,
@@ -164,13 +178,15 @@ SUITES = {'differential': suite_differential, 'premise-b': suite_premise_b, 'dis
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--suite', default='all', choices=['all'] + list(SUITES))
+    ap.add_argument('--suite', default='all', choices=['all', 'deep'] + list(SUITES))
     args = ap.parse_args()
     t0 = time.time()
     for name, fn in SUITES.items():
         if args.suite in ('all', name):
             log(f'suite {name}')
             fn()
+    if args.suite == 'deep':
+        suite_deep()
     log(f'total {time.time() - t0:.0f}s')
 
 

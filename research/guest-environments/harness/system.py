@@ -100,7 +100,8 @@ class Policy:
                  disable='oracle', skip='oracle', check='crc32', rec_chunk=64, faults='abstract',
                  rec_erase_faults=None, reads='corr', sd_faults=True, gen_rot=0, sd_revert=0,
                  gid='unique', mutants=(), phys_block=0, rec_base=REC0, rec_stride=SECTOR,
-                 recover_blank='off', sd_barrier=False, kill_hash=False, g3c_absent=False):
+                 recover_blank='off', sd_barrier=False, kill_hash=False, g3c_absent=False,
+                 g5_recapture=False):
         assert blank in ('oracle', 'ff', 'gc-all', 'scrub-all', 'erase-all') and pick in ('first', 'next')
         assert disable in ('oracle', 'always', 'read-check') and skip in ('oracle', 'content', 'never')
         assert reads in ('corr', 'thresh', 'bit') and gid in ('unique', 'sd-counter')
@@ -117,6 +118,7 @@ class Policy:
         assert recover_blank in ('off', 'abnormal', 'always')
         self.recover_blank = recover_blank
         self.sd_barrier, self.kill_hash, self.g3c_absent = sd_barrier, kill_hash, g3c_absent
+        self.g5_recapture = g5_recapture
 
     @property
     def n(self):
@@ -139,6 +141,7 @@ class Policy:
         parts += ['sd_barrier'] if self.sd_barrier else []
         parts += ['kill_hash'] if self.kill_hash else []
         parts += ['g3c_absent'] if self.g3c_absent else []
+        parts += ['g5_recapture'] if self.g5_recapture else []
         return '/'.join(parts)
 
 
@@ -411,6 +414,7 @@ class Ctx:
         self.R, self.slot = authoritative(self.snap)
         self.seq = self.R.seq if self.R else 0
         self.known = {}             # slot -> 'erased' | 'programmed' in this session
+        self.g5 = False             # source() used G5' (live units, unreadable target file)
 
     def rd(self, addr, n):
         return rd(self.st.flash, addr, n, self.res)
@@ -586,12 +590,14 @@ def precheck(ctx, tgt):
 
 def source(ctx, gid):
     """G5': a readable generation, or one whose content every unit already matches."""
+    ctx.g5 = False
     g = ctx.gen(gid)
     if g is not None:
         return g
     c = ctx.committed(gid)
     cur = live(ctx.st.flash, ctx.res)
     if c is not None and isinstance(cur[0], tuple) and isinstance(cur[1], tuple) and chash(*cur) == c[1]:
+        ctx.g5 = True               # the live units are the target's only readable copy
         return c[0], cur[0], cur[1]
     return None
 
@@ -736,6 +742,20 @@ def stage(ctx):
         g = source(ctx, R.tgt_gen)
         if g is None:
             return 'recovery:rollback-source-unavailable'
+    if ctx.g5 and pol.skip == 'never' and pol.g5_recapture:
+        # G5' with rewrite-on-resume: the live units are the only readable copy of the
+        # target, and rewriting them (erase, program) could destroy it.  Capture them as
+        # a new target generation first and re-point STAGING (the G3c pattern).
+        gid = yield from capture(ctx, R.tgt, (g[1], g[2]))
+        if gid is None:
+            return 'wait-sd'
+        yield from write_record(ctx, Rec(0, 'STAGING', R.env, R.gen, R.tgt, gid, 0))
+        R = ctx.R
+        if pol.sd_barrier:
+            return 'pause:sd-durability-barrier'
+        g = source(ctx, R.tgt_gen)
+        if g is None:
+            return 'recovery:target-recapture-unreadable'
     tgt = R.tgt
     s0, bodies = image(tgt, pol.nb)
     if not matches(ctx, S0, b'\xff' + s0[1:]):

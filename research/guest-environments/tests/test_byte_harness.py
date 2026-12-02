@@ -259,6 +259,31 @@ class VerifiedSkipOnMarginalUnits(unittest.TestCase):
         self.assertIsNone(sy.guest_run(s, pol, {}, 'A')[1])
 
 
+class RewriteOnResumeVersusG5Prime(unittest.TestCase):
+    """The fix for verified-skip (rewrite every unit) conflicts with G5': when the
+    target file is unreadable, the live units are its only readable copy, and a torn
+    rewrite destroys them (2 faults).  txn_model avoids it only by disabling G5' under
+    noskip, which is its killed strict_source mutant once generations can rot."""
+
+    def witness(self, pol):
+        s = switched(self, sy.initial_state(pol), pol, {}, 'B')
+        s, _v = sy.guest_run(s, pol, {}, 'B')
+        s = crash(s, pol, {}, 'A', 'prog-lra0:ACTIVEA->', 'torn-prim1:weak2')
+        s, lost = sy.rot(s, ('g', 'A0'))                    # A's data is still live: not a media loss
+        self.assertEqual(lost, [])
+        return s
+
+    def test_witness_rewriting_the_only_copy_loses_it(self):
+        pol = sy.Policy(slots=3, skip='never', gen_rot=1, faults='lite')
+        s = crash(self.witness(pol), pol, res(pol, lra0='hi'), 'A', "nvs:=('A', 0)", 'torn-prim1:weak2')
+        self.assertEqual(sy.check_inv3(s), 'INV3:writes-of-A-only-in-unreadable-generation')
+
+    def test_recapturing_before_the_rewrite_keeps_a_readable_copy(self):
+        pol = sy.Policy(slots=3, skip='never', gen_rot=1, faults='lite', g5_recapture=True)
+        s = crash(self.witness(pol), pol, res(pol, lra0='hi'), 'A', "nvs:=('A', 0)", 'torn-prim1:weak2')
+        self.assertIsNone(sy.check_inv3(s))
+
+
 class An500Bitline(unittest.TestCase):
     """Renesas AN500 6.2 (vendor statement, generic NOR, no data for this part): an
     over-erased sector leaks onto its physical block.  One interrupted cleanup erase
