@@ -1,0 +1,61 @@
+== exhaustive (stop_first=False); INV/error = safety, STUCK = stops needing the owner
+P, G1 in place, without premise R (reference) | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid depth=3 intents=BA: nodes=2346
+   safety violations: INV1:A-ran-on-wrong-or-torn-data=308, INV1:B-ran-on-wrong-or-torn-data=4, INV2:A-ran-while-record-LEAVING=1, INV2:A-ran-while-record-STAGING=27, INV2:A-ran-while-record-none=22, INV2:B-ran-while-record-LEAVING=1, INV2:B-ran-while-record-STAGING=38, INV2:B-ran-while-record-none=39, INV3:lost-writes-of-A=16, INV3:lost-writes-of-B=50
+   stops: STUCK:recovery:active-image-damaged=64, STUCK:recovery:no-record=655
+P + B1p keyboot, G1 in place, without premise R | P/kb=B1p/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid depth=3 intents=BA: nodes=2235
+   safety violations: INV1:A-ran-on-wrong-or-torn-data=304, INV2:A-ran-while-record-none=18, INV2:B-ran-while-record-none=35, INV3:lost-writes-of-A=16, INV3:lost-writes-of-B=50
+   stops: STUCK:recovery:active-image-damaged=48, STUCK:recovery:no-record=605
+G1c, 3 slots | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid/records=copyx3 depth=5 intents=BA: nodes=93213
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=53034
+G1c, 4 slots | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid/records=copyx4 depth=5 intents=BA: nodes=135961
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=36672
+G1c, 3 slots, conservative profile | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3 depth=4 intents=BA: nodes=209953
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=96348
+G1c, 4 slots, conservative profile | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx4 depth=5 intents=BA: nodes=1231961
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=338340
+G1c, 3 slots, conservative + resident + B1p | P/kb=B1p/res=1G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3 depth=4 intents=BA: nodes=167298
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=77305
+G1c, 3 slots, target corrupted mid-switch | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=corrupt_mid,reprogram_invalid/records=copyx3 depth=4 intents=BA: nodes=103015
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=35320
+G1c, 3 slots, 3 body blocks, B->A->B | P/kb=stock/res=0G/weak=0/nb=3/unst=1/mut=-/faults=reprogram_invalid/records=copyx3 depth=4 intents=BAB: nodes=63704
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=21976
+== fewest faults before G1c stops (exhaustive, first stop)
+marginal programs, 2 slots: 1 faults (STUCK:wait:no-blank-record-slot)
+marginal programs, 3 slots: 2 faults (STUCK:wait:no-blank-record-slot)
+marginal programs, 4 slots: 3 faults (STUCK:wait:no-blank-record-slot)
+marginal programs, 5 slots: 4 faults (STUCK:wait:no-blank-record-slot)
+conservative profile, 2 slots: 1 faults (STUCK:wait:no-blank-record-slot)
+conservative profile, 3 slots: 2 faults (STUCK:wait:no-blank-record-slot)
+conservative profile, 4 slots: 3 faults (STUCK:wait:no-blank-record-slot)
+conservative profile, 5 slots: 4 faults (STUCK:wait:no-blank-record-slot)
+== targeted mutants of G1c (3 slots)
+[KILLED (safety)] no_RP: act without firming: depth=3 nodes=5006
+   safety violations: INV1:A-ran-on-wrong-or-torn-data=495, INV1:B-ran-on-wrong-or-torn-data=8, INV2:A-ran-while-record-ACTIVE=2, INV2:A-ran-while-record-LEAVING=8, INV2:A-ran-while-record-STAGING=46, INV2:B-ran-while-record-ACTIVE=2, INV2:B-ran-while-record-LEAVING=12, INV2:B-ran-while-record-STAGING=97, INV3:lost-writes-of-A=23, INV3:lost-writes-of-B=154
+   stops: STUCK:recovery:active-image-damaged=471, STUCK:wait:no-blank-record-slot=1475
+[KILLED (safety)] reclaim_valid: erase a valid record to make room: depth=3 nodes=6046
+   safety violations: INV2:A-ran-while-record-none=6, INV2:B-ran-while-record-none=6
+   stops: STUCK:recovery:no-record=40
+[safety-equivalent (stops only)] copy_no_scrub: append without scrubbing torn slots: depth=4 nodes=32029
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=39391
+[safety-equivalent (stops only)] no_gc: never erase superseded records: depth=4 nodes=1030
+   safety violations: none
+   stops: STUCK:wait:no-blank-record-slot=2471
+== random: 100k runs, <=12 faults, 4 intents each, seed=7 (a stop is retried with fresh reads)
+G1c, 3 slots, conservative profile | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3: did-not-converge=2664, ok=78187, stop:refused:no-sd=10106, stop:refused:target-unavailable=9043
+G1c, 4 slots, conservative profile | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx4: did-not-converge=205, ok=80426, stop:refused:no-sd=10047, stop:refused:target-unavailable=9322
+G1c, 8 slots, conservative profile | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8: ok=80550, stop:refused:no-sd=10079, stop:refused:target-unavailable=9371
+== livelock: power cut after every k ops; sessions to converge (None = never)
+nb=2 P (G1): k=2:None k=3:7 k=4:5 k=6:3 k=8:2 k=12:2 k=16:1 k=24:1 k=48:1
+nb=2 G1c x3: k=2:None k=3:None k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1 k=48:1
+nb=2 G1c x8: k=2:None k=3:None k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1 k=48:1
+nb=8 P (G1): k=2:None k=3:10 k=4:7 k=6:4 k=8:3 k=12:2 k=16:2 k=24:1 k=48:1
+nb=8 G1c x3: k=2:None k=3:None k=4:None k=6:7 k=8:5 k=12:3 k=16:2 k=24:1 k=48:1
+nb=8 G1c x8: k=2:None k=3:None k=4:None k=6:7 k=8:5 k=12:3 k=16:2 k=24:1 k=48:1
