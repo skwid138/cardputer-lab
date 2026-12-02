@@ -9,7 +9,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any
 
-from cardlab import meshcore
+from cardlab import meshcore, nvs
 from cardlab.app_image import AppImageError, EspImage, parse_esp_image
 from cardlab.otadata import select_boot_slot
 from cardlab.partitions import (
@@ -91,6 +91,9 @@ def verify(
     expected_prefix: str | None = None,
     resident: str | None = None,
     resident_size: int | None = None,
+    guest: str | None = None,
+    guest_size: int | None = None,
+    deleting: str | None = None,
 ) -> dict[str, Any]:
     checks: list[Check] = []
     digest = hashlib.sha256(blob).hexdigest()
@@ -137,9 +140,15 @@ def verify(
     checks.append(Check("partition_table_valid", table.md5_valid is True and not table.problems))
 
     _verify_apps(blob, table, report, checks)
-    _verify_data(blob, table, report, checks, expected_prefix)
+    _verify_data(blob, table, report, checks, expected_prefix, guest)
     if resident is not None:
         _verify_resident(table, report, checks, resident, resident_size)
+        links = _launcher_links(blob, table)
+        _verify_registry(links, report, checks, resident)
+        if guest is not None:
+            _verify_guest(table, len(blob), report, checks, guest, guest_size, resident)
+        if deleting is not None:
+            _verify_deleting(table, links, report, checks, deleting, resident)
     return _finish(report, checks)
 
 
@@ -172,6 +181,7 @@ def _verify_data(
     report: dict[str, Any],
     checks: list[Check],
     expected_prefix: str | None,
+    guest: str | None = None,
 ) -> None:
     report["data_partitions"] = []
     report["meshcore"] = None
@@ -179,6 +189,11 @@ def _verify_data(
         entry: dict[str, Any] = {"label": partition.label, "filesystem": "spiffs"}
         report["data_partitions"].append(entry)
         region = _slice(blob, partition)
+        if partition.label == guest:
+            # Before its first storage operation a guest's partition may hold anything
+            # (Launcher never erases a new data partition), so it is classified, not checked.
+            entry["filesystem"] = _classify_guest(region)
+            continue
         try:
             volume = read_spiffs(region)
         except SpiffsError as error:
@@ -256,6 +271,144 @@ def _verify_resident(
     found = report["meshcore"]["partition"] if report["meshcore"] else None
     detail = "" if found == label else f"identity found in {found or 'no partition'}"
     checks.append(Check("meshcore_identity_in_resident", found == label, detail))
+
+
+def _classify_guest(region: bytes) -> str:
+    try:
+        volume = read_spiffs(region)
+    except SpiffsError:
+        return _other_filesystem(region) or "unformatted"
+    return "spiffs" if volume.magic_valid else "unformatted"
+
+
+def _launcher_links(blob: bytes, table: PartitionTable) -> dict[str, dict[str, Any]] | None:
+    """Launcher's app registry links, read allow-listed from the nvs partition."""
+    part = next(
+        (p for p in table.partitions if (p.type, p.subtype, p.label) == (0x01, 0x02, "nvs")), None
+    )
+    return None if part is None else nvs.launcher_links(_slice(blob, part))
+
+
+def _verify_registry(
+    links: dict[str, dict[str, Any]] | None,
+    report: dict[str, Any],
+    checks: list[Check],
+    resident: str,
+) -> None:
+    """No app may link the resident: deleting that app would then erase MeshCore's data."""
+    report["launcher_registry"] = links
+    if links is None:
+        checks.append(Check("resident_not_linked_to_an_app", False, "no nvs partition"))
+        return
+    linked = sorted(
+        app for app, link in links.items() if link["spiffs"] == resident or resident in link["fat"]
+    )
+    detail = f"linked to {', '.join(linked)}" if linked else ""
+    checks.append(Check("resident_not_linked_to_an_app", not linked, detail))
+
+
+def _verify_guest(
+    table: PartitionTable,
+    flash_size: int,
+    report: dict[str, Any],
+    checks: list[Check],
+    label: str,
+    expected_size: int | None,
+    resident: str,
+) -> None:
+    """The guest's own data partition, checked after its install and before it is used."""
+    matches = [p for p in table.partitions if p.label == label]
+    present = len(matches) == 1
+    detail = "" if present else f"{len(matches)} partitions are labelled {label}"
+    checks.append(Check("guest_partition_present", present, detail))
+    report["guest"] = None
+    if not present:
+        return
+    part = matches[0]
+    residents = [p for p in table.partitions if p.label == resident]
+    overlapping = [
+        p.label
+        for p in table.partitions
+        if p is not part and p.offset < part.end and part.offset < p.end
+    ]
+    inside = part.offset >= TABLE_OFFSET + 0x1000 and part.end <= flash_size
+    report["guest"] = {
+        "label": part.label,
+        "subtype": part.subtype_name,
+        "offset": f"0x{part.offset:x}",
+        "size": f"0x{part.size:x}",
+    }
+    is_spiffs = (part.type, part.subtype) == (0x01, _SUBTYPE_SPIFFS)
+    checks.append(Check("guest_subtype_spiffs", is_spiffs, f"{part.type_name}/{part.subtype_name}"))
+    if expected_size is not None:
+        checks.append(Check("guest_size", part.size == expected_size, f"0x{part.size:x}"))
+    above = len(residents) == 1 and part.offset > residents[0].offset
+    checks.append(Check("guest_above_resident", above, "" if above else "not above the resident"))
+    detail = ", ".join(overlapping) if overlapping else ("" if inside else "outside the flash")
+    checks.append(Check("guest_no_overlap", inside and not overlapping, detail))
+
+
+def _alignment(partition: Partition) -> int:
+    # M5Launcher 3.0.0 launcherPartitionAlignment (src/partition_table_model.cpp:354-362).
+    data_fs = partition.type == 0x01 and partition.subtype in (0x81, 0x82, 0x83)
+    return 0x10000 if partition.type == 0x00 or data_fs else 0x1000
+
+
+def _compacted_offsets(partitions: list[Partition], flash_size: int) -> dict[int, int] | None:
+    """Replay launcherPartitionCompact (src/partition_table_model.cpp:364-387 @ 4b06de6).
+
+    Maps each partition's current offset to its offset after compaction, or None when
+    Launcher would refuse because the result no longer fits.
+    """
+    moved: dict[int, int] = {}
+    cursor = TABLE_OFFSET + 0x1000
+    for part in sorted(partitions, key=lambda p: p.offset):
+        align = _alignment(part)
+        cursor = (cursor + align - 1) // align * align
+        if cursor + part.size > flash_size:
+            return None
+        moved[part.offset] = cursor
+        cursor += part.size
+    return moved
+
+
+def _verify_deleting(
+    table: PartitionTable,
+    links: dict[str, dict[str, Any]] | None,
+    report: dict[str, Any],
+    checks: list[Check],
+    app: str,
+    resident: str,
+) -> None:
+    """Would Launcher's Delete of this app leave the resident untouched and in place?
+
+    launcherDeleteAppByLabel (src/app_registry.cpp:410-500 @ 4b06de6) erases the app, its
+    f_ partitions and its s_ partition unless that one is labelled spiffs, then compacts.
+    """
+    apps = [
+        p
+        for p in table.partitions
+        if p.label == app and p.type == 0x00 and 0x10 <= p.subtype <= 0x1F
+    ]
+    residents = [p for p in table.partitions if p.label == resident]
+    present = len(apps) == 1
+    checks.append(Check("deleting_app_present", present, "" if present else f"no OTA app {app}"))
+    report["deleting"] = None
+    if not present or len(residents) != 1:
+        return
+    link = (links or {}).get(app, {"spiffs": None, "fat": []})
+    erases = [app, *link["fat"]]
+    if link["spiffs"] not in (None, "spiffs"):
+        erases.append(link["spiffs"])
+    spares = links is not None and "<invalid>" not in erases and resident not in erases
+    detail = "" if spares else "the resident would be erased, or the registry is unreadable"
+    checks.append(Check("deleting_app_spares_resident", spares, detail))
+    remaining = [p for p in table.partitions if p.label not in erases]
+    after = _compacted_offsets(remaining, FLASH_SIZE)
+    in_place = after is not None and after.get(residents[0].offset) == residents[0].offset
+    detail = "" if in_place else "compaction would move the resident or fail"
+    checks.append(Check("deleting_app_keeps_resident_in_place", in_place, detail))
+    report["deleting"] = {"app": app, "erases": erases, "resident_moves": not in_place}
 
 
 _LITTLEFS_MAGIC = b"littlefs"

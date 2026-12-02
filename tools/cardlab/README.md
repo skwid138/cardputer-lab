@@ -39,6 +39,8 @@ uv run cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from /private/
 uv run cardlab spiffs verify /private/dir/mcdata.spiffs.bin --against IMAGE --partition spiffs --expect-size 0x70000
 uv run cardlab table show TABLE_DUMP_OR_IMAGE
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix 1a2b3c4d
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleting bitpir
 ```
 
 - **`image extract-spiffs`** writes a partition's files into a **new** 0700 directory (files 0600).
@@ -59,6 +61,15 @@ uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --ex
     - it has the expected size;
     - the MeshCore identity is in it.
   - The label may not be `spiffs`: Launcher installs and LittleFS guests use that label, so a partition with it is never MeshCore's alone.
+  - `--resident` also fails if Launcher's app registry links the resident to any app, because deleting that app would erase it.
+    - The registry is read from NVS by an **allow-listed** reader (`cardlab.nvs`). It decodes only written `l_apps` link entries; Wi-Fi credentials, Bluetooth keys and erased records are never decoded.
+    - Its tests mix the registry with synthetic secret-bearing records, including value bytes forged to look like registry entries.
+  - **`--guest LABEL`** (with optional **`--guest-size`**) is for the checkpoint after a guest's install, before its first storage use.
+    - It requires exactly one `data/spiffs` partition with that label, above the resident, overlapping nothing.
+    - Its contents (`erased`, `littlefs`, `spiffs`, `unformatted`) are reported, not judged, because Launcher never erases a new data partition.
+  - **`--deleting APP`** checks, before the app is deleted in Launcher, that the delete neither erases nor moves the resident.
+    - It replays Launcher 3.0.0's delete: the app, its FAT links, and its data link unless that is `spiffs`.
+    - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
 
 ## Output contract
 

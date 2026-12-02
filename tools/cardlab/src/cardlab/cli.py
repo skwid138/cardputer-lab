@@ -35,9 +35,14 @@ def _hex_prefix(value: str) -> str:
     return value.lower()
 
 
-def _resident_label(value: str) -> str:
+def _label(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", value):
         raise argparse.ArgumentTypeError("expected a partition label of 1-15 characters")
+    return value
+
+
+def _resident_label(value: str) -> str:
+    _label(value)
     if value == "spiffs":
         # Launcher installs and LittleFS guests also use this label, so it is never private.
         raise argparse.ArgumentTypeError("the resident partition must not be labelled spiffs")
@@ -112,6 +117,31 @@ def _parser() -> argparse.ArgumentParser:
         type=_size,
         metavar="SIZE",
         help="expected size of the resident partition, e.g. 0x70000 (needs --resident)",
+    )
+    verify.add_argument(
+        "--guest",
+        type=_label,
+        metavar="LABEL",
+        help=(
+            "the guest's own data partition (e.g. spiffs), checked before the guest first uses "
+            "it: exactly one, data/spiffs, above the resident, overlapping nothing; its "
+            "contents are reported, not judged (needs --resident)"
+        ),
+    )
+    verify.add_argument(
+        "--guest-size",
+        type=_size,
+        metavar="SIZE",
+        help="expected size of the guest partition, e.g. 0x70000 (needs --guest)",
+    )
+    verify.add_argument(
+        "--deleting",
+        type=_label,
+        metavar="APP",
+        help=(
+            "an app about to be deleted in Launcher: fails unless Launcher's delete would "
+            "neither erase nor move the resident partition (needs --resident)"
+        ),
     )
 
     compare = commands.add_parser(
@@ -243,8 +273,18 @@ def _table_report(blob: bytes) -> dict[str, Any]:
 def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
     match (args.group, args.command):
         case ("image", "verify"):
-            if args.resident_size is not None and args.resident is None:
-                raise _UsageError("--resident-size needs --resident")
+            if args.resident is None:
+                for flag, value in (
+                    ("--resident-size", args.resident_size),
+                    ("--guest", args.guest),
+                    ("--deleting", args.deleting),
+                ):
+                    if value is not None:
+                        raise _UsageError(f"{flag} needs --resident")
+            if args.guest_size is not None and args.guest is None:
+                raise _UsageError("--guest-size needs --guest")
+            if args.guest is not None and args.guest == args.resident:
+                raise _UsageError("--guest and --resident must name different partitions")
             sums = _read_text(args.sha256sums) if args.sha256sums else None
             return image.verify(
                 _read(args.image),
@@ -253,6 +293,9 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 expected_prefix=args.expect_pubkey_prefix,
                 resident=args.resident,
                 resident_size=args.resident_size,
+                guest=args.guest,
+                guest_size=args.guest_size,
+                deleting=args.deleting,
             )
         case ("image", "compare"):
             return image.compare(_read(args.first), _read(args.second))
