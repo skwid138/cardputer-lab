@@ -513,6 +513,159 @@ class SlotStudy(unittest.TestCase):
                                  ['STUCK:wait:no-blank-record-slot'])
 
 
+PREFERRED = dict(slots=8, reserve=1, pick='next', **G1C_NO_R)
+
+
+def torn_fill(cfg, s, n, intent='B', res=None):
+    """n sessions, each cut during its first record program, leaving a torn record that reads valid."""
+    for _ in range(n):
+        trace, _s, _status = tm.run_session(s, cfg, res or {'magic': False}, intent)
+        before, prog = next((sb, op) for sb, op in trace if op.name.startswith('prog-lra'))
+        s = prog.torn[1](before)
+    return s
+
+
+def full_store(cfg):
+    """S - 1 torn copies that read valid fill the ordinary slots: automatic G1c stops."""
+    s = enable_pending(cfg, (ACTIVE_B,) + (None,) * (cfg.slots + cfg.reserve - 1))
+    return torn_fill(cfg, s, cfg.slots - 1)
+
+
+def worst_reads(s):
+    """Every torn record reads valid; the torn enable reads pending."""
+    return {k: k != 'magic' for k in next(tm.resolutions(s))}
+
+
+def held(s):
+    return [i for i, v in enumerate(s.lra) if v is not None]
+
+
+def no_boot_violation(s, cfg):
+    return tm.check_stopped(s, cfg, Counter()) is None
+
+
+class PreferredConfiguration(unittest.TestCase):
+    """Owner decision 2026-12-01: G1c, 8 automatic slots + 1 owner-confirmed reserve, rotation."""
+
+    def test_rotation_spreads_record_erases_over_the_ordinary_slots_and_never_touches_the_reserve(self):
+        cfg = tm.Cfg('P', **PREFERRED)
+        s, hits = tm.initial_state(cfg), Counter()
+        for n in range(8):                                   # 8 switches = 24 records = 3 laps of 8 slots
+            trace, s, status = tm.run_session(s, cfg, {}, 'BA'[n % 2])
+            self.assertEqual(status, 'switched')
+            hits.update(int(op.name.split('-lra')[1]) for _s, op in trace
+                        if op.name.startswith(('erase-lra', 'gc-lra', 'scrub-lra')))
+        self.assertEqual(dict(hits), {i: 6 for i in range(8)})   # 0.75 erases per switch each; slot 8 none
+
+    def test_initiation_a_full_store_stops_without_writing_and_only_the_owner_session_uses_the_reserve(self):
+        cfg = tm.Cfg('P', **PREFERRED)
+        full = full_store(cfg)
+        self.assertEqual(held(full), list(range(8)))
+        res = worst_reads(full)
+        self.assertEqual(tm.run_session(full, cfg, res, 'B'), ([], full, 'wait:no-blank-record-slot'))
+        self.assertTrue(no_boot_violation(full, cfg))
+        trace, s_end, status = tm.run_session(full, cfg, res, 'B', owner=True)
+        self.assertEqual(status, 'enabled')
+        self.assertEqual(op_names(trace), ['erase-lra8', 'prog-lra8:ACTIVEB->']
+                         + [f'gc-lra{i}' for i in range(8)] + ['magic:=E9'])
+        self.assertEqual(held(s_end), [8])
+        self.assertTrue(tm.stable_for(s_end, cfg, 'B'))
+
+    def test_an_owner_session_takes_an_ordinary_slot_its_own_scrub_freed_and_keeps_the_reserve(self):
+        cfg = tm.Cfg('P', **PREFERRED)
+        full = full_store(cfg)
+        res = {**worst_reads(full), ('lra', 3): False}   # this session reads slot 3 as torn
+        trace, s_end, status = tm.run_session(full, cfg, res, 'B', owner=True)
+        self.assertEqual(op_names(trace)[:3], ['scrub-lra3', 'erase-lra3', 'prog-lra3:ACTIVEB->'])
+        self.assertEqual((status, held(s_end)), ('enabled', [3]))
+
+    def test_an_interrupted_reserve_write_is_safe_and_only_consumes_the_reserve_once_a_copy_reads_valid(self):
+        cfg = tm.Cfg('P', erase_torn=True, **PREFERRED)         # erases can be torn too
+        full = full_store(cfg)
+        trace, _s, _status = tm.run_session(full, cfg, worst_reads(full), 'B', owner=True)
+        outcome = {}
+        for sb, op in trace:
+            for name, f in [('crash-before', None)] + [(f'torn#{k}', g) for k, g in enumerate(op.torn)]:
+                s = sb if f is None else f(sb)
+                self.assertTrue(no_boot_violation(s, cfg), (op.name, name))
+                res = worst_reads(s)
+                _t, s1, auto = tm.run_session(s, cfg, res, 'B')
+                if auto.startswith('wait:'):
+                    owner_trace, _s2, owner = tm.run_session(s1, cfg, res, 'B', owner=True)
+                    stopped = owner.startswith('wait:')
+                    outcome[op.name, name] = 'unresolved' if stopped else 'owner-again'
+                    if stopped:
+                        self.assertEqual(owner_trace, [], 'a stopped owner session writes nothing')
+                else:
+                    outcome[op.name, name] = 'automatic'
+        again, unresolved = 'owner-again', 'unresolved'
+        expected = {('erase-lra8', 'crash-before'): again, ('erase-lra8', 'torn#0'): again,
+                    ('prog-lra8:ACTIVEB->', 'crash-before'): again,
+                    ('prog-lra8:ACTIVEB->', 'torn#0'): again,             # the copy reads invalid
+                    ('prog-lra8:ACTIVEB->', 'torn#1'): unresolved,        # the copy reads valid
+                    ('gc-lra0', 'crash-before'): unresolved,              # complete copy, no cleanup yet
+                    ('gc-lra0', 'torn#0'): unresolved}
+        self.assertEqual({k: v for k, v in outcome.items() if v != 'automatic'}, expected)
+
+    def test_the_reserve_is_rearmed_by_the_cleanup_after_the_next_completed_record(self):
+        cfg = tm.Cfg('P', **PREFERRED)
+        full = full_store(cfg)
+        _t, recovered, _st = tm.run_session(full, cfg, worst_reads(full), 'B', owner=True)
+        used, _v = tm.guest_run(recovered, cfg, {}, 'B', Counter())
+        trace, s_end, status = tm.run_session(used, cfg, {}, 'A')
+        self.assertEqual(op_names(trace)[:3], ['erase-lra0', 'prog-lra0:LEAVINGB->A', 'gc-lra8'])
+        self.assertEqual(status, 'switched')
+        self.assertIsNone(s_end.lra[8])
+
+    def test_no_usable_reserve_every_session_stops_without_writing_and_every_boot_stays_safe(self):
+        cfg = tm.Cfg('P', **PREFERRED)
+        full = full_store(cfg)
+        trace, _s, _st = tm.run_session(full, cfg, worst_reads(full), 'B', owner=True)
+        # (a) S + V - 1 = 8 faults: 7 torn copies, then a torn reserve copy that reads valid.
+        consumed = next(op.torn[1](sb) for sb, op in trace if op.name.startswith('prog-lra8'))
+        # (b) the same count in the window before re-arming: recovered, then 8 torn records in the next switch.
+        _t, recovered, _st = tm.run_session(full, cfg, worst_reads(full), 'B', owner=True)
+        used, _v = tm.guest_run(recovered, cfg, {}, 'B', Counter())
+        window = torn_fill(cfg, used, 8, intent='A', res={})
+        for label, s, intent in (('reserve consumed', consumed, 'B'), ('window', window, 'A')):
+            with self.subTest(label):
+                self.assertEqual(held(s), list(range(9)))
+                res = worst_reads(s)
+                for owner in (False, True):
+                    self.assertEqual(tm.run_session(s, cfg, res, intent, owner=owner), ([], s, 'wait:no-blank-record-slot'))
+                self.assertTrue(no_boot_violation(s, cfg))
+        # Not necessarily permanent: a later boot on which a torn copy reads invalid scrubs it and proceeds.
+        res = {**worst_reads(consumed), ('lra', 4): False}
+        self.assertEqual(tm.run_session(consumed, cfg, res, 'B')[2], 'enabled')
+        # A torn reserve copy that reads invalid is scrubbed like any other, and the owner may confirm again.
+        res = {**worst_reads(consumed), ('lra', 8): False}
+        trace, scrubbed, status = tm.run_session(consumed, cfg, res, 'B')
+        self.assertEqual((op_names(trace), status), (['scrub-lra8'], 'wait:no-blank-record-slot'))
+        self.assertEqual(tm.run_session(scrubbed, cfg, res, 'B', owner=True)[2], 'enabled')
+
+    def test_combined_rules_exhaustively_where_owner_checkpoints_are_reachable(self):
+        for slots in (2, 3):
+            with self.subTest(slots=slots):
+                cfg = tm.Cfg('P', slots=slots, reserve=1, pick='next', erase_torn=True, **G1C_NO_R)
+                out, _obs, first, _n = tm.explore(cfg, depth=slots, stop_first=False)
+                self.assertGreater(out['owner-checkpoint'], 0)
+                self.assertEqual(safety_kinds(first), [])
+                self.assertEqual(stop_kinds(first), ['STUCK:wait:no-blank-record-slot'])
+                self.assertFalse(tm.explore(cfg, depth=slots - 1, stop_first=True)[2])   # S + V - 1 = S
+
+    def test_out_of_a_stopped_store_the_owner_resolves_every_stop_unless_another_fault_lands(self):
+        cfg = tm.Cfg('P', slots=3, reserve=1, pick='next', erase_torn=True, gen_rot=1, **G1C_NO_R)
+        full = full_store(cfg)
+        out, _obs, first, n_any = tm.explore(cfg, depth=0, stop_first=False, s0=full, mode='O')
+        self.assertGreater(out['owner-checkpoint'], 0)
+        self.assertEqual(sorted(first), [])
+        n_launcher = tm.explore(cfg, depth=0, stop_first=False, s0=full, mode='L')[3]
+        self.assertGreater(n_any, n_launcher)                  # 'O' also boots the guest first
+        _out, _obs, first, _n = tm.explore(cfg, depth=1, stop_first=False, s0=full, mode='O')
+        self.assertEqual(safety_kinds(first), [])
+        self.assertEqual(stop_kinds(first), ['STUCK:wait:no-blank-record-slot'])
+
+
 class Baseline(unittest.TestCase):
     """Small-bound versions of the published results (the full runs are in results/)."""
 
