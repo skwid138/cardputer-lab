@@ -48,7 +48,8 @@ The rehearsal stopped there. The real identity was never on the device during th
    - In Launcher 3.0.0, Partition Manager's Rename edits an in-memory copy of the table and shows "Partition renamed" [V `partitioner.cpp:419-449`, `:815`]. Nothing is written until **Apply Changes** → "Write table?" → confirm, which shows "Writing table" and "Restart needed" and reboots [V `:725-760`, `:909`].
    - Leaving with Back asks "Discard changes?" [V `:940`].
    - **The guide said only "rename", never "Apply Changes".**
-   - The read confirms the table was never rewritten with `mcdata` [HW]. Exactly how Partition Manager was left is [?]; the owner has been asked.
+   - The read confirms the table was never rewritten with `mcdata` [HW].
+   - **Owner's recollection** (supporting but uncertain, 2026-12-01): they renamed `spiffs` to `mcdata` and saw the new name in Partition Manager. They don't believe they chose Apply Changes. They aren't sure whether `mcdata` was still listed after Bit Pirate's install, and can't reconstruct every UI step.
 2. **Bit Pirate's install adopted MeshCore's partition.**
    - Bit Pirate's image declares a `spiffs` data partition with no payload [HW: its merged image].
    - Launcher reuses any existing partition with the declared label, without erasing it, warning, or checking which app it belongs to [V `partition_install_layout.cpp:20-26`; `sd_functions.cpp:857`, `:702`, `:763`].
@@ -91,6 +92,7 @@ This is the collision the [B8 research](guest-environments.md) predicted for a s
 
 ## Open questions
 
-- [?] How Partition Manager was left after the rename: Back with "Discard changes?", power-off, or something else. This doesn't change the fix, but it decides whether a Launcher UX suggestion is worth tracking.
+- [?] Exactly how Partition Manager was left after the rename. The owner believes Apply Changes was not chosen; the exit path isn't known. This doesn't change the fix.
+  - A Launcher UX suggestion ("Partition renamed" could say the change is unsaved) isn't tracked. It would rest on an uncertain recollection, and the staged design is deliberate.
 - [?] Whether a partition Launcher creates over stale bytes that happen to be a valid SPIFFS volume would be mounted by MeshCore as-is. Launcher does not erase new data partitions [V], so an old identity could reappear. Not exercised.
 - The robustness fix at the firmware layer remains "Option 2": MeshCore mounting by label and failing closed instead of silently formatting. This read is the first hardware evidence for why it matters.
