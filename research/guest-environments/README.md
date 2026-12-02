@@ -20,7 +20,8 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `models/deep_runs.py` | The slower runs behind the findings' results table (about two minutes) |
 | `models/premise_r_runs.py` | The slower runs behind [designing out premise R](#designing-out-premise-r-g1c) (about seven minutes) |
 | `models/slot_study.py` | The runs behind the [G1c slot study](#g1c-slot-study-owner-adopted-baseline-8-slots) (about fourteen minutes) |
-| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 7 s), run in CI |
+| `models/preferred_config.py` | The runs behind the [preferred research configuration](#preferred-research-configuration-8--1-reserve-rotation) (about fifteen minutes) |
+| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 8 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
 ## Provenance
@@ -29,20 +30,21 @@ These are the host-side models behind the guest-environment research for M5Launc
 |---|---|
 | Research date | 2026-12-01 (B8 v3 review, issue #9) |
 | Written by | The lab's agent, for the owner. The docstring's `.project-plans/research/…` path is the local, git-ignored research note; its durable findings are in `docs/research/` |
-| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). G1c runs and the byte-identity checks: CPython 3.12.15 (`uv run --no-project --python 3.12`). Slot study and its byte-identity checks: CPython 3.15.2. Standard library only |
-| Determinism | The exhaustive search order doesn't depend on hash order. Random runs use fixed seeds (`random_runs(seed=1)` in the CLI). Repeated runs and both Python versions gave identical output |
+| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). G1c runs and the byte-identity checks: CPython 3.12.15 (`uv run --no-project --python 3.12`). Slot study and its byte-identity checks: CPython 3.15.2. Preferred configuration (2026-12-01) and its byte-identity checks: CPython 3.15.2; regression tests also under CPython 3.12.15 via uv 0.13.10 (`--offline`), as in CI. Standard library only |
+| Determinism | The exhaustive search order doesn't depend on hash order. Random runs use fixed seeds (`random_runs(seed=1)` in the CLI; `seed=7` in `deep_runs.py`, `premise_r_runs.py`, `slot_study.py` and `preferred_config.py`). Repeated runs and both Python versions gave identical output |
 
 ### Original files and hashes
 
-| File | Original SHA-256 (research cache) | Tracked baseline | After hardening (#27) | After G1c (#30) | Tracked now (after the slot study) |
-|---|---|---|---|---|---|
-| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` | `7fc1431e693f56dbd1e8b5f4bfc9f73110f86955971823dfc15706f8b75efcfd` | `bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf` |
-| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) | unchanged | unchanged |
-| `premise_r_runs.py` | — (new) | — | — | `ccc9da21f6b0cfcff8bff3e8beffa47f0354b0bdd3fa73b30efa3b03226ef9dc` | unchanged |
-| `slot_study.py` | — (new) | — | — | — | `2b0f9fa95098b95f3fbbb9c84a7b4a4d502adb3a3f6369acb46f43ca48130914` |
+| File | Original SHA-256 (research cache) | Tracked baseline | After hardening (#27) | After G1c (#30) | After the slot study (#31) | Tracked now (after the preferred configuration) |
+|---|---|---|---|---|---|---|
+| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` | `7fc1431e693f56dbd1e8b5f4bfc9f73110f86955971823dfc15706f8b75efcfd` | `bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf` | `1247d29971801f984550afafd4adb78f2fb9a43b908f7ffab7ad70f600a55a84` |
+| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) | unchanged | unchanged | unchanged |
+| `premise_r_runs.py` | — (new) | — | — | `ccc9da21f6b0cfcff8bff3e8beffa47f0354b0bdd3fa73b30efa3b03226ef9dc` | unchanged | unchanged |
+| `slot_study.py` | — (new) | — | — | — | `2b0f9fa95098b95f3fbbb9c84a7b4a4d502adb3a3f6369acb46f43ca48130914` | unchanged |
+| `preferred_config.py` | — (new) | — | — | — | — | `334e79a19b94661b20b5867090ed4aa7c125143fd8e7fbe248820d99c73f6cd2` |
 
 - **Privacy review before committing:** no keys, MACs, device data, image digests, private folder names or absolute paths. The only path is the repo-relative reference to the local note. **No sanitization was needed.**
-- **Later commits** change `txn_model.py` (hardening, then G1c); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get any earlier revision back: the baseline is the commit that added this README. G1c's defaults keep every earlier result reproducible from the current model.
+- **Later commits** change `txn_model.py` (hardening, G1c, the slot study, then the preferred configuration); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get any earlier revision back: the baseline is the commit that added this README. G1c's defaults keep every earlier result reproducible from the current model.
 
 ### Upstream revisions the models abstract
 
@@ -69,6 +71,7 @@ python3 -I crypto_model.py
   - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about two minutes; timings go to stderr);
   - `python3 -I premise_r_runs.py > ../results/premise-r-runs.txt` (about seven minutes; timings go to stderr);
   - `python3 -I slot_study.py > ../results/slot-study.txt` (about fourteen minutes; timings go to stderr);
+  - `python3 -I preferred_config.py > ../results/preferred-config.txt` (about fifteen minutes; timings go to stderr);
   - `python3 -I crypto_model.py > ../results/crypto.txt`.
 - Suites are `baseline`, `keyboot`, `mutants`, `hardening`, `livelock` and `random`.
 - **Regression checks,** from the repository root: `python3 -m unittest discover -s research/guest-environments/tests -v`.
@@ -341,6 +344,7 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
   - erasing the oldest record to make room (mutant `reclaim_valid`, killed);
   - writing back an old copy of the record store.
 - **If the reserve is used up,** the device stays in the checked stopped state. The only remaining path is outside the protocol: a host full-image restore, an explicit owner decision that can lose writes made since that image.
+- The combination with rotation, interrupted reserve writes, re-arming and the no-reserve state are modelled in the [preferred configuration](#preferred-research-configuration-8--1-reserve-rotation) section below.
 
 **Log-structured packing** (`per_sector=E`: K sectors of E record entries; ordered by log position):
 - **Correlated faults are modelled explicitly:**
@@ -420,6 +424,80 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
 - no owner branch in `explore()`, or the owner session not marked as one;
 - `random_runs()` never confirming;
 - no `reread` choice in `resolutions()`.
+
+### Preferred research configuration (8 + 1 reserve, rotation)
+
+**Owner decision, 2026-12-01:** protocol G1c (firm by copy, never re-program a record); **8** independently erasable automatic record slots; **1** owner-confirmed reserve slot; **rotating** allocation across the 8; sector packing kept as a non-default alternative. That is 36 KiB at one 4 KiB erase sector per slot. It is a research baseline, not a production flash layout; a production implementation needs a separate design and implementation authorization.
+
+**Why a separate study.** The slot study ran rotation and the reserve separately: `pick='next'` at 3 and 4 slots, and `reserve` with `pick='first'` at 2 + 2, 3 + 1, and in random runs at 8 + 1. It reached owner checkpoints only with 2–3 automatic slots. Nothing ran `Cfg(slots=8, reserve=1, pick='next')`, and the reserve's behaviour after an interrupted reserve write, after a successful recovery, and with no reserve left was described in prose rather than checked. `models/preferred_config.py` checks it; output in `results/preferred-config.txt`.
+
+**Model changes** (defaults unchanged):
+- **`blank_slot()`:** an owner-confirmed session appends into a reserve slot **only when no ordinary slot is blank**. Found by combining the two variants: under rotation, "the next blank slot after the authoritative one" could be the reserve even after the session's own scrub had freed an ordinary slot. Safety was unaffected, but it spent the reserve needlessly. With `pick='first'` the order was already ordinary-first, so no earlier result changes.
+- **`explore(s0=, mode=)`:** start the exhaustive search from a given state, booted by Launcher (`'L'`) or by any reset (`'O'`, as after a fault). It searches out of a full store without first spending the 7 faults that fill it, which is beyond exhaustive reach at 8 slots.
+- **Earlier results reproduce byte-for-byte** with the changed model (CPython 3.15.2): `--suite all --depth 4`, `deep_runs.py`, `premise_r_runs.py` and `slot_study.py`. All four were first re-run with the unchanged model too, to check PR #31's outputs: identical.
+
+**Provenance:**
+- Run 2026-12-01 with CPython 3.15.2, standard library only, from `models/`: `python3 -I preferred_config.py > ../results/preferred-config.txt`. Deterministic: exhaustive DFS plus random runs with `seed=7`. Wall time 942 s on the author's machine, alongside other model runs; per-section timings go to stderr.
+- SHA-256: `preferred_config.py` `334e79a19b94661b20b5867090ed4aa7c125143fd8e7fbe248820d99c73f6cd2`; `txn_model.py` `1247d29971801f984550afafd4adb78f2fb9a43b908f7ffab7ad70f600a55a84`; output `results/preferred-config.txt` `3b5b0a9bfeb3d0c8ebaa1aa977685f138f14f93ecd8f275a0c69cb0a91130614`.
+- Upstream revisions and datasheet: as for the rest of the models (tables above; GD25Q64C Rev 3.0 for the endurance and timing figures).
+
+**Results** [model; premise R dropped throughout; "conservative" adds torn record erases and one unreadable generation]:
+
+| Check | Result |
+|---|---|
+| Exhaustive from a fresh store, marginal programs, to 6 faults | 270,446 nodes; **no safety violations**; no stop |
+| Exhaustive, conservative, to 5 faults | 571,791 nodes; **no safety violations**; no stop |
+| 100k random storms, ≤ 12 faults, 4 intents, seed 7, conservative | 80,563 ok; 10,067 and 9,370 safe refusals (SD absent, target unreadable); **0 not converged, 0 owner confirmations** |
+| 2 + 1 and 3 + 1, rotation, conservative, exhaustive to 4 faults | 332,314 / 218,677 nodes; **no safety violations**; owner checkpoints reached; first unresolved stop at **2 / 3 faults = S + V − 1** |
+| Out of a full 8 + 1 store (7 torn copies), any reset: to 2 more faults; conservative, to 1 | 181,936 / 31,734 nodes; **no safety violations**; an unresolved stop after 1 more fault |
+| Out of a full 2 + 1 / 3 + 1 store, conservative, any reset, to 3 more faults | 124,748 / 211,034 nodes; **no safety violations** |
+| Constructive witness at 8 + 1 | 7 torn copies stop the automatic protocol; a torn reserve copy that reads valid leaves both sessions stopped: **8 = S + V − 1 faults** |
+| Livelock (power cut every k operations) | k ≥ 6, unchanged |
+
+- **The exact bound 8 at this size is inferred** [I]: exhaustive search excludes any stop below 7 faults (to 6), witnesses reach 7 (a checkpoint) and 8 (unresolved), and the small analogues match S + V − 1 exhaustively.
+- **Modelled erase frequency** (48 uninterrupted switches): 0.75 erases per switch on each of the 8 ordinary sectors, **0** on the reserve (8 + 1 first blank: 3.00 on two sectors). An owner recovery adds 2 reserve erases (before its program, and the cleanup that re-arms it). In the same model each switch also issues, outside the record store: 1 erase of the guest slot's sector 0 and 1 program of it, 1 rewrite of each image unit, of `data` and of `nvs`, 2 magic-byte programs and 0.98 SD captures. These are counts of modelled operations, not endurance.
+- **Recovery cost, the same as in the slot study:** after one interruption anywhere in a switch (conservative), 1 session, ≤ 7 record erases, 3 programs, 18 flash operations; the worst cleanup before a stop (after S − 2 torn copies) erases 8 record sectors, none of them the reserve.
+
+**The reserve, question by question** [model]:
+
+1. **Initiation.** A full store (7 torn copies that read valid, enable pending) stops the automatic session with no flash operation and the state unchanged; every later boot (all resets, all reads) is checked safe. Over all 256 reads of that state, the next session stops in only 1; it continues after scrubbing a copy that reads invalid in 127 and finds the device stable in 128. The owner-confirmed session then runs `erase-lra8 prog-lra8 gc-lra0 … gc-lra7 magic:=E9` and leaves only the reserve holding a record.
+2. **Interrupted reserve write** (torn erases modelled; next boot with every torn record reading valid):
+
+   | Interrupted at | Next boot |
+   |---|---|
+   | `erase-lra8` (crash or torn); `prog-lra8` crash before, or torn so the copy reads invalid | automatic stop; the owner may confirm again |
+   | `prog-lra8` torn so the copy reads valid | unresolved: both sessions stop, writing nothing |
+   | `gc-lra0` (crash before, or torn): copy complete, no cleanup erase finished | unresolved |
+   | `gc-lra1` onwards, `magic:=E9` | automatic sessions continue |
+
+   Every boot from every one of these states is safe.
+3. **Re-arming.** No separate step: the next completed record program's cleanup erases the reserve. On the next switch: `erase-lra0 prog-lra0:LEAVINGB->A gc-lra8`. Until then a storm that fills all 8 ordinary slots (8 torn records) leaves both sessions stopped with no reserve left: still 8 faults, but with no usable checkpoint before the last. From the recovered state of the small analogues, the first unresolved stop is at S faults (2 + 1: 2; 3 + 1: 3). Re-arming inside the owner session is not modelled.
+4. **No usable reserve.** Both sessions stop with no flash operation, and every boot is checked safe. Over all 512 reads of the consumed store, the next session continues in 510; in 1 the reserve's torn copy reads invalid, is scrubbed, and the owner may confirm again; in 1 it stays stopped. Beyond that only a host full-image restore remains, outside the protocol and not modelled.
+
+**Regression tests** (`PreferredConfiguration`, 8 tests, about 1.3 s; the suite goes from 50 to 58):
+- rotation spreads erases evenly over the 8 ordinary slots (6 each over 8 switches) and never erases the reserve;
+- initiation: a full store stops with no write, every boot is safe, only the owner-confirmed session uses the reserve, with the exact operations above;
+- an owner session takes an ordinary slot its own scrub freed and keeps the reserve (the fix);
+- every crash point and torn outcome of the reserve write, classified as in the table, every boot safe, and a stopped owner session writes nothing;
+- re-arming by the next switch's cleanup;
+- no usable reserve, reached both ways (consumed reserve; a storm before re-arming): both sessions stop with no write, every boot is safe, and the stop clears when a torn copy later reads invalid, including the reserve's own;
+- 2 + 1 and 3 + 1 with rotation and torn erases, exhaustive to S faults: owner checkpoints reached, no safety violations, first unresolved stop at exactly S + V − 1;
+- out of a full 3 + 1 store, conservative, any reset: with no further fault the owner resolves every stop; one more fault can leave an unresolved stop; no safety violations; starting with any reset explores more than starting in Launcher.
+
+**Targeted mutation checks** (scratch copies, full suite): **8 of 8 killed**:
+- the pre-fix owner rule (reserve first under rotation);
+- automatic sessions allowed into the reserve;
+- the owner session never falling back to the reserve;
+- `explore()` ignoring `s0`; ignoring `mode`;
+- cleanup never erasing the reserve (no re-arm);
+- scrub never touching the reserve;
+- rotation off.
+
+**Limits:**
+- G1c's premises still apply unchanged (see [What G1c still requires](#g1c-slot-study-owner-adopted-baseline-8-slots)); none is established by these runs.
+- The owner's investigation, the confirmation UI and its authentication are not modelled. Owner-confirmed sessions are interrupted like any other, so no result depends on the investigation succeeding, and none shows recovery from a hardware fault outside the premises.
+- After a stop that a Launcher session reached by scrubbing, a guest boot is checked (`check_stopped()`) but the sessions after it are not explored; the searches that start out of a full store with any reset cover the main case.
+- Faults still land only between Launcher's flash operations.
 
 ### Review item 3: SD durability (assumption kept, not modelled)
 
