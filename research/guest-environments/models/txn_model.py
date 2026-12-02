@@ -29,6 +29,19 @@ never re-programs a written record: it scrubs, then appends a copy with seq+1 to
 slot that is neither the authoritative one nor the newest other valid record
 (needs slots >= 3).  Defaults keep every earlier result byte-identical.
 
+Slot study (2026-12-01, owner-adopted G1c with an 8-slot research baseline), all
+G1c-only and off by default:
+  per_sector=E  log-structured packing: E record entries share one erase sector
+                (slots = sectors x E).  Erases work on whole sectors, and a torn
+                erase leaves every record in that sector marginal (correlated).
+  disturb       a torn entry program may also leave every other record in the
+                same sector marginal (program disturb; correlated).
+  reserve=V     V extra slots that only an owner-confirmed session may append into.
+  pick='next'   rotate appends through the blank slots (wear levelling).
+  reread        a session may re-read the store; a record that reads differently
+                is torn, so a non-authoritative one is scrubbed.  Nondeterministic
+                per session: the re-read may also detect nothing.
+
 Invariants:
   INV1  a guest only executes a complete image on its own data lineage
   INV2  (P) a guest only executes while the authoritative record is ACTIVE/LEAVING
@@ -64,7 +77,8 @@ class Cfg:
     def __init__(self, proto='P', keyboot='stock', resident=False, otadata='G',
                  weak=False, nb=2, unstable=True, mutants=(), sd_faults=True,
                  corrupt_mid=False, gen_corrupt=False, store_seq_rule=False,
-                 gen_rot=0, erase_torn=False, reprogram_torn='none', slots=2, firm='rp'):
+                 gen_rot=0, erase_torn=False, reprogram_torn='none', slots=2, firm='rp',
+                 per_sector=1, disturb=False, reserve=0, pick='first', reread=False):
         self.proto = proto
         self.keyboot = keyboot          # 'stock' | 'B1' | 'B1p'
         self.resident = resident
@@ -91,6 +105,15 @@ class Cfg:
         assert firm in ('rp', 'copy') and slots >= 2
         self.slots = slots
         self.firm = firm
+        # Slot-study variants (see the header); every one is G1c-only.
+        assert per_sector >= 1 and slots % per_sector == 0 and pick in ('first', 'next')
+        assert firm == 'copy' or (per_sector, disturb, reserve, pick, reread) == (1, False, 0, 'first', False)
+        assert reserve == 0 or per_sector == 1
+        self.per_sector = per_sector
+        self.disturb = disturb
+        self.reserve = reserve
+        self.pick = pick
+        self.reread = reread
 
     def mut(self, name):
         return name in self.mutants
@@ -104,7 +127,12 @@ class Cfg:
         return (f'{self.proto}/kb={self.keyboot}/res={int(self.resident)}{self.otadata}'
                 f'/weak={int(self.weak)}/nb={self.nb}/unst={int(self.unstable)}/mut={m}'
                 + (f'/faults={",".join(extra)}' if extra else '')
-                + (f'/records={self.firm}x{self.slots}' if (self.firm, self.slots) != ('rp', 2) else ''))
+                + (f'/records={self.firm}x{self.slots}' if (self.firm, self.slots) != ('rp', 2) else '')
+                + (f'/pack={self.slots // self.per_sector}x{self.per_sector}' if self.per_sector > 1 else '')
+                + ('/disturb' if self.disturb else '')
+                + (f'/reserve={self.reserve}' if self.reserve else '')
+                + ('/pick=next' if self.pick == 'next' else '')
+                + ('/reread' if self.reread else ''))
 
 
 class ModelViolation(Exception):
@@ -139,6 +167,47 @@ def slot_erase_torn(cfg, slot):
     return (lambda s: set_lra(s, slot, marginal(s.lra[slot])),)
 
 
+def sector_of(cfg, i):
+    return i // cfg.per_sector
+
+
+def sector_slots(cfg, k):
+    return range(k * cfg.per_sector, (k + 1) * cfg.per_sector)
+
+
+def n_sectors(s, cfg):
+    return len(s.lra) // cfg.per_sector
+
+
+def erase_sector(s, cfg, k):
+    lra = list(s.lra)
+    for i in sector_slots(cfg, k):
+        lra[i] = None
+    return upd(s, lra=tuple(lra))
+
+
+def sector_erase_torn(cfg, k):
+    """Packing: an interrupted sector erase leaves every record in it marginal."""
+    if not (cfg.erase_torn and cfg.unstable):
+        return ()
+
+    def torn(s):
+        lra = list(s.lra)
+        for i in sector_slots(cfg, k):
+            lra[i] = marginal(lra[i])
+        return upd(s, lra=tuple(lra))
+    return (torn,)
+
+
+def disturb_sector(s, cfg, slot):
+    """Program disturb: every other record in `slot`'s sector becomes marginal."""
+    lra = list(s.lra)
+    for i in sector_slots(cfg, sector_of(cfg, slot)):
+        if i != slot:
+            lra[i] = marginal(lra[i])
+    return upd(s, lra=tuple(lra))
+
+
 def head(s, env):
     return dict(s.heads).get(env)
 
@@ -162,7 +231,7 @@ def initial_state(cfg):
     # gen_corrupt: B's only generation is unreadable from the start, so B's data is
     # already lost to the media fault; INV3 tracks only B's later writes.
     return S(magic='E9', hdr='A', body=('A',) * cfg.nb, data=a0, nvs=a0,
-             lra=(rec,) + (None,) * (cfg.slots - 1), sdp=True, gens=frozenset({ga, gb}),
+             lra=(rec,) + (None,) * (cfg.slots + cfg.reserve - 1), sdp=True, gens=frozenset({ga, gb}),
              heads=(('A', ga.gid), ('B', gb.gid)),
              ghost=(('A', (a0, a0)), ('B', None if cfg.gen_corrupt else (b0, b0))), ver=1, sdseq=1,
              corrupt=frozenset({gb.gid}) if cfg.gen_corrupt else frozenset())
@@ -240,10 +309,12 @@ def valid_guest(s, cfg, res):
     return None
 
 
-def resolutions(s):
+def resolutions(s, cfg=None):
     items = [('lra', i) for i in range(len(s.lra)) if s.lra[i] is not None and s.lra[i][0] == 'U']
     if isinstance(s.magic, tuple):
         items.append('magic')
+    if cfg is not None and cfg.reread and any(k != 'magic' for k in items):
+        items.append('reread')      # does this session's re-read expose the torn records?
     for combo in itertools.product((True, False), repeat=len(items)):
         yield dict(zip(items, combo))
 
@@ -345,8 +416,9 @@ def op_part(part, content):
 # ---------------------------------------------------------------- Launcher context
 
 class Ctx:
-    def __init__(self, s, cfg, res, intent):
+    def __init__(self, s, cfg, res, intent, owner=False):
         self.s, self.cfg, self.res, self.intent = s, cfg, res, intent
+        self.owner = owner          # the owner confirmed using a reserve slot (G1c reserve)
         self.R, self.slot = authoritative(s, res, cfg)
         self.seq = self.R.seq if self.R else 0
 
@@ -363,14 +435,40 @@ def pick_slot(ctx):
     return sorted((i for i in range(len(ctx.s.lra)) if i != ctx.slot), key=key)[0]
 
 
+def torn_seen(ctx, i):
+    """reread: this session's re-read exposed slot i as torn (it read both ways).
+
+    Safe by premise 1: a record whose program completed always reads valid, so a
+    record that ever reads invalid was never solid.  Mutant reread_any also treats a
+    solid record as torn."""
+    if not (ctx.cfg.reread and ctx.res.get('reread')):
+        return False
+    v = ctx.s.lra[i]
+    return v is not None and (v[0] == 'U' or ctx.cfg.mut('reread_any'))
+
+
 def scrub_others(ctx):
     """G1c scrub: erase every non-authoritative slot that holds something but does not
     read valid (it may hold a marginal record with a higher seq), before any record
     is appended.  Always safe: a record whose program completed always reads valid,
     so only torn records are scrubbed.  A real implementation erases every non-blank
-    slot that fails its CRC; erasing a truly blank slot changes nothing."""
+    slot that fails its CRC; erasing a truly blank slot changes nothing.
+
+    Packing: only whole sectors can be erased, so a sector other than the
+    authoritative one is scrubbed only if every record in it is torn."""
+    cfg = ctx.cfg
+    if cfg.per_sector > 1:
+        own = sector_of(cfg, ctx.slot)
+        for k in range(n_sectors(ctx.s, cfg)):
+            held = [i for i in sector_slots(cfg, k) if ctx.s.lra[i] is not None]
+            if k == own or not held:
+                continue
+            if cfg.mut('scrub_any_sector') or all(
+                    rd_slot(ctx.s, i, ctx.res) is None or torn_seen(ctx, i) for i in held):
+                yield Op(f'scrub-sec{k}', lambda s, k=k: erase_sector(s, cfg, k), sector_erase_torn(cfg, k))
+        return
     for i in range(len(ctx.s.lra)):
-        if i != ctx.slot and ctx.s.lra[i] is not None and rd_slot(ctx.s, i, ctx.res) is None:
+        if i != ctx.slot and ctx.s.lra[i] is not None and (rd_slot(ctx.s, i, ctx.res) is None or torn_seen(ctx, i)):
             yield Op(f'scrub-lra{i}', lambda s, i=i: set_lra(s, i, None), slot_erase_torn(ctx.cfg, i))
 
 
@@ -385,12 +483,39 @@ def blank_slot(ctx):
     decisions" rule was tried and never fired; see the README).  Mutant reclaim_valid
     overwrites the oldest valid record instead of stopping.
     """
-    others = [i for i in range(len(ctx.s.lra)) if i != ctx.slot]
-    blanks = [i for i in others if ctx.s.lra[i] is None]
+    cfg, n = ctx.cfg, len(ctx.s.lra)
+    others = [i for i in range(n) if i != ctx.slot]
+    if cfg.per_sector > 1:
+        return blank_entry(ctx)
+    # reserve: automatic sessions never append into the last `reserve` slots.
+    usable = n if (ctx.owner and not cfg.mut('reserve_unused')) or cfg.mut('reserve_auto') else n - cfg.reserve
+    blanks = [i for i in others if ctx.s.lra[i] is None and i < usable]
     if blanks:
+        if cfg.pick == 'next':      # the next blank slot after the authoritative one
+            return min(blanks, key=lambda i: (i - ctx.slot) % n)
         return blanks[0]
     if ctx.cfg.mut('reclaim_valid'):
         return min(others, key=lambda i: getattr(rd_slot(ctx.s, i, ctx.res), 'seq', -1))
+    return None
+
+
+def blank_entry(ctx):
+    """Packing target: a blank entry.
+
+    Without program disturb, prefer the authoritative record's own sector (log
+    order), then any other sector.  With disturb, a torn program could degrade every
+    record sharing the sector, so only a sector that holds no record at all is
+    eligible: in practice one record per sector.  Mutant same_sector_append ignores
+    that.  Returns None when nothing is eligible (the caller stops safely)."""
+    cfg, lra = ctx.cfg, ctx.s.lra
+    own = sector_of(cfg, ctx.slot)
+    order = [own] + [k for k in range(n_sectors(ctx.s, cfg)) if k != own]
+    for k in order:
+        if cfg.disturb and not cfg.mut('same_sector_append') and any(lra[i] is not None for i in sector_slots(cfg, k)):
+            continue
+        for i in sector_slots(cfg, k):
+            if lra[i] is None:
+                return i
     return None
 
 
@@ -398,7 +523,18 @@ def collect(ctx):
     """G1c garbage collection, only after a record has just been programmed completely
     in this session: that record is solid and has the highest seq, so every other
     slot is superseded.  A torn erase leaves an older record marginal (lower seq),
-    which a later session scrubs once it reads invalid.  Mutant no_gc skips it."""
+    which a later session scrubs once it reads invalid.  Mutant no_gc skips it.
+
+    Packing: erase every other sector that holds anything.  The new record's own
+    sector keeps its older (superseded) entries: they cannot be erased without it."""
+    cfg = ctx.cfg
+    if cfg.per_sector > 1:
+        own = sector_of(cfg, ctx.slot)
+        for k in range(n_sectors(ctx.s, cfg)):
+            # Mutant gc_own_sector also erases the new record's own sector.
+            if (k != own or cfg.mut('gc_own_sector')) and any(ctx.s.lra[i] is not None for i in sector_slots(cfg, k)):
+                yield Op(f'gc-sec{k}', lambda s, k=k: erase_sector(s, cfg, k), sector_erase_torn(cfg, k))
+        return
     for i in range(len(ctx.s.lra)):
         if i != ctx.slot and ctx.s.lra[i] is not None:
             yield Op(f'gc-lra{i}', lambda s, i=i: set_lra(s, i, None), slot_erase_torn(ctx.cfg, i))
@@ -413,7 +549,14 @@ def write_record(ctx, rec, firm=False):
     new decision, so INV4 (a decision-time check) does not apply; G3c handles rot.
     """
     cfg = ctx.cfg
-    r = rec._replace(seq=ctx.seq + 1, store_seq=ctx.s.sdseq)
+    seq = ctx.seq + 1
+    if cfg.per_sector > 1 and not cfg.mut('pack_seq_readable'):
+        # Packing orders records by log position.  A torn entry that shares a sector
+        # with valid records cannot be scrubbed, so it may still read valid later: a
+        # new entry must order after every occupied entry, readable or not.  Mutant
+        # pack_seq_readable keeps G1c's "authoritative seq + 1", which can tie.
+        seq = max([ctx.seq] + [(v[1] if v[0] == 'U' else v).seq for v in ctx.s.lra if v is not None]) + 1
+    r = rec._replace(seq=seq, store_seq=ctx.s.sdseq)
     if not firm and r.state == 'STAGING' and r.tgt != r.env and r.gen in ctx.s.corrupt:
         # INV4: once STAGING(E@g'->T) is durable, E's data may be overwritten, so the
         # recorded copy must be readable *now* (checked here, at decision time).  A
@@ -427,10 +570,18 @@ def write_record(ctx, rec, firm=False):
             raise SafeStop('wait:no-blank-record-slot')
     else:
         slot = pick_slot(ctx)
-    yield Op(f'erase-lra{slot}', lambda s: set_lra(s, slot, None), slot_erase_torn(cfg, slot))
+    if cfg.per_sector == 1:
+        yield Op(f'erase-lra{slot}', lambda s: set_lra(s, slot, None), slot_erase_torn(cfg, slot))
+    elif all(ctx.s.lra[i] is None for i in sector_slots(cfg, sector_of(cfg, slot))):
+        # Packing: erase a sector before its first entry (entries cannot be erased alone).
+        k = sector_of(cfg, slot)
+        yield Op(f'erase-sec{k}', lambda s: erase_sector(s, cfg, k), sector_erase_torn(cfg, k))
     torn = [lambda s: set_lra(s, slot, None)]
     if cfg.unstable:
         torn.append(lambda s: set_lra(s, slot, ('U', r)))
+        if cfg.disturb and cfg.per_sector > 1:
+            torn.append(lambda s: disturb_sector(set_lra(s, slot, None), cfg, slot))
+            torn.append(lambda s: disturb_sector(set_lra(s, slot, ('U', r)), cfg, slot))
     yield Op(f'prog-lra{slot}:{r.state}{r.env or ""}->{r.tgt or ""}', lambda s: set_lra(s, slot, r), torn)
     ctx.slot, ctx.seq, ctx.R = slot, r.seq, r
     if cfg.firm == 'copy' and not cfg.mut('no_gc'):
@@ -739,8 +890,8 @@ def stage_D(ctx):
 
 # ---------------------------------------------------------------- harness
 
-def run_session(s, cfg, res, intent, max_ops=400):
-    ctx = Ctx(s, cfg, res, intent)
+def run_session(s, cfg, res, intent, max_ops=400, owner=False):
+    ctx = Ctx(s, cfg, res, intent, owner)
     gen = (session_P if cfg.proto == 'P' else session_D)(ctx)
     trace = []
     try:
@@ -814,7 +965,7 @@ def resident_run(s, cfg, res):
 def check_stopped(s, cfg, obs):
     """Invariants for every boot out of a state Launcher stopped in (G1c wait)."""
     for reset in ('L', 'O'):
-        for res in resolutions(s):
+        for res in resolutions(s, cfg):
             tgt = keyboot(s, cfg, reset, res)
             if tgt == 'R':
                 v = resident_run(s, cfg, res)
@@ -863,8 +1014,8 @@ def explore(cfg, intents=('B', 'A'), depth=2, max_nodes=3_000_000, stop_first=Tr
         if v:
             violation(v, tr)
             continue
-        for reset in (('L',) if mode == 'L' else ('L', 'O')):
-            for res in resolutions(s):
+        for reset in (('L',) if mode in ('L', 'Own') else ('L', 'O')):
+            for res in resolutions(s, cfg):
                 tgt = keyboot(s, cfg, reset, res)
                 rtag = f'reset={reset}' + (f' res={res}' if res else '')
                 if tgt == 'R':
@@ -884,8 +1035,12 @@ def explore(cfg, intents=('B', 'A'), depth=2, max_nodes=3_000_000, stop_first=Tr
                 sd_variants = (False, True) if (cfg.sd_faults and d > 0) else (False,)
                 for sd_out in sd_variants:
                     s_in = upd(s, sdp=False) if sd_out else s
-                    trace, s_end, status = run_session(s_in, cfg, res, intents[ii])
-                    ltag = rtag + ' -> Launcher' + (' [SD absent]' if sd_out else '')
+                    owner = mode == 'Own'
+                    if owner:
+                        trace, s_end, status = run_session(s_in, cfg, res, intents[ii], owner=True)
+                    else:
+                        trace, s_end, status = run_session(s_in, cfg, res, intents[ii])
+                    ltag = rtag + (' -> Launcher (owner-confirmed reserve)' if owner else ' -> Launcher') + (' [SD absent]' if sd_out else '')
                     if d > 0:
                         for i, (sb, op) in enumerate(trace):
                             variants = [('crash-before', None)] + [(f'torn#{k}', f) for k, f in enumerate(op.torn)]
@@ -922,6 +1077,18 @@ def explore(cfg, intents=('B', 'A'), depth=2, max_nodes=3_000_000, stop_first=Tr
                             stack.append((s2, ii + 1, d, 'L', tr + (step, f'{intents[ii]} used; user asks for {intents[ii + 1]}')))
                         else:
                             outcomes['converged'] += 1
+                        continue
+                    if status.startswith('wait:') and cfg.reserve and not owner:
+                        # Owner checkpoint (G1c reserve): the automatic protocol stopped.
+                        # Check every later boot, then let the owner confirm a session
+                        # that may use the reserve slots (and retry if flash changed).
+                        outcomes['owner-checkpoint'] += 1
+                        v = check_stopped(s_end, cfg, obs)
+                        if v:
+                            violation(v, tr + (step, 'later boot'))
+                        stack.append((s_end, ii, d, 'Own', tr + (step, 'owner confirms a reserve slot')))
+                        if s_end != s:
+                            stack.append((s_end, ii, d, 'L', tr + (step,)))
                         continue
                     if status.startswith('refused') or status.startswith('recovery') or status.startswith('wait'):
                         r, _ = authoritative(s_end, res, cfg)
@@ -973,6 +1140,7 @@ def random_runs(cfg, n_runs, max_faults, seed=1):
         intents = [rng.choice(ENVS) for _ in range(4)]
         ii, faults, tr = 0, 0, []
         mode = 'L'
+        owner = False
         for _step in range(200):
             v = check_inv3(s)
             if v:
@@ -980,7 +1148,7 @@ def random_runs(cfg, n_runs, max_faults, seed=1):
                 example.setdefault(v, (run, tr[-12:]))
                 break
             reset = 'L' if mode == 'L' else rng.choice('LO')
-            res = rng.choice(list(resolutions(s)))
+            res = rng.choice(list(resolutions(s, cfg)))
             tgt = keyboot(s, cfg, reset, res)
             if tgt == 'R':
                 v = resident_run(s, cfg, res)
@@ -1001,7 +1169,12 @@ def random_runs(cfg, n_runs, max_faults, seed=1):
                 continue
             sd_out = cfg.sd_faults and faults < max_faults and rng.random() < 0.05
             s_in = upd(s, sdp=False) if sd_out else s
-            trace, s_end, status = run_session(s_in, cfg, res, intents[ii])
+            if owner:
+                trace, s_end, status = run_session(s_in, cfg, res, intents[ii], owner=True)
+                bad['owner-confirmed'] += 1
+                owner = False
+            else:
+                trace, s_end, status = run_session(s_in, cfg, res, intents[ii])
             if faults < max_faults and trace and rng.random() < 0.7:
                 i = rng.randrange(len(trace))
                 sb, op = trace[i]
@@ -1039,6 +1212,8 @@ def random_runs(cfg, n_runs, max_faults, seed=1):
                 break
             else:
                 mode = 'L'
+                if status.startswith('wait:') and cfg.reserve:
+                    owner = True      # the owner confirms a reserve-slot session
         else:
             bad['did-not-converge'] += 1
     return bad, example
