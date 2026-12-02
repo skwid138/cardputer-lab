@@ -37,6 +37,14 @@ _Avoid_: Meshtastic (a different, non-interoperable mesh)
 `bmorcelli/Launcher` (M5Launcher), the on-device manager that installs firmwares from SD into flash and switches between them.
 _Avoid_: bootloader (Launcher ships one, but is not one), LauncherHub (its online catalog), M5Burner (M5Stack's desktop flasher)
 
+**Resident**:
+The firmware that stays installed under Launcher and keeps its own data partition while guests come and go; today zbruceli MeshCore with `mcdata`.
+_Avoid_: host, main app
+
+**Guest**:
+A firmware installed next to the resident in a Launcher app slot and swapped in and out from SD.
+_Avoid_: guest environment (the staged app-plus-data design in the B8 research), app (too vague)
+
 **Release binary**:
 A firmware file published by its upstream project, identified by version and digest.
 _Avoid_: firmware dump, a download of unknown origin (M5Burner/LauncherHub entries are sometimes dumps)
