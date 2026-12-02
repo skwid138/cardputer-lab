@@ -100,7 +100,7 @@ class Policy:
                  disable='oracle', skip='oracle', check='crc32', rec_chunk=64, faults='abstract',
                  rec_erase_faults=None, reads='corr', sd_faults=True, gen_rot=0, sd_revert=0,
                  gid='unique', mutants=(), phys_block=0, rec_base=REC0, rec_stride=SECTOR,
-                 recover_blank='off'):
+                 recover_blank='off', sd_barrier=False, kill_hash=False, g3c_absent=False):
         assert blank in ('oracle', 'ff', 'gc-all', 'scrub-all', 'erase-all') and pick in ('first', 'next')
         assert disable in ('oracle', 'always', 'read-check') and skip in ('oracle', 'content', 'never')
         assert reads in ('corr', 'thresh', 'bit') and gid in ('unique', 'sd-counter')
@@ -116,6 +116,7 @@ class Policy:
         self.phys_block, self.rec_base, self.rec_stride = phys_block, rec_base, rec_stride
         assert recover_blank in ('off', 'abnormal', 'always')
         self.recover_blank = recover_blank
+        self.sd_barrier, self.kill_hash, self.g3c_absent = sd_barrier, kill_hash, g3c_absent
 
     @property
     def n(self):
@@ -135,6 +136,9 @@ class Policy:
         parts += [f'phys_block={self.phys_block // 1024}K'] if self.phys_block else []
         parts += [f'rec_stride={self.rec_stride // 1024}K'] if self.rec_stride != SECTOR else []
         parts += [f'recover_blank={self.recover_blank}'] if self.recover_blank != 'off' else []
+        parts += ['sd_barrier'] if self.sd_barrier else []
+        parts += ['kill_hash'] if self.kill_hash else []
+        parts += ['g3c_absent'] if self.g3c_absent else []
         return '/'.join(parts)
 
 
@@ -679,17 +683,27 @@ def leave(ctx):
     A, B = R.env, R.tgt
     if need_disable(ctx):
         yield Op('magic:=00', [('prog', S0, b'\x00')])
+    if ctx.pol.kill_hash:
+        # Second kill switch in another sector: clear the first byte of the appended
+        # SHA-256, so no partial erase of sector 0 can make this image valid again.
+        yield Op('hash:=00', [('prog', BODY + (ctx.pol.nb - 1) * SECTOR + 64, b'\x00')])
     if not ctx.sd_present():
         return 'wait-sd'
     cur = live(ctx.st.flash, ctx.res)
     gid = find_committed(ctx, A, cur)
+    captured = False
     if gid is None:
         if not (isinstance(cur[0], tuple) and isinstance(cur[1], tuple)):
             return 'recovery:outgoing-data-unreadable'
         gid = yield from capture(ctx, A, cur)
         if gid is None:
             return 'wait-sd'
+        captured = True
     yield from write_record(ctx, Rec(0, 'STAGING', A, gid, B, ctx.head(B), 0))
+    if captured and ctx.pol.sd_barrier:
+        # Durability barrier: never overwrite the outgoing data in the session that
+        # captured it; the next session (after a reset) re-verifies g' first (G3c).
+        return 'pause:sd-durability-barrier'
     return (yield from stage(ctx))
 
 
@@ -699,14 +713,20 @@ def stage(ctx):
         return 'wait-sd'
     c = ctx.committed(R.gen)
     cur = live(fl, ctx.res)
-    if (R.tgt != R.env and c is not None and gen_unreadable(ctx, R.gen)
-            and isinstance(cur[0], tuple) and isinstance(cur[1], tuple) and chash(*cur) == c[1]
+    readable = isinstance(cur[0], tuple) and isinstance(cur[1], tuple)
+    still_live = readable and (chash(*cur) == c[1] if c is not None else
+                               # g3c_absent: the manifest lost g' (SD-REVERT); the live
+                               # data is still wholly the outgoing environment's
+                               pol.g3c_absent and cur[0][0] == R.env and cur[1][0] == R.env)
+    if (R.tgt != R.env and gen_unreadable(ctx, R.gen) and still_live
             and 'no_reverify' not in pol.mutants):
         gid = yield from capture(ctx, R.env, cur)          # G3c
         if gid is None:
             return 'wait-sd'
         yield from write_record(ctx, Rec(0, 'STAGING', R.env, gid, R.tgt, R.tgt_gen, 0))
         R = ctx.R
+        if pol.sd_barrier:
+            return 'pause:sd-durability-barrier'
     g = source(ctx, R.tgt_gen)
     if g is None:
         if (R.env, R.gen) == (R.tgt, R.tgt_gen):
@@ -811,8 +831,6 @@ def guest_run(st, pol, res, env):
     d, n = live(st.flash, res)
     if not (isinstance(d, tuple) and d[0] == env and isinstance(n, tuple) and n[0] == env):
         return None, f'INV1:{env}-ran-on-wrong-or-torn-data'
-    if marginal_cells(st.flash, pol.nb):
-        return None, f'INV1w:{env}-ran-on-marginal-cells'
     r, _ = authoritative(read_store(st.flash, pol, res))
     if not (r and r.state in ('ACTIVE', 'LEAVING') and r.env == env):
         clear = {k: (1 if v == 'leak' else v) for k, v in res.items()}
@@ -822,6 +840,8 @@ def guest_run(st, pol, res, env):
             # anomaly in what this boot reads, not a protocol action.
             return None, f'INV2m:{env}-ran-while-its-record-misread'
         return None, f'INV2:{env}-ran-while-record-{r.state if r else "none"}'
+    if marginal_cells(st.flash, pol.nb):
+        return None, f'INV1w:{env}-ran-on-marginal-cells'
     st = st.copy()
     v = st.ver
     w = (env, v)
@@ -958,7 +978,9 @@ def explore(pol, intents=('B', 'A'), depth=2, max_nodes=2_000_000, stop_first=Tr
 
     while stack:
         s, ii, d, mode, tr = stack.pop()
-        key = (s.key(), ii, d, mode)
+        # The visited set keeps 64-bit hashes, not states, to bound memory.  A collision
+        # (probability about n^2 / 2^64, ~1e-7 at 2M nodes) would only prune one node.
+        key = hash((s.key(), ii, d, mode))
         if key in seen:
             continue
         seen.add(key)
