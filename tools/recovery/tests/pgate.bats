@@ -144,6 +144,24 @@ JSON
   [ ! -e "$P/part-offset.txt" ]
 }
 
+@test "pgate: rehearsal attempt 1's layout (rename never written, one shared spiffs) blocks the write" {
+  # The table read from the device after rehearsal attempt 1 (2026-12-01, #5): the Stage 3
+  # rename to mcdata never reached flash, so Bit Pirate's install reused MeshCore's spiffs.
+  TABLE_JSON='{"version": 1, "passed": true, "partitions": [
+   {"label": "nvs", "type": "data", "subtype": "nvs", "offset": "0x9000", "offset_bytes": 36864, "size_bytes": 20480},
+   {"label": "otadata", "type": "data", "subtype": "ota", "offset": "0xe000", "offset_bytes": 57344, "size_bytes": 8192},
+   {"label": "app0", "type": "app", "subtype": "test", "offset": "0x10000", "offset_bytes": 65536, "size_bytes": 1376256},
+   {"label": "coredump", "type": "data", "subtype": "coredump", "offset": "0x160000", "offset_bytes": 1441792, "size_bytes": 65536},
+   {"label": "meshco", "type": "app", "subtype": "ota_0", "offset": "0x170000", "offset_bytes": 1507328, "size_bytes": 1507328},
+   {"label": "spiffs", "type": "data", "subtype": "spiffs", "offset": "0x2e0000", "offset_bytes": 3014656, "size_bytes": 458752},
+   {"label": "bitpir", "type": "app", "subtype": "ota_1", "offset": "0x350000", "offset_bytes": 3473408, "size_bytes": 4063232}]}'
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/part-offset.txt" ]
+  [[ "$output" == *"'mcdata' must be the first and lowest-offset SPIFFS partition"* ]]
+}
+
 @test "pgate: a target that is not the lowest-offset SPIFFS partition blocks the write" {
   # NULL-label SPIFFS.begin() mounts the lowest-offset SPIFFS partition, so anything else
   # would leave MeshCore reading (and formatting) the wrong partition.
