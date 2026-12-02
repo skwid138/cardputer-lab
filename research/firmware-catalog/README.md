@@ -1,0 +1,86 @@
+# Firmware catalog research: release-image inspection (#6, #9)
+
+The reproducible evidence behind the binary facts in the [firmware compatibility catalog](../../docs/ecosystem/firmware-compatibility.md): app sizes, embedded partition tables, IDF versions, and what M5Launcher 3.0.0 would create for each image beside the resident layout.
+
+- **Status:** research artefact. Not a `cardlab` command and not the #6 manifest; #6 can port the parts it needs.
+- **Data only.** The script reads image bytes. It never executes, flashes or modifies an image, and needs no device.
+- **What a result means:** what Launcher 3.0.0's code *would* do with the image, by emulation of its sizing and placement rules. It is not a hardware observation. One case is cross-checked against the device: Bit Pirate v1.8 as the first guest lands its `spiffs` at 0x730000, as the migration guide expects (`tests/test_inspect_images.py`).
+
+| Path | What |
+|---|---|
+| `inspect_images.py` | Inspector (stdlib only). Its docstring lists the Launcher rules it mirrors, with file references |
+| `tests/test_inspect_images.py` | Regression checks on synthetic images (stdlib `unittest`, well under a second), run in CI |
+| `results/images.json` | The inspector's output for every image in the table below |
+
+## Provenance
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-01 |
+| Launcher rules from | bmorcelli/Launcher `3.0.0` `4b06de691df15b0fe6a9f09f56d1d107bbf32b12`: `src/sd_functions.cpp` (`updateFromSD`, `measureSdEspImage`, `effectiveSdAppSize`), `src/partition_install_layout.cpp`, `src/partition_table_model.cpp` |
+| Resident layout modelled | Launcher 3.0.0's own entries, `meshco` (ota_0, 0x170000 at 0x170000) and `mcdata` (SPIFFS, 0x70000 at 0x2E0000), as in the [migration guide](../../docs/guides/m5launcher-migration.md). "Later guest" adds the `spiffs` (0x70000 at 0x350000) that survives a deleted guest |
+| Python | CPython 3.12.15 (`uv run --no-project --python 3.12`). Standard library only |
+| Determinism | No randomness. The output depends only on the image bytes |
+
+## Images
+
+Downloaded 2026-12-01 (Launcher, zbruceli and Bit Pirate on 2026-11-30, from the migration's pinned set). "Matches" means the local SHA-256 equals the digest the upstream release publishes for the asset. Meshtastic 2.7.26's ADV image sits inside a 170 MB release zip; it was parsed on 2026-11-30 and isn't re-inspected here.
+
+| Image | Firmware (commit) | Source | SHA-256 | Upstream digest |
+|---|---|---|---|---|
+| `Launcher-m5stack-cardputer.bin` | M5Launcher 3.0.0 (`4b06de6`) | GitHub release bmorcelli/Launcher `3.0.0` | `de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee` | matches |
+| `meshcore-cardputer-v0.5.0.bin` | zbruceli MeshCore v0.5.0 (`a06ed3a`) | GitHub release zbruceli/meshcore_cardputer `v0.5.0` | `f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676` | matches |
+| `bit_pirate_18_cardputer-adv.bin` | ESP32 Bit Pirate v1.8 (`8a91778`) | GitHub release geo-tp/ESP32-Bit-Pirate `v1.8` | `822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` | matches |
+| `Bruce-m5stack-cardputer.bin` | Bruce 1.17 (`2b6ba4d`) | GitHub release BruceDevices/firmware `1.17` | `b5609a1f96b07a6de6c3402b4b932467d1147277b6bb1d587ae1780e3f3146c6` | matches |
+| `Bruce-m5stack-cardputer.bin` | Bruce 1.16.1 (`ba519c9`) | GitHub release BruceDevices/firmware `1.16.1` | `e0a06966e601fecdb78470168b423690392f5ca14502a703588d4d14d0722033` | matches |
+| `esp32_marauder_v1_21_0_20261120_m5cardputer_adv.bin` | ESP32 Marauder v1.21.0 (`d9197cf`) | GitHub release justcallmekoko/ESP32Marauder `v1.21.0` | `018968c04f1b23174b8ad0f42fbb50a675a762794a40275243ef8a33c452b78d` | matches |
+| `CARDPUTER_ADV.bin` | MicroHydra v2.6-preview (`efc6202`) | GitHub pre-release echo-lalia/MicroHydra `v2.6-preview` | `2ef98f063470004d8e9a1241e2b4957f4358b266337f8921b21d31a4cda13732` | matches |
+| `ESP32_GENERIC_S3-20260824-v1.29.0.bin` | MicroPython v1.29.0 (`0fd6c57`) | micropython.org download, ESP32_GENERIC_S3 | `1dd9dcd27ba2d6a1cb7f7b49a063f46d3d807d68b0151161233920228285e300` | none published |
+| `Picoware-Cardputer.bin` | Picoware v2.6.0 (`8915fbe`) | repository file jblanked/Picoware `builds/MicroPython/` at the tag | `8f12dcbb238851a2945432afeadc4932d2d115f9de56cd94ddecab21a9a3edc1` | blob hash matches the tree |
+| `uiflow-a61a294-esp32s3-8mb-cardputeradv-v2.5.5-20261118.bin` | UIFlow2 2.5.5 (`a61a294`) | GitHub release m5stack/uiflow-micropython `2.5.5` | `4144d3a24022261f0210fc60b561493a8277fc2688790a7c219176927973147b` | matches |
+| `breezybox_cardputer.bin` | BreezyBox v1.4.1 (`0a168b2`) | GitHub release chrisdiana/breezybox-cardputer `v1.4.1` | `a6f2338fe41f9477abd3dec73780ccf0197e7909e5b835316799f84f18b58248` | matches |
+| `M5Nemo-v3.2.2-M5Cardputer.bin` | NEMO v3.2.2 (`0b8c5c7`) | GitHub release n0xa/m5stick-nemo `v3.2.2` | `90e65f8c83081bd08b64c7343b5b0e6d603f0f04feda17b2985f3278b1a1faac` | matches |
+| `Evil-Cardputer-v1-5-9.bin` | Evil-Cardputer v1.5.9 (`0644df4`) | repository file 7h30th3r0n3/Evil-M5Project `binaries/` (no releases) | `bf6b2718f48bb7f39b95f52f2fe6dd08a1f60b1f3156aeb6057fdb7d82387c5e` | blob hash matches the tree |
+| `M5Apps_2.7_full.bin` | M5Apps 2.7 (`e35868a`) | GitHub release d4rkmen/M5Apps `2.7` | `04a87f9352ad402ede9a7f683ccd657dc6b2ff7339aa9b0895fe69f01c47348f` | matches |
+| `PocketWUI.bin` | PocketWUI v2.2.0 (`5e4f491`) | GitHub release AFetisa/pocket-wui `v2.2.0` | `d182bea6f030cf2aba23496e724553a6dfbc1ebea3f2dc9f2d7a9092f511e852` | matches |
+| `PocketWUI-full-flash.bin` | PocketWUI v2.2.0 (`5e4f491`) | same | `67b0973098095ec0acf25e0b6daec368bda44af1adc6aab1c497f589b0290302` | matches |
+| `nvs-manager-1.0.0-cardputer-launcher.bin` | NVS Manager v1.0.0 (`9cd7411`) | GitHub release FoxKyong/nvs-manager `v1.0.0` | `720fd5c1658cb24c7f59b08305847ef3e1830f720bfeb3bdcf5935eee1f88509` | matches |
+| `nvs-manager-1.0.0-cardputer-full-ERASES-NVS.bin` | NVS Manager v1.0.0 (`9cd7411`) | same | `8b46c7317293a8dec2e992e2e7a47d42bc1962ea50e93b667e433c1c6cfed69e` | matches |
+| `meshtastic-adv-v1.1.2.factory.bin` | Meshtastic-ADV v1.1.2 (`ec63cc3`) | GitHub release anton-vinogradov/meshtastic-adv `v1.1.2` | `b8a472815f21ae2636a3712e92bd8c1bd2aeb4569b4b3e3c5077f3657ac49c1a` | matches |
+| `meshtastic-adv-cardputer-adv-merged.bin` | Meshtastic-ADV v1.1.2 (`ec63cc3`) | same | `533ad6667c5171211bb2d8357ae5ced37e78f1b994ab6ccadcbc658ffe1821a1` | matches |
+| `cardputer_adv_companion_ble-v1.0.0.bin` | arthubhub MeshCore v1.0.0 (`75b5ee3`) | GitHub release arthubhub/meshcore-cardputer `cardputer-v1.0.0` | `c6c54178c3647399ea198bc95eedc0a2cb05b48ccaba26c4473aaa13d26f3d2f` | matches |
+| `cardputer_adv_dual-v1.0.0.bin` | arthubhub MeshCore v1.0.0 (`75b5ee3`) | same | `b349e1264076a418eae7e0ef1f9046f8b5a235c0fdd1c476916f46e266bf421d` | matches |
+| `cardputer_adv_standalone-v1.0.0.bin` | arthubhub MeshCore v1.0.0 (`75b5ee3`) | same | `28e8894d276e134d3ab33811b58358e87c1302e5858ee2d3d0b842a9f0dea454` | matches |
+| `cardputer_adv_standalone_map-v1.0.0.bin` | arthubhub MeshCore v1.0.0 (`75b5ee3`) | same | `914f97aaf37f80bb2bb9bf9144c72c1266409e8d02adbb961a641ee9fb507f8e` | matches |
+| `cardputer_adv_companion_radio_ble-v1.17.1-2026.10.1.bin` | MultiMote MeshCore 2026.10.1 (`4c40f44`) | GitHub release MultiMote/meshcore-cardputer-adv `2026.10.1` | `99318001d2d94ff123ab2a300e411a8371505297d72d90dff6dba298d1a24aa1` | matches |
+| `cardputer_adv_companion_radio_ble-v1.17.1-2026.10.1-merged.bin` | MultiMote MeshCore 2026.10.1 (`4c40f44`) | same | `fead1e1c46b6097c3ce89c2181e4b463e57d96d263f12110812924433d915e36` | matches |
+| `firmware_CapLoRa1262.bin` | Stachugit MeshCore v1.10 (`9b21688`) | GitHub release Stachugit/MeshCore-Cardputer-ADV `Meshcore-Cardputerv1.10` | `54e9dbf1e901f088ce56755b317a66d8609d41a8c2e635ca3f0c5e22407162b9` | matches |
+| `cardputer-standalone-launcher.bin` | Ratspeak handheld 2.3.5 (`aea4e9d`) | GitHub release ratspeak/ratspeak-handheld `v2.3.5` | `5ed50f0fcaa4cb372855060f06c7fb01a4887c70d70759cb09d4206319e5eec3` | matches |
+| `cardputer-standalone.bin` | Ratspeak handheld 2.3.5 (`aea4e9d`) | same | `c014e32ea6ab538b496098a3dfd5bf3b30ef11b0f1d15b949cedbb8bb216d492` | matches |
+| `cardputer-rnode.bin` | Ratspeak handheld 2.3.5 (`aea4e9d`) | same | `0b919534db6587529dae22cab366ed044b99c5ae79931f987e87df66ba0beaf7` | matches |
+| `cardputer-full.bin` | Ratspeak handheld 2.3.5 (`aea4e9d`) | same | `fdaccebd1ac94db2dd53bd767206215708560564f8c99ce35f21bf2bfb4cfc64` | matches |
+| `roro9stack-v0.36.0-factory.bin` | roro9stack v0.36.0 (`a08ac17`) | Forgejo release twisla/roro9stack `v0.36.0` (self-hosted) | `3a7b12fe30087e80e15db3c70759529e28f34e78ec8a20b0d1c9076fe346d666` | matches its SHA256SUMS |
+| `K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin` | M5Stack Cardputer-Adv UserDemo ADV-V0.3 (`452db44`) | GitHub release m5stack/M5Cardputer-UserDemo `ADV-V0.3` | `7bb1532427c875445b16186b6139afa371f67ddbdc83ae5bfe4a9089c7883b74` | matches |
+
+## Reproduce
+
+Download each image into its own new, empty directory, check its digest, then run the inspector. Paths are examples; the repository's `.cache/` is git-ignored and disposable.
+
+```sh
+mkdir -p .cache/research/firmware-catalog/bin/bit-pirate-v1.8
+gh release download v1.8 --repo geo-tp/ESP32-Bit-Pirate --pattern 'bit_pirate_18_cardputer-adv.bin' --dir .cache/research/firmware-catalog/bin/bit-pirate-v1.8
+shasum -a 256 .cache/research/firmware-catalog/bin/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin
+python3 -I research/firmware-catalog/inspect_images.py .cache/research/firmware-catalog/bin/*/*.bin > .cache/research/firmware-catalog/images.json
+python3 -I -m unittest discover -s research/firmware-catalog/tests -v
+```
+
+- *Expect:* each digest matches the table above, and the per-image entries match `results/images.json` (`file`, `sha256` and `launcher` are the fields the catalog uses).
+- The order of images in the output follows the command line.
+
+## Limitations
+
+- **Emulation, not observation.** Launcher's layout menu, the SPIFFS copy prompt, "Previous backup found" restores and the beta `update_exist_firm` path are not emulated.
+- **Placement assumes the modelled layouts.** Another device state (more guests, gaps, a resized `mcdata`) gives different offsets.
+- **Payload detection is Launcher's heuristic**: the first 16 bytes of a data region, all 0xFF or all 0x00, mean "no payload".
+- **App descriptions in Arduino builds** carry the prebuilt Arduino libraries' `version` and `project_name`, not the firmware's; only `idf_ver` is meaningful there.
+- **Privacy:** the output contains public release digests and partition tables only. No device data.
