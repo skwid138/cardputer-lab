@@ -38,6 +38,9 @@ uv run cardlab image extract-spiffs IMAGE --partition spiffs --output /private/d
 uv run cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from /private/dir/files --size 0x70000 --output /private/dir/mcdata.spiffs.bin
 uv run cardlab spiffs verify /private/dir/mcdata.spiffs.bin --against IMAGE --partition spiffs --expect-size 0x70000
 uv run cardlab table show TABLE_DUMP_OR_IMAGE
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix 1a2b3c4d
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleting bitpir
 ```
 
 - **`image extract-spiffs`** writes a partition's files into a **new** 0700 directory (files 0600).
@@ -51,6 +54,22 @@ uv run cardlab table show TABLE_DUMP_OR_IMAGE
   - has an unchanged, self-consistent identity.
 - **`table show`** prints a partition table, with numeric offsets for scripts, from a raw dump of 0x8000–0x8FFF or from a full image.
 - **`image verify`** also accepts Launcher layouts. A guest's LittleFS (or an erased partition) in a SPIFFS-subtype partition is reported, not failed.
+  - On its own it cannot tell whether MeshCore's data is shared with a guest: a node whose identity sits in a partition labelled `spiffs` looks healthy.
+  - **`--resident LABEL`** (with optional **`--resident-size`**) adds the migration's layout checks. They pass only when:
+    - exactly one SPIFFS-subtype partition has that label;
+    - it is the first SPIFFS entry in table order (what MeshCore's label-free mount picks) and has the lowest offset;
+    - it has the expected size;
+    - the MeshCore identity is in it.
+  - The label may not be `spiffs`: Launcher installs and LittleFS guests use that label, so a partition with it is never MeshCore's alone.
+  - `--resident` also fails if Launcher's app registry links the resident to any app, because deleting that app would erase it.
+    - The registry is read from NVS by an **allow-listed** reader (`cardlab.nvs`). It decodes only written `l_apps` link entries; Wi-Fi credentials, Bluetooth keys and erased records are never decoded.
+    - Its tests mix the registry with synthetic secret-bearing records, including value bytes forged to look like registry entries.
+  - **`--guest LABEL`** (with optional **`--guest-size`**) is for the checkpoint after a guest's install, before its first storage use.
+    - It requires exactly one `data/spiffs` partition with that label, above the resident, overlapping nothing.
+    - Its contents (`erased`, `littlefs`, `spiffs`, `unformatted`) are reported, not judged, because Launcher never erases a new data partition.
+  - **`--deleting APP`** checks, before the app is deleted in Launcher, that the delete neither erases nor moves the resident.
+    - It replays Launcher 3.0.0's delete: the app, its FAT links, and its data link unless that is `spiffs`.
+    - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
 
 ## Output contract
 

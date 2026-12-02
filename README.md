@@ -6,13 +6,16 @@ This is a personal tinkering and learning project. Expect experiments, research 
 
 ## Status
 
-**Backup verification and first tooling in progress (2026-11-30).** Approved work is tracked in [GitHub issues](https://github.com/skwid138/cardputer-lab/issues), starting with backup verification (#2) and the offline image inspector (#3).
+**M5Launcher migration rehearsal in progress (2026-12-01).** Approved work is tracked in [GitHub issues](https://github.com/skwid138/cardputer-lab/issues). The migration and its rehearsal are #5.
 
-Device state (2026-11-30; the image facts are tool-verified, the rest is owner-reported):
+Device state (2026-12-01; the image facts are tool-verified, the rest is owner-reported):
 
-- The Cardputer runs zbruceli MeshCore v0.5.0 with an established identity, and has **not** been migrated to M5Launcher.
-- A full flash image and app config exports exist outside this repository. The image passes offline verification: its firmware is byte-identical to the official v0.5.0 release, and its identity key pair is consistent. The device MAC is recorded. A fresh pre-migration read (2026-11-30) matches the original backup's code and identity.
-- A microSD card is formatted (MBR, FAT32) and empty.
+- The Cardputer runs **M5Launcher 3.0.0** (rehearsal Stage 1, owner-approved) with MeshCore v0.5.0 and Bit Pirate v1.8 installed.
+- Rehearsal attempt 1 lost its **disposable** identity: a partition rename was never written, and the two firmwares then shared one data partition. See the [findings](docs/research/m5launcher-rehearsal-attempt-1.md).
+- **The real MeshCore identity is no longer on the device.** It is preserved in verified full flash images outside this repository, with the device MAC recorded.
+  - The original image's firmware is byte-identical to the official v0.5.0 release, and its identity key pair is consistent.
+  - The fresh pre-migration read (2026-11-30) matches the original's code and identity, and is the rollback image.
+- A microSD card (MBR, FAT32) holds the two pinned firmware images for the rehearsal.
 
 ### Validation status
 
@@ -21,8 +24,9 @@ Device state (2026-11-30; the image facts are tool-verified, the rest is owner-r
 | [Hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md) | Written, sources cited | Not started (see its open questions) |
 | [Identity backup runbook](docs/guides/meshcore-identity-backup.md) | Revision 2; restore gate in [`tools/recovery`](tools/recovery/recovery.sh) with bats tests | L1 and L2 validated on the device (2026-11-30); restores **not yet run** |
 | Owner's flash images | Original plus a fresh pre-migration read (`verify-flash` matched), sha256 at rest, MAC recorded | Both verified with `cardlab`; `compare` passes (2026-11-30) |
-| [`tools/cardlab`](tools/cardlab/README.md) | `image verify` / `image compare`; pytest, ruff, mypy --strict | n/a (offline tool) |
-| [Compatibility matrix](docs/ecosystem/firmware-compatibility.md) | Snapshot 2026-11-30 | No firmware tried |
+| [M5Launcher migration guide](docs/guides/m5launcher-migration.md) | Draft; gates `rgate`/`pgate` with bats tests; checkpoint reads | Stages 1–2 passed (2026-12-01); attempt 1 failed at Stage 3 ([findings](docs/research/m5launcher-rehearsal-attempt-1.md)); restores **not yet run** |
+| [`tools/cardlab`](tools/cardlab/README.md) | `image verify` (incl. `--resident`) / `compare` / `extract-spiffs`, `spiffs pack`/`verify`, `table show`; pytest, ruff, mypy --strict | n/a (offline tool); `--resident` checked against the attempt-1 read |
+| [Compatibility matrix](docs/ecosystem/firmware-compatibility.md) | Snapshot 2026-11-30 | Launcher 3.0.0, MeshCore v0.5.0 and Bit Pirate v1.8 installed and booted (Cap removed) |
 
 ## Read this before touching hardware
 
