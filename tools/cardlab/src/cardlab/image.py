@@ -290,11 +290,28 @@ def _verify_resident(
 
 
 def _classify_guest(region: bytes) -> str:
+    """What a guest partition's bytes are recognisable as, by signature only.
+
+    Returns erased, littlefs, spiffs, unformatted (no recognisable filesystem) or ambiguous
+    (both signatures). This is recognition, not a statement that the filesystem is intact or
+    would mount. Launcher never erases a new data partition, so a guest's LittleFS is formatted
+    over whatever was there, such as residual block headers from an older SPIFFS volume that
+    SPIFFS's reader still parses. Such residue (magic not valid for this partition) never
+    masks a LittleFS superblock. A volume whose SPIFFS magic is valid *and* which has a
+    LittleFS superblock is ambiguous, and so matches no expected filesystem (fails closed).
+    """
+    if region.count(0xFF) == len(region):
+        return "erased"
+    littlefs = _has_littlefs_superblock(region)
     try:
-        volume = read_spiffs(region)
+        spiffs = read_spiffs(region).magic_valid
     except SpiffsError:
-        return _other_filesystem(region) or "unformatted"
-    return "spiffs" if volume.magic_valid else "unformatted"
+        spiffs = False
+    if littlefs and spiffs:
+        return "ambiguous"
+    if littlefs:
+        return "littlefs"
+    return "spiffs" if spiffs else "unformatted"
 
 
 def _launcher_registry(blob: bytes, table: PartitionTable) -> nvs.Registry | None:
@@ -344,7 +361,7 @@ def _verify_registry(
 @dataclass(frozen=True)
 class GuestExpectations:
     size: int | None = None
-    filesystem: str | None = None  # erased, littlefs, spiffs or unformatted
+    filesystem: str | None = None  # erased, littlefs, spiffs, unformatted or ambiguous
     sha256: str | None = None  # the guest's bytes when a later read must find them unchanged
 
 
@@ -509,13 +526,21 @@ def _verify_deleted(
 _LITTLEFS_MAGIC = b"littlefs"
 
 
+def _has_littlefs_superblock(region: bytes) -> bool:
+    """A LittleFS v2 superblock signature: recognition only, not integrity or mountability.
+
+    LittleFS keeps its superblock in its metadata pair, blocks 0 and 1. Each starts with a
+    revision count (4 bytes) and a tag (4 bytes), then the magic "littlefs" (littlefs/lfs.c,
+    lfs_dir_commit of the superblock). Nothing else is parsed.
+    """
+    return any(region[b + 8 : b + 16] == _LITTLEFS_MAGIC for b in (0, 4096))
+
+
 def _other_filesystem(region: bytes) -> str | None:
     """Recognise data that is legitimately not SPIFFS in a SPIFFS-subtype partition."""
     if region.count(0xFF) == len(region):
         return "erased"
-    # LittleFS v2 keeps its superblock in block 0 or 1: revision (4 bytes), tag (4 bytes),
-    # then the magic "littlefs" (littlefs/lfs.c, lfs_dir_commit of the superblock).
-    if any(region[b + 8 : b + 16] == _LITTLEFS_MAGIC for b in (0, 4096)):
+    if _has_littlefs_superblock(region):
         return "littlefs"
     return None
 
