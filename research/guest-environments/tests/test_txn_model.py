@@ -10,6 +10,7 @@ Deeper exhaustive and random runs stay manual (models/deep_runs.py).
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'models'))
 
@@ -219,6 +220,146 @@ class RecordSlotFaults(unittest.TestCase):
                 self.assertTrue(first)
 
 
+def g1c_enable_pending(slots):
+    """firm='copy': ACTIVE(B) (slot 0, completely programmed) over STAGING(A->B)
+    (slot 1), other slots blank; B fully staged; a torn enable left B's magic
+    marginal.  The premise-R counterexample's starting point."""
+    cfg = tm.Cfg('P', firm='copy', slots=slots, reprogram_torn='invalid')
+    s = tm.initial_state(cfg)
+    b0 = ('B', 0)
+    active = tm.Rec(4, 'ACTIVE', 'B', ('g', 'B0'), None, None, 3)
+    staging = tm.Rec(3, 'STAGING', 'A', ('g', 'A0'), 'B', ('g', 'B0'), 3)
+    return cfg, s._replace(magic=('U', 'E9', 'XE'), hdr='B', body=('B',) * cfg.nb, data=b0, nvs=b0,
+                           lra=(active, staging) + (None,) * (slots - 2),
+                           ghost=(('A', (('A', 0),) * 2), ('B', (b0, b0))), sdseq=3)
+
+
+def stop_kinds(first):
+    return sorted(k for k in first if k.startswith('STUCK'))
+
+
+def safety_kinds(first):
+    return sorted(k for k in first if k.startswith(('INV', 'error')))
+
+
+class PremiseRDesignOut(unittest.TestCase):
+    """G1c (firm='copy'): firm by appending a copy, never by re-programming in place."""
+
+    def test_g1c_firms_by_copy_into_a_blank_slot(self):
+        cfg, s = g1c_enable_pending(3)
+        trace, s_end, status = tm.run_session(s, cfg, {'magic': False}, 'B')
+        names = [op.name for _s, op in trace]
+        self.assertEqual(status, 'enabled')
+        self.assertFalse([n for n in names if n.startswith('reprog-lra')])
+        self.assertEqual(names[:4], ['erase-lra2', 'prog-lra2:ACTIVEB->', 'gc-lra0', 'gc-lra1'])
+        self.assertEqual([r is not None for r in s_end.lra], [False, False, True])
+
+    def test_a_torn_copy_leaves_the_committed_record_untouched(self):
+        """The premise-R counterexample replayed under G1c: no guest runs under STAGING."""
+        cfg, s = g1c_enable_pending(3)
+        trace, _s, _status = tm.run_session(s, cfg, {'magic': False}, 'B')
+        before, prog = next((sb, op) for sb, op in trace if op.name.startswith('prog-lra2'))
+        self.assertEqual(len(prog.torn), 2)
+        for torn in prog.torn:
+            after = torn(before)
+            self.assertEqual(after.lra[:2], s.lra[:2])
+            for res in tm.resolutions(after):
+                target = tm.keyboot(after, cfg, 'O', res)
+                if target not in ('L', 'R'):
+                    self.assertIsNone(tm.guest_run(after, cfg, res, target[1], None)[1])
+
+    def test_g1c_stops_rather_than_erase_a_valid_record(self):
+        cfg, s = g1c_enable_pending(3)
+        copy = tm.Rec(5, 'ACTIVE', 'B', ('g', 'B0'), None, None, 3)
+        full = s._replace(lra=(s.lra[0], s.lra[1], ('U', copy)))   # a torn copy that reads valid
+        trace, s_end, status = tm.run_session(full, cfg, {'magic': False}, 'B')
+        self.assertEqual(status, 'wait:no-blank-record-slot')
+        self.assertEqual((trace, s_end), ([], full))
+
+    def test_g1c_is_safe_without_premise_r(self):
+        for label, cfg, depth in (
+                ('marginal programs', tm.Cfg('P', firm='copy', slots=3, reprogram_torn='invalid'), 3),
+                ('conservative profile', tm.Cfg('P', firm='copy', slots=3, reprogram_torn='invalid',
+                                                erase_torn=True, gen_rot=1), 2),
+                ('resident + B1p', tm.Cfg('P', firm='copy', slots=3, reprogram_torn='invalid',
+                                          keyboot='B1p', resident=True), 2)):
+            with self.subTest(label):
+                _out, _obs, first, _n = tm.explore(cfg, depth=depth, stop_first=False)
+                self.assertEqual(safety_kinds(first), [])
+                self.assertIn(stop_kinds(first), ([], ['STUCK:wait:no-blank-record-slot']))
+
+    def test_the_reprogram_fault_class_has_nothing_to_act_on_in_copy_mode(self):
+        runs = [tm.explore(tm.Cfg('P', firm='copy', slots=3, reprogram_torn=m), depth=2, stop_first=False)[0]
+                for m in ('none', 'invalid')]
+        self.assertEqual(runs[0], runs[1])
+
+    def test_each_record_slot_buys_one_more_fault_before_a_stop(self):
+        for slots in (2, 3, 4):
+            with self.subTest(slots=slots):
+                cfg = tm.Cfg('P', firm='copy', slots=slots, reprogram_torn='invalid')
+                self.assertFalse(tm.explore(cfg, depth=slots - 2, stop_first=True)[2])
+                first = tm.explore(cfg, depth=slots - 1, stop_first=True)[2]
+                self.assertEqual(sorted(first), ['STUCK:wait:no-blank-record-slot'])
+
+    def test_repeated_interrupted_firming_converges_once_a_session_completes(self):
+        cfg, s = g1c_enable_pending(8)
+        for n in range(5):                                       # five torn copies in a row
+            trace, _s, _status = tm.run_session(s, cfg, {'magic': False}, 'B')
+            before, prog = next((sb, op) for sb, op in trace if op.name.startswith('prog-lra'))
+            s = prog.torn[1](before)                             # marginal, reads valid
+            for res in tm.resolutions(s):                        # whatever boots next is safe
+                target = tm.keyboot(s, cfg, 'O', res)
+                if target not in ('L', 'R'):
+                    self.assertIsNone(tm.guest_run(s, cfg, res, target[1], None)[1])
+        self.assertEqual(sum(r is not None for r in s.lra), 7)
+        _trace, s_end, status = tm.run_session(s, cfg, {'magic': False}, 'B')   # one uninterrupted session
+        self.assertEqual(status, 'enabled')
+        self.assertEqual(sum(r is not None for r in s_end.lra), 1)
+        self.assertTrue(tm.stable_for(s_end, cfg, 'B'))
+        self.assertIsNone(tm.check_inv3(s_end))
+
+    def test_torn_copies_that_read_invalid_are_scrubbed_and_never_fill_the_store(self):
+        cfg, s = g1c_enable_pending(3)
+        res = {'magic': False, ('lra', 2): False}                # the torn copy reads invalid
+        for n in range(10):                                      # ten torn copies in a row
+            trace, _s, _status = tm.run_session(s, cfg, res, 'B')
+            names = [op.name for _s, op in trace]
+            expected = (['scrub-lra2'] if n else []) + ['erase-lra2', 'prog-lra2:ACTIVEB->']
+            self.assertEqual(names[:len(expected)], expected)
+            before, prog = next((sb, op) for sb, op in trace if op.name.startswith('prog-lra'))
+            s = prog.torn[1](before)
+        trace, s_end, status = tm.run_session(s, cfg, res, 'B')  # one uninterrupted session
+        self.assertEqual(trace[0][1].name, 'scrub-lra2')
+        self.assertEqual(status, 'enabled')
+        self.assertTrue(tm.stable_for(s_end, cfg, 'B'))
+
+
+class StoppedStateHarness(unittest.TestCase):
+    """explore() must keep checking a device that Launcher left stopped (G1c wait)."""
+
+    def explore_with_sessions(self, sessions):
+        cfg = tm.Cfg('P', firm='copy', slots=3)
+        calls = iter(sessions)
+        with mock.patch.object(tm, 'run_session', lambda s, *_a, **_k: next(calls)(s)):
+            return tm.explore(cfg, depth=0, stop_first=False)[2]
+
+    def test_every_boot_out_of_a_stopped_state_is_checked(self):
+        def stop_in_an_unsafe_state(s):
+            b = ('B', 1)
+            staging = tm.Rec(3, 'STAGING', 'A', ('g', 'A0'), 'B', ('g', 'B0'), 3)
+            return [], s._replace(magic='E9', hdr='B', body=('B',) * 2, data=b, nvs=b,
+                                  lra=(staging, None, None)), 'wait:no-blank-record-slot'
+        first = self.explore_with_sessions([stop_in_an_unsafe_state] * 3)
+        self.assertIn('INV2:B-ran-while-record-STAGING', first)
+
+    def test_launcher_is_retried_after_a_stop_that_changed_flash(self):
+        first = self.explore_with_sessions([
+            lambda s: ([], s._replace(ver=s.ver + 1), 'wait:no-blank-record-slot'),
+            lambda s: ([], s, 'error:retried'),
+        ])
+        self.assertIn('error:retried', first)
+
+
 class Baseline(unittest.TestCase):
     """Small-bound versions of the published results (the full runs are in results/)."""
 
@@ -283,6 +424,29 @@ class Mutants(unittest.TestCase):
             with self.subTest(mutant=m):
                 _out, _obs, first, _n = tm.explore(tm.Cfg('P', mutants=[m]), depth=3, stop_first=True)
                 self.assertFalse(first)
+
+    def test_g1c_safety_guards_are_needed(self):
+        for m in ('no_RP', 'reclaim_valid'):
+            with self.subTest(mutant=m):
+                cfg = tm.Cfg('P', firm='copy', slots=3, reprogram_torn='invalid', mutants=[m])
+                self.assertTrue(safety_kinds(tm.explore(cfg, depth=3, stop_first=False)[2]))
+
+    def test_g1c_liveness_guards_only_add_stops(self):
+        """Removing scrub or GC never breaks safety (nothing valid is erased); it only
+        fills the store sooner.  Documented as safety-equivalent mutants."""
+        for m in ('copy_no_scrub', 'no_gc'):
+            with self.subTest(mutant=m):
+                cfg = tm.Cfg('P', firm='copy', slots=3, mutants=[m])
+                self.assertEqual(safety_kinds(tm.explore(cfg, depth=3, stop_first=False)[2]), [])
+        no_gc = tm.Cfg('P', firm='copy', slots=3, mutants=['no_gc'])
+        self.assertEqual(sorted(tm.explore(no_gc, depth=0, stop_first=True)[2]), ['STUCK:wait:no-blank-record-slot'])
+        cfg, s = g1c_enable_pending(3)
+        no_scrub = tm.Cfg('P', firm='copy', slots=3, reprogram_torn='invalid', mutants=['copy_no_scrub'])
+        copy = tm.Rec(5, 'ACTIVE', 'B', ('g', 'B0'), None, None, 3)
+        torn = s._replace(lra=(s.lra[0], s.lra[1], ('U', copy)))
+        res = {'magic': False, ('lra', 2): False}                # the torn copy reads invalid
+        self.assertEqual(tm.run_session(torn, cfg, res, 'B')[2], 'enabled')
+        self.assertEqual(tm.run_session(torn, no_scrub, res, 'B')[2], 'wait:no-blank-record-slot')
 
 
 if __name__ == '__main__':

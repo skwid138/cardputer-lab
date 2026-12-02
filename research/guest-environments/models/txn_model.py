@@ -23,6 +23,12 @@ debugger attached or hash_appended=0).  Optional (2026-12-01 hardening):
 gen_rot=N = any committed generation becoming unreadable at a crash point, up to N
 unreadable generations at once.
 
+Record firming (2026-12-01, designing out premise R): firm='rp' (default, as
+researched) re-programs the authoritative record in place (G1); firm='copy' (G1c)
+never re-programs a written record: it scrubs, then appends a copy with seq+1 to a
+slot that is neither the authoritative one nor the newest other valid record
+(needs slots >= 3).  Defaults keep every earlier result byte-identical.
+
 Invariants:
   INV1  a guest only executes a complete image on its own data lineage
   INV2  (P) a guest only executes while the authoritative record is ACTIVE/LEAVING
@@ -58,7 +64,7 @@ class Cfg:
     def __init__(self, proto='P', keyboot='stock', resident=False, otadata='G',
                  weak=False, nb=2, unstable=True, mutants=(), sd_faults=True,
                  corrupt_mid=False, gen_corrupt=False, store_seq_rule=False,
-                 gen_rot=0, erase_torn=False, reprogram_torn='none'):
+                 gen_rot=0, erase_torn=False, reprogram_torn='none', slots=2, firm='rp'):
         self.proto = proto
         self.keyboot = keyboot          # 'stock' | 'B1' | 'B1p'
         self.resident = resident
@@ -81,6 +87,10 @@ class Cfg:
         assert reprogram_torn in ('none', 'marginal', 'invalid')
         self.erase_torn = erase_torn
         self.reprogram_torn = reprogram_torn
+        # How recovery firms a possibly marginal authoritative record (see the header).
+        assert firm in ('rp', 'copy') and slots >= 2
+        self.slots = slots
+        self.firm = firm
 
     def mut(self, name):
         return name in self.mutants
@@ -93,11 +103,16 @@ class Cfg:
         extra += [f'reprogram_{self.reprogram_torn}'] if self.reprogram_torn != 'none' else []
         return (f'{self.proto}/kb={self.keyboot}/res={int(self.resident)}{self.otadata}'
                 f'/weak={int(self.weak)}/nb={self.nb}/unst={int(self.unstable)}/mut={m}'
-                + (f'/faults={",".join(extra)}' if extra else ''))
+                + (f'/faults={",".join(extra)}' if extra else '')
+                + (f'/records={self.firm}x{self.slots}' if (self.firm, self.slots) != ('rp', 2) else ''))
 
 
 class ModelViolation(Exception):
     """An invariant checked inside a protocol step (reported as an error status)."""
+
+
+class SafeStop(Exception):
+    """A protocol step stops without writing and leaves recovery to the owner."""
 
 
 # ---------------------------------------------------------------- state helpers
@@ -147,7 +162,7 @@ def initial_state(cfg):
     # gen_corrupt: B's only generation is unreadable from the start, so B's data is
     # already lost to the media fault; INV3 tracks only B's later writes.
     return S(magic='E9', hdr='A', body=('A',) * cfg.nb, data=a0, nvs=a0,
-             lra=(rec, None), sdp=True, gens=frozenset({ga, gb}),
+             lra=(rec,) + (None,) * (cfg.slots - 1), sdp=True, gens=frozenset({ga, gb}),
              heads=(('A', ga.gid), ('B', gb.gid)),
              ghost=(('A', (a0, a0)), ('B', None if cfg.gen_corrupt else (b0, b0))), ver=1, sdseq=1,
              corrupt=frozenset({gb.gid}) if cfg.gen_corrupt else frozenset())
@@ -189,7 +204,7 @@ def rd_slot(s, i, res):
 
 
 def authoritative(s, res, cfg):
-    cands = [(r, i) for i, r in ((0, rd_slot(s, 0, res)), (1, rd_slot(s, 1, res))) if r]
+    cands = [(r, i) for i, r in ((i, rd_slot(s, i, res)) for i in range(len(s.lra))) if r]
     if not cands:
         return None, None
     if cfg.mut('lowest_seq'):
@@ -226,7 +241,7 @@ def valid_guest(s, cfg, res):
 
 
 def resolutions(s):
-    items = [('lra', i) for i in (0, 1) if s.lra[i] is not None and s.lra[i][0] == 'U']
+    items = [('lra', i) for i in range(len(s.lra)) if s.lra[i] is not None and s.lra[i][0] == 'U']
     if isinstance(s.magic, tuple):
         items.append('magic')
     for combo in itertools.product((True, False), repeat=len(items)):
@@ -336,30 +351,106 @@ class Ctx:
         self.seq = self.R.seq if self.R else 0
 
 
-def write_record(ctx, rec):
-    """Erase the slot not holding the authoritative record, program, read back."""
+def pick_slot(ctx):
+    """firm='rp': the slot the next record goes to, never the authoritative one.
+
+    Prefer a slot that does not read valid, then the oldest valid record.  With two
+    slots (the researched layout) this is always the other slot, as before.
+    """
+    def key(i):
+        r = rd_slot(ctx.s, i, ctx.res)
+        return (r is not None, r.seq if r else 0, i)
+    return sorted((i for i in range(len(ctx.s.lra)) if i != ctx.slot), key=key)[0]
+
+
+def scrub_others(ctx):
+    """G1c scrub: erase every non-authoritative slot that holds something but does not
+    read valid (it may hold a marginal record with a higher seq), before any record
+    is appended.  Always safe: a record whose program completed always reads valid,
+    so only torn records are scrubbed.  A real implementation erases every non-blank
+    slot that fails its CRC; erasing a truly blank slot changes nothing."""
+    for i in range(len(ctx.s.lra)):
+        if i != ctx.slot and ctx.s.lra[i] is not None and rd_slot(ctx.s, i, ctx.res) is None:
+            yield Op(f'scrub-lra{i}', lambda s, i=i: set_lra(s, i, None), slot_erase_torn(ctx.cfg, i))
+
+
+def blank_slot(ctx):
+    """G1c target: a blank slot other than the authoritative one, or None (the caller
+    then stops safely).
+
+    A valid record is never erased to make room: without premise R the protocol cannot
+    tell which valid record is the solid one an earlier session acted on (each torn
+    copy reads valid on some boots).  Older decisions need no rule of their own:
+    collect() removes them after every completed write (a "reclaim superseded
+    decisions" rule was tried and never fired; see the README).  Mutant reclaim_valid
+    overwrites the oldest valid record instead of stopping.
+    """
+    others = [i for i in range(len(ctx.s.lra)) if i != ctx.slot]
+    blanks = [i for i in others if ctx.s.lra[i] is None]
+    if blanks:
+        return blanks[0]
+    if ctx.cfg.mut('reclaim_valid'):
+        return min(others, key=lambda i: getattr(rd_slot(ctx.s, i, ctx.res), 'seq', -1))
+    return None
+
+
+def collect(ctx):
+    """G1c garbage collection, only after a record has just been programmed completely
+    in this session: that record is solid and has the highest seq, so every other
+    slot is superseded.  A torn erase leaves an older record marginal (lower seq),
+    which a later session scrubs once it reads invalid.  Mutant no_gc skips it."""
+    for i in range(len(ctx.s.lra)):
+        if i != ctx.slot and ctx.s.lra[i] is not None:
+            yield Op(f'gc-lra{i}', lambda s, i=i: set_lra(s, i, None), slot_erase_torn(ctx.cfg, i))
+
+
+def write_record(ctx, rec, firm=False):
+    """Erase a slot not holding the authoritative record, program, read back.
+
+    firm='copy' (G1c): scrub torn slots, append only to a blank slot (stop safely if
+    there is none), and garbage-collect the older slots once the program completed.
+    firm=True: a G1c copy of the authoritative record (same decision, seq+1), not a
+    new decision, so INV4 (a decision-time check) does not apply; G3c handles rot.
+    """
     cfg = ctx.cfg
-    slot = 0 if ctx.slot is None else 1 - ctx.slot
     r = rec._replace(seq=ctx.seq + 1, store_seq=ctx.s.sdseq)
-    if r.state == 'STAGING' and r.tgt != r.env and r.gen in ctx.s.corrupt:
+    if not firm and r.state == 'STAGING' and r.tgt != r.env and r.gen in ctx.s.corrupt:
         # INV4: once STAGING(E@g'->T) is durable, E's data may be overwritten, so the
         # recorded copy must be readable *now* (checked here, at decision time).  A
         # rollback record (T == E) overwrites nothing of E's.
         raise ModelViolation(f'INV4:staging-references-unreadable-generation-of-{r.env}')
+    if cfg.firm == 'copy':
+        if not cfg.mut('copy_no_scrub'):
+            yield from scrub_others(ctx)
+        slot = blank_slot(ctx)
+        if slot is None:
+            raise SafeStop('wait:no-blank-record-slot')
+    else:
+        slot = pick_slot(ctx)
     yield Op(f'erase-lra{slot}', lambda s: set_lra(s, slot, None), slot_erase_torn(cfg, slot))
     torn = [lambda s: set_lra(s, slot, None)]
     if cfg.unstable:
         torn.append(lambda s: set_lra(s, slot, ('U', r)))
     yield Op(f'prog-lra{slot}:{r.state}{r.env or ""}->{r.tgt or ""}', lambda s: set_lra(s, slot, r), torn)
     ctx.slot, ctx.seq, ctx.R = slot, r.seq, r
+    if cfg.firm == 'copy' and not cfg.mut('no_gc'):
+        yield from collect(ctx)
 
 
 def repersist(ctx):
     """Guard G1 (RP).  Default: re-program the authoritative record in place
     (NOR program only clears bits, so re-programming identical bytes strengthens
     marginal cells and never destroys the other slot).  Mutant rp_other_slot:
-    copy it to the other slot with seq+1 (erases the only stable copy)."""
+    copy it to the other slot with seq+1 (erases the only stable copy).
+
+    firm='copy' (G1c, designing out premise R): never re-program a written record.
+    Scrub, then append a copy (seq+1) to a slot that is neither the authoritative nor
+    the fallback record's.  A torn copy leaves the authoritative record exactly as it
+    was, and nothing has acted on it yet in this session.  Mutant no_RP drops it."""
     if ctx.cfg.mut('no_RP'):
+        return
+    if ctx.cfg.firm == 'copy':
+        yield from write_record(ctx, ctx.R, firm=True)
         return
     if ctx.cfg.mut('rp_other_slot'):
         yield from write_record(ctx, ctx.R)
@@ -376,9 +467,11 @@ def repersist(ctx):
     yield Op(f'reprog-lra{slot}', lambda s: set_lra(s, slot, r), torn)
     # G1b scrub: the other slot did not read valid, but may hold a marginal *newer*
     # record that could read valid on a later boot.  Erase it before acting.
-    other = 1 - slot
-    if not ctx.cfg.mut('no_scrub') and ctx.s.lra[other] is not None and rd_slot(ctx.s, other, ctx.res) is None:
-        yield Op(f'scrub-lra{other}', lambda s: set_lra(s, other, None), slot_erase_torn(ctx.cfg, other))
+    for other in range(len(ctx.s.lra)):
+        if other == slot or ctx.cfg.mut('no_scrub'):
+            continue
+        if ctx.s.lra[other] is not None and rd_slot(ctx.s, other, ctx.res) is None:
+            yield Op(f'scrub-lra{other}', lambda s, o=other: set_lra(s, o, None), slot_erase_torn(ctx.cfg, other))
 
 
 def find_committed(s, env, live, cfg=None):
@@ -662,6 +755,8 @@ def run_session(s, cfg, res, intent, max_ops=400):
         return trace, ctx.s, e.value
     except ModelViolation as e:
         return trace, ctx.s, f'error:{e}'
+    except SafeStop as e:
+        return trace, ctx.s, str(e)
 
 
 def check_inv3(s):
@@ -713,6 +808,22 @@ def resident_run(s, cfg, res):
     stable = r and r.state == 'ACTIVE' and valid_guest(s, cfg, res) == r.env
     if not stable:
         return f'INVR:resident-ran-mid-transaction(record={r.state if r else None})'
+    return None
+
+
+def check_stopped(s, cfg, obs):
+    """Invariants for every boot out of a state Launcher stopped in (G1c wait)."""
+    for reset in ('L', 'O'):
+        for res in resolutions(s):
+            tgt = keyboot(s, cfg, reset, res)
+            if tgt == 'R':
+                v = resident_run(s, cfg, res)
+            elif tgt != 'L':
+                v = guest_run(s, cfg, res, tgt[1], obs)[1]
+            else:
+                v = None
+            if v:
+                return v
     return None
 
 
@@ -816,8 +927,17 @@ def explore(cfg, intents=('B', 'A'), depth=2, max_nodes=3_000_000, stop_first=Tr
                         r, _ = authoritative(s_end, res, cfg)
                         safe = (r is not None and r.state == 'ACTIVE' and valid_guest(s_end, cfg, res) == r.env)
                         outcomes[('safe-stop:' if safe else 'STUCK:') + status] += 1
-                        if not safe and status.startswith('recovery'):
+                        if not safe and status.startswith(('recovery', 'wait')):
                             first.setdefault('STUCK:' + status, tr + (step,))
+                        if status.startswith('wait:'):
+                            # G1c stop: the device stays in this state.  Check what any
+                            # later reset would boot, and retry Launcher if the stopped
+                            # session made progress (it scrubbed a slot).
+                            v = check_stopped(s_end, cfg, obs)
+                            if v:
+                                violation(v, tr + (step, 'later boot'))
+                            if s_end != s:
+                                stack.append((s_end, ii, d, 'L', tr + (step,)))
                         continue
                     if s_end == s:
                         outcomes['STUCK:no-progress:' + status] += 1

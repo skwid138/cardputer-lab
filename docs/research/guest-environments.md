@@ -4,8 +4,14 @@ The durable findings of the 2026-12-01 guest-environment research.
 - **Models and outputs:** [`research/guest-environments/`](../../research/guest-environments/README.md).
 - **Status:** research. Nothing here is an approved architecture or a hardware-validated guarantee.
 - **Protocol P is the preferred research candidate.** It is not approved, and it is not hardware-validated.
+- **Owner decision (2026-12-01): G3c and G5′ are part of P's preferred research design**, with the safeguards they implement:
+  - re-verify the outgoing generation before staging can overwrite the outgoing data, and capture again while that data is still live;
+  - keep already-staged, verified data when a source becomes unreadable, rather than rolling back over it.
+
+  This adopts them into the research design only. P is still not an approved production architecture and not hardware-validated.
 - **Two caveats from the 2026-12-01 model review:**
-  - P's safety **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
+  - P as researched **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
+    - **Designed out in the model** by variant **G1c** (firm by appending a copy, never by re-programming). Its price is liveness: after S − 1 well-placed faults, S being the number of record slots, recovery stops for the owner instead of guessing. See [Designing out premise R](#designing-out-premise-r-g1c).
   - It also depends on an **SD-durability assumption**.
   - See [Model hardening](#model-hardening-2026-12-01-review).
 - **Labels:**
@@ -117,6 +123,7 @@ An independent review of the models raised four items. Details and mutation resu
   - **Rollback over the target's data:** a target generation becomes unreadable after the target is fully staged. P rolls back, overwriting the only readable copy of the target's data.
   - **Staging over the outgoing data:** the outgoing capture becomes unreadable before staging overwrites the outgoing data.
 - **The two guards added above (G3c, G5′) plus "verify before reuse" at P4** make P clean with any one unreadable generation (exhaustive to 5 faults; 100k random runs).
+  - **Adopted by the owner into P's preferred research design (2026-12-01).** P itself stays a research candidate.
 - **With two unreadable generations,** P stops in read-only recovery only when both environments' only copies are gone [model].
 - **Remaining assumptions:**
   - Rot between G3c's verification and the first overwrite within one session isn't modelled.
@@ -133,7 +140,50 @@ An independent review of the models raised four items. Details and mutation resu
 - **Model results:**
   - With interrupted *erases* of record slots leaving the old record marginal (the best-founded new fault), P stays clean: exhaustive to 7 faults; to 5 combined with one unreadable generation [model].
   - **Without premise R, P fails at two faults.** A torn RP degrades ACTIVE, the older STAGING record wins while the guest's magic reads 0xE9, the stock keyboot boots the guest, and Launcher later re-stages over its writes [model].
-- **Premise R must be validated on a sacrificial device, or designed out, before P could be adopted** [HW]. Candidate design-outs: hold-up for in-flight writes, or a redundant commit decision.
+- **Premise R must be validated on a sacrificial device, or designed out, before P could be adopted** [HW]. The owner prefers designing it out (2026-12-01); see the next section.
+
+### Designing out premise R: G1c
+
+**Goal:** keep P's guarantees under a conservative model in which any interrupted program or erase of a record slot can leave it torn: unreadable, or marginal (valid on some boots, invalid on others). Premise R is dropped entirely.
+
+**G1c replaces G1** (the in-place re-program). It is a research candidate, not a mandated implementation.
+
+| Rule | Why |
+|---|---|
+| Never re-program a written record | Nothing can degrade a record once it is programmed |
+| Before acting on the authoritative record, erase torn slots, then **append a copy** (seq + 1) to a blank slot and read it back | A torn copy leaves the authoritative record exactly as it was, and nothing has acted on it yet |
+| **Erase a valid record only after a newer record was programmed completely in the same session**, then erase all others | Without premise R the protocol cannot tell which valid record is the solid one an earlier session acted on. A record this session completed is known solid and has the highest seq |
+| With no blank slot, **stop for the owner**; never erase a valid record to make room | Overwriting the oldest valid record instead is killed by the model: a run of torn copies can make the solid record the oldest |
+
+- **Premises G1c still needs** [I], all of them already assumed by P:
+  - a record program that completes is solid;
+  - an interrupted program or erase affects only the slot being written;
+  - a torn record reads invalid or as its intended content, never as other valid content (CRC);
+  - each record slot is its own erase unit.
+- **Model results** [model; [`premise-r-runs.txt`](../../research/guest-environments/results/premise-r-runs.txt); premise R dropped in every row]:
+
+  | Configuration | Faults | Safety violations | Stops for the owner |
+  |---|---|---|---|
+  | P with G1 (reference) | exhaustive to 3 | INV1, INV2, INV3 | — |
+  | P with G1 + B1′ keyboot | exhaustive to 3 | INV1, INV2, INV3 | — |
+  | G1c, 3 or 4 slots | exhaustive to 5 | **none** | yes |
+  | G1c, conservative profile (torn erases, 1 unreadable generation), 4 slots | exhaustive to 5 | **none** | yes |
+  | G1c, conservative profile + resident + B1′; target corrupted mid-switch; 3 body blocks B→A→B | exhaustive to 4 | **none** | yes |
+  | G1c, conservative profile, 100k random runs (≤ 12 faults, stops retried) | — | **none** | did not converge: 3 slots 2.7%, 4 slots 0.2%, 8 slots **0** |
+
+- **The price is liveness.** The first stop needs exactly **S − 1 faults** with S record slots (measured for S = 2–5). Each fault that lands between a completed record program and the cleanup after it, or that tears a copy which then reads valid, leaves one more record the protocol cannot safely erase.
+  - **This is inherent [I]:** whichever valid record the protocol erased, an adversary could have made it the only solid one. Only premise R, or knowing which program completed, avoids it.
+  - **A stop is safe:** the model checks whatever any later reset would boot out of a stopped state (guest or resident), and retries Launcher.
+- **Also slower to converge** under repeated power cuts: each session needs about 6 uninterrupted flash operations, against 3 for G1 [model livelock].
+- **Not the answer:**
+  - **A bootloader check alone** (B1′ with G1): it reads marginal records too.
+  - **Copying to the other slot with only 2 slots:** the original `rp_other_slot` failure. With G1c's rules, 2 slots stay safe but stop after one fault.
+- **Not modelled:**
+  - **Witnesses as a second commit record** (the magic byte, sector 0 state): the stock keyboot would still boot an enabled image under a regressed record, so it would also need B1′ [I].
+  - **Write hold-up hardware** [HW].
+- **For an implementation [I]:**
+  - Packing records as log entries in a sector makes S large cheaply, but the reclaim rule then works per sector. That is not modelled.
+  - Each firm costs an erase, a program and a cleanup erase; a sector erase takes 50–300 ms (datasheet).
 
 ### SD durability (item 3): an explicit, unvalidated assumption
 
@@ -213,7 +263,7 @@ These are measurements of Launcher 3.0.0 (`4b06de69`), built offline. The baseli
 1. Do interrupted programs on this flash produce marginal reads? [?][HW, sacrificial device]
 2. Is the second-stage boot log visible over the Cardputer's USB-C? [HW, read-only]
 3. What reset reason does an esptool hard reset produce on this board? [HW, read-only]
-4. **Premise R:** can an interrupted in-place re-program of identical bytes make a record read worse on this flash? (RP in place; magic 0x00 over 0xE9.) P depends on the answer. [HW, sacrificial device]
+4. **Premise R:** can an interrupted in-place re-program of identical bytes make a record read worse on this flash? (RP in place; magic 0x00 over 0xE9.) P with G1 depends on the answer; P with G1c does not [model]. A finite number of trials would be evidence, not a guarantee. [HW, sacrificial device]
 5. Which Launcher boot-time code writes the default `nvs`? [HW, read-only plus two reads]
 
 ## Sources (accessed 2026-12-01)
