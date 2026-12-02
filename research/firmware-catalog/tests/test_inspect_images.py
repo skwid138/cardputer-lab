@@ -127,6 +127,35 @@ class LauncherPlanTests(unittest.TestCase):
         data = inspect_bytes(image)['launcher']['data']
         self.assertEqual(data, [{'label': 'assets', 'subtype': 'spiffs', 'size': '0x100000', 'payload_copied': True}])
 
+    def test_use_remaining_spiffs_takes_the_largest_free_range_above_the_resident(self):
+        entries = [
+            ('nvs', 1, 0x02, 0x9000, 0x5000),
+            ('app0', 0, 0x10, 0x10000, 0x280000),
+            ('spiffs', 1, 0x82, 0x290000, 0x560000),
+        ]
+        launcher = inspect_bytes(merged_image(entries, app_image(0xF0000)))['launcher']
+        self.assertEqual(launcher['data'][0]['size'], 'use-remaining')
+        first = launcher['first_guest']
+        self.assertEqual(first['outcome'], 'fits')
+        self.assertTrue(first['resident_still_first_spiffs'])
+        self.assertEqual({c['label']: (c['offset'], c['size']) for c in first['created']}, {'guest': ('0x350000', '0x100000'), 'spiffs': ('0x450000', '0x3b0000')})
+        later = launcher['later_guest']
+        self.assertEqual(later['outcome'], 'fits')
+        self.assertTrue(later['resident_still_first_spiffs'])
+        # The surviving spiffs is dropped from the table (not erased) and recreated in the largest range.
+        self.assertEqual({c['label']: c['offset'] for c in later['created']}, {'guest': '0x3c0000', 'spiffs': '0x4c0000'})
+
+    def test_second_app_in_a_dual_image_is_not_installed(self):
+        entries = [
+            ('nvs', 1, 0x02, 0x9000, 0x5000),
+            ('app0', 0, 0x10, 0x10000, 0x200000),
+            ('app1', 0, 0x11, 0x210000, 0x200000),
+            ('spiffs', 1, 0x82, 0x410000, 0x3E0000),
+        ]
+        launcher = inspect_bytes(merged_image(entries, app_image(0xF0000)))['launcher']
+        self.assertEqual(launcher['apps_not_installed'], ['app1'])
+        self.assertEqual(launcher['app_offset_in_image'], '0x10000')
+
     def test_empty_label_becomes_spiffs(self):
         entries = [('nvs', 1, 0x02, 0x9000, 0x5000), ('app0', 0, 0x10, 0x10000, 0x200000), ('', 1, 0x82, 0x210000, 0x100000)]
         data = inspect_bytes(merged_image(entries, app_image(0x80000)))['launcher']['data']

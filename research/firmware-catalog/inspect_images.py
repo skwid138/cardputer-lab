@@ -23,9 +23,11 @@ The Launcher rules mirrored here (bmorcelli/Launcher 3.0.0, 4b06de691df15b0fe6a9
 - an existing data partition with the same label is reused (SPIFFS/LittleFS: same subtype, any
   size; FAT: same subtype and at least the requested size), never erased;
 - free space is allocated first-fit from the lowest offset (launcherPartitionFindFreeRange);
+- data entries are placed fixed-size SPIFFS/LittleFS first, then FAT, then "use remaining" entries,
+  which drop a same-label entry (without erasing it) and take the largest free range;
 - the install tries app-then-data, then data-then-app; if neither fits, Launcher shows its layout
   menu (partition_install_layout.cpp launcherSelectInstallLayout).
-"use remaining" entries and the layout menu itself are reported, not emulated.
+The layout menu itself is reported, not emulated.
 
 Usage:
     python3 -I research/firmware-catalog/inspect_images.py IMAGE [IMAGE ...]
@@ -209,9 +211,13 @@ def try_install(layout: list, app_slot: int, data_plan: list, app_first: bool) -
         return True
 
     def add_data() -> bool:
-        for dp in data_plan:
-            if dp['size'] == 'use-remaining':
-                return False  # reported, not emulated
+        # launcherPrepareInstallDataPartitions: fixed-size SPIFFS/LittleFS, then FAT, then
+        # "use remaining" entries, which replace a same-label entry (without erasing it) and
+        # take the largest free range.
+        fixed = [dp for dp in data_plan if dp['subtype'] != 0x81 and dp['size'] != 'use-remaining']
+        fat = [dp for dp in data_plan if dp['subtype'] == 0x81]
+        remaining = [dp for dp in data_plan if dp['size'] == 'use-remaining']
+        for dp in fixed + fat:
             existing = next((e for e in layout if e[0] == dp['label']), None)
             if existing:
                 if existing[1] != 1 or existing[2] != dp['subtype']:
@@ -223,6 +229,17 @@ def try_install(layout: list, app_slot: int, data_plan: list, app_first: bool) -
             if off is None:
                 return False
             layout.append((dp['label'], 1, dp['subtype'], off, align(dp['size'], SECTOR)))
+        for dp in remaining:
+            existing = next((e for e in layout if e[0] == dp['label']), None)
+            if existing:
+                if existing[1] != 1 or existing[2] != dp['subtype']:
+                    return False
+                layout.remove(existing)
+            ranges = [(align(s, SECTOR), (n - (align(s, SECTOR) - s)) & ~(SECTOR - 1)) for s, n in free_ranges(layout)]
+            best = max(ranges, key=lambda r: r[1], default=(0, 0))
+            if best[1] == 0:
+                return False
+            layout.append((dp['label'], 1, dp['subtype'], best[0], best[1]))
         return True
 
     steps = (add_app, add_data) if app_first else (add_data, add_app)
@@ -286,6 +303,8 @@ def inspect(path: Path) -> dict:
     app_slot = align(app_size, APP_ALIGN)
     data_plan = launcher_data_plan(data, table)
     out['launcher'] = {
+        # Launcher installs exactly one app; any other app entries in the image are dropped.
+        'apps_not_installed': [e[0] for e in table if e[1] == 0 and e[3] != app_off],
         'app_offset_in_image': hex(app_off),
         'app_size': hex(app_size),
         'app_slot': hex(app_slot),
