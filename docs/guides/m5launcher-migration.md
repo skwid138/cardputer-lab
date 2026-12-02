@@ -2,7 +2,11 @@
 
 > **Status: DRAFT.**
 > - The tooling and gates are tested offline: `tools/cardlab`, plus bats tests for `tools/recovery`.
-> - **No step below has run on hardware yet.**
+> - **Rehearsal attempt 1 (2026-12-01):**
+>   - Stages 1 and 2 passed on hardware.
+>   - Stage 3's rename was never written to flash: this guide omitted **Apply Changes**. Bit Pirate's install then shared MeshCore's partition, and the disposable identity was lost.
+>   - See [the findings](../research/m5launcher-rehearsal-attempt-1.md).
+>   - Stages 3–4 below are corrected, and checkpoint reads were added. Nothing from Stage 3 on has passed on hardware yet.
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time.
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 
@@ -40,6 +44,14 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
 
 ## Rules while Launcher is installed
 
+- **Partition Manager edits are staged** [V Launcher 3.0.0 `partitioner.cpp`].
+  - Rename, Edit Size, Remove and Add change only an in-memory copy.
+  - Nothing is written until **Apply Changes → "Write table?" → confirm**. Launcher then shows "Writing table" and "Restart needed" and reboots.
+  - Leaving any other way discards the edit.
+- **An install adopts any existing partition with the label it declares** (normally `spiffs`): it doesn't erase it, warn, or check which app owns it [V `partition_install_layout.cpp`, `sd_functions.cpp`].
+  - **Never install a guest while MeshCore's data is labelled `spiffs`.**
+- **Checkpoint after every on-device layout change.** After a rename, an install or a delete, and before MeshCore or a guest boots on the new layout, take a [checkpoint read](#checkpoint-read-read-only).
+  - Partition Manager's screen alone is not proof.
 - **Keep MeshCore installed.** Never delete it, and never delete *all* apps.
 - **Never choose "Remove … data"** in Launcher. With no apps, or through that option, Launcher drops every data partition not named `spiffs`, including `mcdata`.
 - **No guest that mounts SPIFFS without a label** (for example Marauder). It would mount `mcdata`.
@@ -82,6 +94,34 @@ P0="$BK/PREMIGRATION_DIR_NAME"
 - **`P0`** is the verified pre-migration read. It holds `flash.bin`, `SHA256SUMS` and `mac.txt`, and is the rollback image for the rehearsal.
 - **`P1`** (Stage 8a) replaces it for the real migration.
 - **`BK`:** set it in the runbook's setup to wherever your backups live.
+
+## Checkpoint read (read-only)
+
+Used after every on-device layout change. Download mode, Cap removed. Replace `XXXXXXXX` with the current My ID prefix, or drop `--expect-pubkey-prefix XXXXXXXX` where a step says so.
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+C="$BK/$(date +%Y%m%d-%H%M%S)-checkpoint"
+mkdir -m 700 "$C"
+esp read-flash 0 ALL "$C/flash-current.bin"
+esp verify-flash 0x0 "$C/flash-current.bin"
+cardlab table show "$C/flash-current.bin" > "$C/table.json"
+jq -r '.partitions[] | "\(.label) \(.type)/\(.subtype) \(.offset) \(.size)"' "$C/table.json"
+cardlab image verify "$C/flash-current.bin" --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix XXXXXXXX > "$C/verify.json" && echo CHECKPOINT-OK
+jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
+```
+
+- *Expect:*
+  - `Verification successful (digest matched)`;
+  - the table listing;
+  - `CHECKPOINT-OK`;
+  - no names from the last command.
+- **On any failure, stop.** Don't boot MeshCore or the guest, and report the checkpoint. A read writes nothing to the device.
+- `--resident` passes only when:
+  - `mcdata` exists exactly once;
+  - it is the first and lowest-offset `data/spiffs` entry;
+  - its size is `0x70000`;
+  - it holds the MeshCore identity.
 
 ## Stage 0: prerequisites
 
@@ -159,13 +199,33 @@ echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHE
 - Note the disposable **My ID**.
 - With the Cap removed, nothing is transmitted, even after onboarding.
 
-**3. Partition Manager:** rename MeshCore's `spiffs` to **`mcdata`**. Boot MeshCore again.
-- *Expect:* the **same** disposable ID, and no onboarding.
-- This shows the label-free mount found `mcdata` [HW].
+**3. Partition Manager: rename MeshCore's `spiffs` to `mcdata`, and write it.**
+1. Launcher → PMan → the `spiffs` entry (0x70000) → **Rename** → `mcdata`.
+   - *Expect:* "Partition renamed". This only stages the change.
+2. Choose **Apply Changes**, then confirm "Write table?".
+   - *Expect:* "Writing table", then "Restart needed", then a restart.
+3. Open PMan again.
+   - *Expect:* `mcdata` at the same offset and size, and **no** `spiffs` entry.
+   - If `spiffs` is still listed, the rename wasn't written. Stop.
+4. Boot MeshCore.
+   - *Expect:* the **same** disposable ID, and no onboarding. This shows the label-free mount found `mcdata` [HW].
+5. **[Checkpoint read](#checkpoint-read-read-only)** with the disposable prefix.
+   - *Expect:* `CHECKPOINT-OK`. Don't install a guest without it.
 
-**4. Install Bit Pirate from SD.** Boot it and use a storage feature once (for example, save a profile), so it formats its own LittleFS `spiffs`.
-- Switch **MeshCore → Bit Pirate → MeshCore three times**.
-- *Expect:* MeshCore's ID never changes, and Bit Pirate's saved item persists [HW].
+**4. Install Bit Pirate from SD.**
+1. Run the install.
+   - *Expect:* "Installing …", "Writing table", "Setting boot", "Complete", then a restart into Bit Pirate.
+   - **If Launcher instead offers a layout menu** (choices like "Use … partition" or "Remove … data"), choose **Cancel** and stop.
+2. At Bit Pirate's first screen, **don't start the Wi-Fi web terminal or any storage feature yet.** Power off.
+   - Bit Pirate v1.8 mounts (and if necessary formats) its LittleFS only on demand [V `8a91778`].
+3. Open Launcher's PMan.
+   - *Expect:* `mcdata` unchanged, and a **separate** `spiffs` at a higher offset.
+4. **[Checkpoint read](#checkpoint-read-read-only)** with the disposable prefix.
+   - *Expect:* `CHECKPOINT-OK`. Bit Pirate's `spiffs` may show as `erased` or as stale data; it is formatted on first use.
+5. Boot Bit Pirate and use a storage feature once (for example, save a profile), so it formats its own LittleFS `spiffs`.
+6. Switch **MeshCore → Bit Pirate → MeshCore three times**.
+   - *Expect:* MeshCore's ID never changes, and Bit Pirate's saved item persists [HW].
+   - **If MeshCore ever shows onboarding, don't complete it.** Power off and take a checkpoint read into a new directory.
 - *Optional research timing* (issue #9): time a Partition Manager backup and restore of Bit Pirate's `spiffs` to SD.
 
 ### Stage 5: read the rearranged device (read-only)
@@ -178,14 +238,13 @@ esp read-flash 0 ALL "$R1/flash-current.bin"
 esp verify-flash 0x0 "$R1/flash-current.bin"
 cardlab table show "$R1/flash-current.bin" > "$R1/table.json"
 jq -r '.partitions[] | "\(.label) \(.type)/\(.subtype) \(.offset) \(.size)"' "$R1/table.json"
-cardlab image verify "$R1/flash-current.bin" --expect-pubkey-prefix XXXXXXXX > "$R1/verify.json"
+cardlab image verify "$R1/flash-current.bin" --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix XXXXXXXX > "$R1/verify.json" && echo CHECKPOINT-OK
 ```
 
 - **Replace `XXXXXXXX`** with the disposable My ID prefix.
 - *Expect:*
-  - `mcdata` is the lowest-offset `data/spiffs` partition, size `0x70000`;
-  - Bit Pirate's `spiffs` shows as `littlefs` in `verify.json`;
-  - verify ends with `passed` [HW].
+  - `CHECKPOINT-OK`: `mcdata` is the first and lowest-offset `data/spiffs` partition, size `0x70000`, and holds the disposable identity;
+  - Bit Pirate's `spiffs` shows as `littlefs` in `verify.json` [HW].
 
 ### Stage 6: prove the packing path with the disposable identity
 
@@ -293,8 +352,10 @@ echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHE
 1. Install MeshCore from SD. **Boot it once and stop at the onboarding screen. Do not complete onboarding.**
    - That first boot formats its new partition with a throwaway identity, so the partition holds valid SPIFFS.
    - Without onboarding (and without the Cap) nothing is ever transmitted.
-2. Power off. In Launcher's Partition Manager, rename `spiffs` to **`mcdata`**.
-3. Install Bit Pirate from SD. It doesn't need to be run yet.
+2. Power off. In Launcher's Partition Manager, rename `spiffs` to **`mcdata`**, then **Apply Changes** and confirm "Write table?", exactly as in Stage 3.
+   - Open PMan again. *Expect:* `mcdata`, and no `spiffs`.
+3. [Checkpoint read](#checkpoint-read-read-only) **without** `--expect-pubkey-prefix XXXXXXXX` (the throwaway identity). *Expect:* `CHECKPOINT-OK`.
+4. Install Bit Pirate from SD, as in Stage 4 steps 1–3. Don't run any storage feature.
 
 **8e. Read the rearranged device (read-only):**
 
@@ -306,10 +367,10 @@ esp read-flash 0 ALL "$R2/flash-current.bin"
 esp verify-flash 0x0 "$R2/flash-current.bin"
 cardlab table show "$R2/flash-current.bin" > "$R2/table.json"
 jq -r '.partitions[] | "\(.label) \(.type)/\(.subtype) \(.offset) \(.size)"' "$R2/table.json"
-cardlab image verify "$R2/flash-current.bin" > "$R2/verify.json"
+cardlab image verify "$R2/flash-current.bin" --resident mcdata --resident-size 0x70000 > "$R2/verify.json" && echo CHECKPOINT-OK
 ```
 
-- *Expect:* `mcdata` is the first and lowest-offset `data/spiffs` entry, size `0x70000`, and verify ends with `passed`.
+- *Expect:* `CHECKPOINT-OK`: `mcdata` is the first and lowest-offset `data/spiffs` entry, size `0x70000`, and holds the (throwaway) identity.
 - No prefix check here: this is the throwaway identity.
 
 **8f. Write the real identity (WRITE, needs approval):**
@@ -351,6 +412,7 @@ pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
 ## Acceptance
 
 - The identity check passes after the migration and again after three guest switches.
+- Every checkpoint read printed `CHECKPOINT-OK`.
 - The guest's data persists across switches.
 - **The rollback was exercised for real** (Stage 7) and restored the real identity.
 - No secret material was printed, committed or written inside the repository.
@@ -362,6 +424,9 @@ pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
 |---|---|
 | A gate prints no `GATE-OK`/`PGATE-OK` | Fix the reason it names; nothing was written |
 | MeshCore shows onboarding after a write | **Don't complete it.** Power off, then run the Stage 7 rollback with the latest verified read |
+| MeshCore shows onboarding after a guest was installed or used | **Don't complete it.** Power off and take a checkpoint read into a new directory, as evidence. The guest probably shares MeshCore's partition (rehearsal attempt 1). A rollback needs approval |
+| PMan still lists `spiffs` after the rename | The rename wasn't written. Rename again, then Apply Changes |
+| A checkpoint doesn't print `CHECKPOINT-OK` | Stop. Don't boot MeshCore or the guest. Nothing was written; report the failing check names |
 | Launcher doesn't see the SD card (Launcher #460) | Try another card or reformat as FAT32/MBR; nothing on flash changed |
 | Power lost during a Launcher partition-table write; device boot-loops | Manual download mode, then the Stage 7 rollback |
 | Bit Pirate or another guest overwrote `mcdata` | Stage 7 rollback, then review the guest against the rules above |
