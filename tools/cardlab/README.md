@@ -38,6 +38,7 @@ uv run cardlab image extract-spiffs IMAGE --partition spiffs --output /private/d
 uv run cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from /private/dir/files --size 0x70000 --output /private/dir/mcdata.spiffs.bin
 uv run cardlab spiffs verify /private/dir/mcdata.spiffs.bin --against IMAGE --partition spiffs --expect-size 0x70000
 uv run cardlab table show TABLE_DUMP_OR_IMAGE
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix 1a2b3c4d
 ```
 
 - **`image extract-spiffs`** writes a partition's files into a **new** 0700 directory (files 0600).
@@ -51,6 +52,13 @@ uv run cardlab table show TABLE_DUMP_OR_IMAGE
   - has an unchanged, self-consistent identity.
 - **`table show`** prints a partition table, with numeric offsets for scripts, from a raw dump of 0x8000–0x8FFF or from a full image.
 - **`image verify`** also accepts Launcher layouts. A guest's LittleFS (or an erased partition) in a SPIFFS-subtype partition is reported, not failed.
+  - On its own it cannot tell whether MeshCore's data is shared with a guest: a node whose identity sits in a partition labelled `spiffs` looks healthy.
+  - **`--resident LABEL`** (with optional **`--resident-size`**) adds the migration's layout checks. They pass only when:
+    - exactly one SPIFFS-subtype partition has that label;
+    - it is the first SPIFFS entry in table order (what MeshCore's label-free mount picks) and has the lowest offset;
+    - it has the expected size;
+    - the MeshCore identity is in it.
+  - The label may not be `spiffs`: Launcher installs and LittleFS guests use that label, so a partition with it is never MeshCore's alone.
 
 ## Output contract
 

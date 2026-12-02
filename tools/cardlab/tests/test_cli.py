@@ -525,3 +525,171 @@ def test_verify_still_fails_on_an_unrecognisable_data_partition(
     code, report, _ = run(capsys, "image", "verify", str(launcher_image(tmp_path, garbage)))
     assert code == 1
     assert "data_partition_spiffs_readable" in failed_checks(report)
+
+
+# --- Resident partition (--resident): MeshCore's own data partition under Launcher (#5) ---
+# NULL-label SPIFFS.begin() mounts the first SPIFFS-subtype entry in table order, and
+# Launcher installs reuse any partition labelled spiffs, so the resident must be the first
+# and lowest-offset SPIFFS entry, must hold the identity, and must not be labelled spiffs.
+
+RESIDENT_CHECKS = {
+    "resident_partition_present",
+    "resident_first_spiffs_in_table_order",
+    "resident_lowest_spiffs_offset",
+    "resident_size",
+    "meshcore_identity_in_resident",
+}
+
+
+def layout_image(tmp_path: Path, data: list[tuple[str, int, bytes]]) -> Path:
+    """A Launcher layout whose SPIFFS-subtype partitions are listed in the given order."""
+    from builders import Entry, place
+
+    entries = [
+        Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+        Entry(1, 0x00, 0xE000, 0x2000, "otadata"),
+        Entry(0, 0x20, 0x10000, 0x150000, "launcher"),
+        Entry(0, 0x10, 0x170000, 0x170000, "app0"),  # MeshCore, labelled app0 for the builder
+    ] + [Entry(1, 0x82, offset, SPIFFS_SIZE, label) for label, offset, _ in data]
+    path = write_image(tmp_path, "layout.bin", entries=entries, spiffs=None)
+    flash = bytearray(path.read_bytes())
+    place(flash, 0x10000, app_image(project="launcher"))
+    for _, offset, blob in data:
+        place(flash, offset, blob.ljust(SPIFFS_SIZE, b"\xff"))
+    path.write_bytes(bytes(flash))
+    return path
+
+
+def resident(size: int = SPIFFS_SIZE) -> list[str]:
+    return ["--resident", "mcdata", "--resident-size", hex(size)]
+
+
+def test_resident_checks_pass_on_the_intended_layout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = launcher_image(tmp_path, LITTLEFS_SUPERBLOCK)
+    code, report, text = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 0, text
+    assert {c["name"] for c in report["checks"]} >= RESIDENT_CHECKS
+    assert report["resident"] == {
+        "label": "mcdata",
+        "offset": "0x2e0000",
+        "size": "0x10000",
+        "first_in_table_order": True,
+        "lowest_offset": True,
+    }
+    assert_no_secrets(text)
+
+
+def rehearsal_1_image(tmp_path: Path) -> Path:
+    """The layout read after rehearsal attempt 1 (2026-12-01, #5), with synthetic contents.
+
+    The Stage 3 rename to mcdata never reached flash, so Bit Pirate's install reused
+    MeshCore's partition, still labelled spiffs, as its own.
+    """
+    from builders import Entry
+
+    entries = [
+        Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+        Entry(1, 0x00, 0xE000, 0x2000, "otadata"),
+        Entry(0, 0x20, 0x10000, 0x150000, "launcher"),
+        Entry(1, 0x03, 0x160000, 0x10000, "coredump"),
+        Entry(0, 0x10, 0x170000, 0x170000, "app0"),  # MeshCore ("meshco" on the device)
+        Entry(1, 0x82, 0x2E0000, SPIFFS_SIZE, "spiffs"),
+        Entry(0, 0x11, 0x350000, 0x3E0000, "bitpir"),
+    ]
+    return write_image(tmp_path, "rehearsal1.bin", entries=entries)
+
+
+def test_rehearsal_1_layout_passes_a_plain_verify(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Why --resident exists: without it the shared layout looks like a healthy node.
+    code, report, _ = run(capsys, "image", "verify", str(rehearsal_1_image(tmp_path)))
+    assert code == 0
+    assert report["meshcore"]["partition"] == "spiffs"
+
+
+def test_resident_checks_fail_on_the_rehearsal_1_layout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = rehearsal_1_image(tmp_path)
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert failed_checks(report) == {"resident_partition_present", "meshcore_identity_in_resident"}
+    assert report["resident"] is None
+
+
+def test_resident_checks_fail_when_another_spiffs_entry_comes_first_in_table_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = layout_image(
+        tmp_path,
+        [("spiffs", 0x300000, LITTLEFS_SUPERBLOCK), ("mcdata", 0x2E0000, node_spiffs())],
+    )
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert failed_checks(report) == {"resident_first_spiffs_in_table_order"}
+
+
+def test_resident_checks_fail_when_another_spiffs_entry_has_a_lower_offset(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = layout_image(
+        tmp_path,
+        [("mcdata", 0x300000, node_spiffs()), ("spiffs", 0x2E0000, LITTLEFS_SUPERBLOCK)],
+    )
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert failed_checks(report) == {"resident_lowest_spiffs_offset"}
+
+
+def test_resident_checks_fail_when_the_identity_is_in_another_partition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = layout_image(tmp_path, [("mcdata", 0x2E0000, b""), ("spiffs", 0x300000, node_spiffs())])
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert failed_checks(report) == {"meshcore_identity_in_resident"}
+
+
+def test_resident_checks_fail_on_a_size_mismatch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = launcher_image(tmp_path, LITTLEFS_SUPERBLOCK)
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident(SPIFFS_SIZE * 2))
+    assert code == 1
+    assert failed_checks(report) == {"resident_size"}
+
+
+def test_resident_checks_fail_on_a_duplicated_resident_label(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = layout_image(tmp_path, [("mcdata", 0x2E0000, node_spiffs()), ("mcdata", 0x300000, b"")])
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert "resident_partition_present" in failed_checks(report)
+
+
+def test_resident_size_is_optional(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    image = launcher_image(tmp_path, LITTLEFS_SUPERBLOCK)
+    code, report, text = run(capsys, "image", "verify", str(image), "--resident", "mcdata")
+    assert code == 0, text
+    assert "resident_size" not in {c["name"] for c in report["checks"]}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--resident", "spiffs"], ["--resident-size", "0x70000"]],
+    ids=["shared-label", "size-without-resident"],
+)
+def test_bad_resident_arguments_are_usage_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    image = launcher_image(tmp_path, LITTLEFS_SUPERBLOCK)
+    try:
+        code = main(["image", "verify", str(image), *args])
+    except SystemExit as exit_info:
+        code = int(exit_info.code or 0)
+    assert code == 2
+    assert capsys.readouterr().out == ""

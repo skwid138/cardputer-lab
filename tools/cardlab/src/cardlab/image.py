@@ -89,6 +89,8 @@ def verify(
     image_name: str,
     sums_text: str | None = None,
     expected_prefix: str | None = None,
+    resident: str | None = None,
+    resident_size: int | None = None,
 ) -> dict[str, Any]:
     checks: list[Check] = []
     digest = hashlib.sha256(blob).hexdigest()
@@ -136,6 +138,8 @@ def verify(
 
     _verify_apps(blob, table, report, checks)
     _verify_data(blob, table, report, checks, expected_prefix)
+    if resident is not None:
+        _verify_resident(table, report, checks, resident, resident_size)
     return _finish(report, checks)
 
 
@@ -209,6 +213,49 @@ def _verify_data(
             checks.extend(_meshcore_checks(summary, expected_prefix))
     if report["meshcore"] is None:
         checks.append(Check("meshcore_identity_present", False, "no MeshCore identity found"))
+
+
+def _verify_resident(
+    table: PartitionTable,
+    report: dict[str, Any],
+    checks: list[Check],
+    label: str,
+    expected_size: int | None,
+) -> None:
+    """Check MeshCore's own data partition under Launcher (the migration's "resident").
+
+    zbruceli MeshCore mounts with a NULL label, which ESP-IDF resolves to the first
+    SPIFFS-subtype entry in table order; Launcher keeps its table sorted by offset. Requiring
+    both keeps a later re-sort from changing what MeshCore mounts.
+    """
+    spiffs = _spiffs_partitions(table)
+    matches = [p for p in spiffs if p.label == label]
+    present = len(matches) == 1
+    detail = "" if present else f"{len(matches)} SPIFFS partitions are labelled {label}"
+    checks.append(Check("resident_partition_present", present, detail))
+    report["resident"] = None
+    if present:
+        part = matches[0]
+        first = spiffs[0] is part
+        lowest = part.offset == min(p.offset for p in spiffs)
+        report["resident"] = {
+            "label": part.label,
+            "offset": f"0x{part.offset:x}",
+            "size": f"0x{part.size:x}",
+            "first_in_table_order": first,
+            "lowest_offset": lowest,
+        }
+        detail = "" if first else f"{spiffs[0].label} comes first in table order"
+        checks.append(Check("resident_first_spiffs_in_table_order", first, detail))
+        lowest_label = min(spiffs, key=lambda p: p.offset).label
+        detail = "" if lowest else f"{lowest_label} has a lower offset"
+        checks.append(Check("resident_lowest_spiffs_offset", lowest, detail))
+        if expected_size is not None:
+            sized = part.size == expected_size
+            checks.append(Check("resident_size", sized, f"0x{part.size:x}"))
+    found = report["meshcore"]["partition"] if report["meshcore"] else None
+    detail = "" if found == label else f"identity found in {found or 'no partition'}"
+    checks.append(Check("meshcore_identity_in_resident", found == label, detail))
 
 
 _LITTLEFS_MAGIC = b"littlefs"
