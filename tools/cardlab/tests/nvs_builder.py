@@ -8,7 +8,7 @@ import zlib
 PAGE_SIZE = 4096
 ENTRY_SIZE = 32
 ENTRIES_PER_PAGE = 126
-WRITTEN, ERASED = 0b10, 0b00
+WRITTEN, ERASED, EMPTY, ILLEGAL = 0b10, 0b00, 0b11, 0b01
 STR, U8, I32, BLOB_DATA = 0x21, 0x01, 0x14, 0x42
 
 
@@ -45,16 +45,25 @@ class NvsBuilder:
         return index
 
     def string(
-        self, ns: str, key: str, value: bytes, state: int = WRITTEN, crc: int | None = None
+        self,
+        ns: str,
+        key: str,
+        value: bytes,
+        state: int = WRITTEN,
+        crc: int | None = None,
+        continuation: int | None = None,
+        terminated: bool = True,
     ) -> None:
-        raw = value + b"\x00"
+        """continuation: the state of the value slots, if not the header's (a torn write)."""
+        raw = value + b"\x00" if terminated else value
         span = 1 + (len(raw) + ENTRY_SIZE - 1) // ENTRY_SIZE
         data_crc = _crc(raw) if crc is None else crc
         data = struct.pack("<HHI", len(raw), 0xFFFF, data_crc)
         payload = raw.ljust((span - 1) * ENTRY_SIZE, b"\xff")
         chunks = [payload[i : i + ENTRY_SIZE] for i in range(0, len(payload), ENTRY_SIZE)]
         header = entry_header(self.namespaces[ns], STR, span, key, data)
-        self.raw_slots(state, [header, *chunks])
+        self.raw_slots(state, [header])
+        self.raw_slots(state if continuation is None else continuation, chunks)
 
     def integer(self, ns: str, key: str, type_: int, value: int, state: int = WRITTEN) -> None:
         fmt = {U8: "<B", I32: "<i"}[type_]
