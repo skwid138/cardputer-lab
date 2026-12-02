@@ -74,8 +74,16 @@ uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --de
     - Its tests mix the registry with synthetic secret-bearing records, including value bytes forged to look like registry entries.
   - **`--guest LABEL`** (with optional **`--guest-size`**) is for the checkpoint after a guest's install, before its first storage use.
     - It requires exactly one `data/spiffs` partition with that label, above the resident, overlapping nothing.
-    - Its contents (`erased`, `littlefs`, `spiffs`, `unformatted`) and SHA-256 are reported, not judged, because Launcher never erases a new data partition.
-    - **`--guest-filesystem KIND`** requires those contents, e.g. `littlefs` once the guest has saved data.
+    - Its contents and SHA-256 are reported, not judged, because Launcher never erases a new data partition. The contents are classified by **signature only**:
+      - `erased` (all 0xFF);
+      - `littlefs` (a LittleFS v2 superblock magic at its place in block 0 or 1);
+      - `spiffs` (SPIFFS block magic valid for this partition's size);
+      - `unformatted` (neither; for example stale bytes, or block headers left by an older, differently sized SPIFFS volume);
+      - `ambiguous` (both a LittleFS superblock and valid SPIFFS magic).
+    - Residual SPIFFS headers never mask a LittleFS superblock (#37).
+    - **`--guest-filesystem KIND`** requires those contents, e.g. `littlefs` once the guest has saved data. `ambiguous` matches no KIND, so the check fails closed.
+    - **Recognition is not integrity:** `littlefs` means the superblock signature is there. It doesn't mean the filesystem is intact or would mount, and nothing else in it is parsed. Byte-level persistence is `--guest-sha256`'s job, and whether the guest can still load its data is a hardware check.
+    - Data partitions other than the named guest are still read as SPIFFS. A guest's LittleFS over residual SPIFFS headers therefore fails `data_partition_<label>_magic` when `--guest` isn't given (fails closed).
     - **`--guest-sha256 DIGEST`** requires the guest's bytes to equal an earlier report's `guest.sha256`. This is how a final read proves the guest's data persisted, rather than merely that a filesystem is there.
   - **`--deleting APP --deleting-spiffs-link LABEL|none`** checks, before the app is deleted in Launcher, that the delete neither erases nor moves the resident.
     - The registry must be established and must hold exactly the expected association: APP registered, its data link `LABEL` (or none), no FAT links.
