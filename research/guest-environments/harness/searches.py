@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Byte-level harness searches behind results/byte-harness.txt.  RESEARCH ONLY.
 
-Manual (about ten minutes on one core); timings go to stderr so stdout can be diffed.
+Manual (about twelve minutes on one core); timings go to stderr so stdout can be diffed.
 Deterministic: exhaustive DFS in a fixed order, and random runs with fixed seeds.
 
     cd research/guest-environments/harness

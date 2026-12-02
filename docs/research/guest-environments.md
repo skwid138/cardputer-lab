@@ -15,6 +15,7 @@ The durable findings of the 2026-12-01 guest-environment research.
     - **Owner decision (2026-12-01):** G1c is the preferred research direction, with an **eight-slot** initial research baseline. That is not a production flash layout. See [G1c slot study](#g1c-slot-study-2026-12-01).
   - It also depends on an **SD-durability assumption**.
   - See [Model hardening](#model-hardening-2026-12-01-review).
+- **Byte-level harness (2026-12-02) [model]:** an implementation that decides only from what flash *reads* needs rules the abstract model gets for free by inspecting true slot contents. Examples: a record slot that reads blank can later read valid, and P3's disable must not depend on a read-back. Counterexamples, mitigations, costs and the AN500 / SD-revert fault classes: [byte-level fault harness](../../research/guest-environments/README.md#byte-level-fault-harness-track-c-2026-12-02).
 - **Labels:**
   - **[V]** verified in a cited primary source, or measured by the stated command;
   - **[I]** inference;

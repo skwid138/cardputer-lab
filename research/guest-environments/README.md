@@ -21,6 +21,8 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `models/premise_r_runs.py` | The slower runs behind [designing out premise R](#designing-out-premise-r-g1c) (about seven minutes) |
 | `models/slot_study.py` | The runs behind the [G1c slot study](#g1c-slot-study-owner-adopted-baseline-8-slots) (about fourteen minutes) |
 | `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 7 s), run in CI |
+| `harness/` | [Byte-level fault harness](#byte-level-fault-harness-track-c-2026-12-02): synthetic NOR flash and SD store, a byte-level rendering of P with G1c, differential checks against `txn_model.py`, and `searches.py` (about twelve minutes) |
+| `tests/test_byte_harness.py` | The harness's counterexample witnesses and mitigations as fast regression checks (about 2 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
 ## Provenance
@@ -69,7 +71,8 @@ python3 -I crypto_model.py
   - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about two minutes; timings go to stderr);
   - `python3 -I premise_r_runs.py > ../results/premise-r-runs.txt` (about seven minutes; timings go to stderr);
   - `python3 -I slot_study.py > ../results/slot-study.txt` (about fourteen minutes; timings go to stderr);
-  - `python3 -I crypto_model.py > ../results/crypto.txt`.
+  - `python3 -I crypto_model.py > ../results/crypto.txt`;
+  - from `harness/`: `python3 -I searches.py > ../results/byte-harness.txt` (about twelve minutes; timings go to stderr).
 - Suites are `baseline`, `keyboot`, `mutants`, `hardening`, `livelock` and `random`.
 - **Regression checks,** from the repository root: `python3 -m unittest discover -s research/guest-environments/tests -v`.
 - `--depth` is the number of injected faults for the exhaustive searches.
@@ -88,7 +91,7 @@ python3 -I crypto_model.py
    - partition-table writes and class changes;
    - full-image restore (covered only by the crypto model);
    - Launcher's own `nvs` writes;
-   - marginal cells in data blocks;
+   - marginal cells in data blocks (now covered by the [byte-level harness](#byte-level-fault-harness-track-c-2026-12-02));
    - concurrency.
 2. **The physics is assumed, not measured.** "Marginal" programs (cells that read differently from boot to boot) are an adversarial assumption [I].
 3. **The 2026-12-01 independent review raised four items:**
@@ -467,4 +470,101 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
   - no proof about any real construction, encoding, RNG or implementation.
   It also lists what a real design needs. The model's output is unchanged.
 - **Tracked SHA-256 after this change:** `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0`. The original was `9ced170a…fc13`; the only difference is the docstring.
+
+## Byte-level fault harness (track C, 2026-12-02)
+
+A host-side, stdlib-only research prototype under [`harness/`](harness/). It is **not** product code, not a mandated implementation, and never a `cardlab` dependency. Every result below is **[model]**: a statement about the protocol as rendered at byte level under the named fault assumptions, not about silicon, an SD card, or this board's flash.
+
+### Why it adds value
+
+`txn_model.py` makes some decisions from state an implementation cannot observe:
+- `scrub_others()`, `collect()` and `blank_slot()` test `s.lra[i] is not None`, the slot's true contents, while code can only read it;
+- `leave_P()` re-disables only if `ctx.s.magic != '00'` (true state, including a marginal magic);
+- `stage_P()` skips sector 0 or a unit on true identity;
+- marginal cells are all-or-nothing and exist only in records and the magic byte; data units are never marginal ([Limitations](#limitations) item 1); SD commits are atomic.
+
+The harness renders the same protocol so that **every decision reads bytes**. Each place where the abstract model peeks becomes a named `Policy` choice: `'oracle'` reproduces the abstract model (for differential testing), the others are implementable rules. The protocol is ported from `txn_model.py` with the same op names; the reserve rule follows PR #33 (an owner session uses the reserve only when no ordinary slot is blank; identical to `main` for the first-blank configurations compared here).
+
+### What is modelled (each fault an explicit, named assumption)
+
+| Layer | Model | Labels |
+|---|---|---|
+| Flash (`nor.py`) | Sparse 8 MiB NOR, 4 KiB erase sectors, AND-only programs in transactions of at most 64 B that never cross a 256 B page (ESP-IDF, see [review item 1](#review-item-1-in-place-re-programming-and-record-slot-erases)); cells carry charge 0–4, so interrupted operations leave weak cells; optional 8 MiB backing file in a temporary directory | [I] semantics |
+| Interrupted program | `prefix`, `bits` (a torn byte), `weak1`–`weak3` (cells part-charged) | [I] |
+| Interrupted erase | `weak1`–`weak3` (looks erased at one threshold, old content at another), `partial`, `zero`, and from Renesas AN500 §6.2: `preprog` (pre-program cut: "some cells programmed, some erased") and `overerase` (may "appear fully erased") | [I]; AN500 is [V vendor, generic NOR] |
+| BITLINE (optional) | While a sector holds over-erased cells, a programmed 0 elsewhere in its physical block may read as 1, until that sector is erased to completion (AN500 §6.2, "very low probability"; physical blocks "typically 1 to 8 Mbit", usually not in datasheets) | [V vendor statement]; no data for the GD25Q64-class part [HW] |
+| Reads | R-CORR: one threshold per sector per boot, lowest or highest (the abstract "marginal" lifted to bytes); R-THRESH: any threshold (nested, physical); R-BIT: the per-bit pattern "the magic reads 0xE9, the rest reads old" | [I], increasingly adversarial |
+| SD (`sdcard.py`) | SD-ABSENT; SD-TORN (truncated file); SD-REVERT (synced, read-back writes of the interrupted session revert at the power cut); SD-ROT (`gen_rot`) | SD-REVERT is [S by analogy, SSD/MLC sources] |
+| Process | Power cut before any operation, between an erase and its program, between program transactions, or inside one primitive under each fault model; then every reset class and read resolution | — |
+
+AN500 Rev.A1 (2024-02-13), <https://www.renesas.com/en/document/apn/nor-flash-memory-erase-operation>, PDF SHA-256 `2a85a4ef710efbf15e9467f4dfb5dae27eb67547725b2d1d6ee508fabbf48102`, read 2026-12-02 (text extracted locally; same file as the track-F note). The relevant statements: §1 three phases (pre-program, erase, recovery); §6.1 an asynchronous interruption leaves bits "Programmed, Erased, or Over-erased"; §6.2 cases a–c, "may appear fully erased, BUT … may not have a sufficient erase margin or be over-erased", over-erased bits leak on the shared bitline, "very low probability that certain cells in the surrounding physical block may be read incorrectly", a stored "0" can be "read / detected as '1'"; §6.3 flag the start of an erase, remember its address, restart it after reset.
+
+### Differential check against `txn_model.py`
+
+With `'oracle'` decisions, the abstract fault profile, and records programmed in one transaction (so a torn record is the abstract all-or-nothing marginal record):
+- **Uninterrupted traces are identical** to `txn_model.py` (op names and statuses, six switches; 3 slots, 8 rotating, 8 + 1);
+- **Exhaustive verdicts agree**: the same outcome kinds at depth 3 (3 slots), depth 2 (conservative profile; 4 rotating slots), and identical `STUCK:wait:no-blank-record-slot` counts. Node and `converged` counts differ by design: the byte model has more crash points per operation;
+- **Erase costs reproduce the slot study** (6 record erases per switch; hottest sector 0.75 rotating, 3.00 first-blank, 8 slots).
+
+### Findings
+
+| # | Class | Faults | Assumption it needs | Witness test (`tests/test_byte_harness.py`) | Mitigation, and its result [model] |
+|---|---|---|---|---|---|
+| 1 | **Premise B: a record slot that reads blank can later read valid.** Under the README's stated rule "erase every non-blank slot that fails its CRC", a marginal copy that reads 0xFF escapes scrub and cleanup; its seq later exceeds the commit, a later boot regresses to a stale STAGING, and Launcher re-stages over B's writes (`INV3:lost-writes-of-B`) | 4 (3 and 4 slots, 4 and 8 rotating) | R-CORR marginal record (the abstract model's own), one-transaction records | `PremiseB.test_witness_a_blank_reading_copy_outranks_the_commit` | **F1** (track A: before the first append, erase every non-authoritative slot that does not read valid, *including blank-looking ones*) and **gc-all** (cleanup erases every other slot): clean to 4 faults (F1 also with 8 rotating slots, and to 3 faults under the AN500 erase faults); `PremiseB.test_f1_gc_all_and_the_oracle_rule_erase_the_hidden_copy`. Cost: 14 / 13 record erases per switch instead of 6; hottest rotating sector 1.62 / 1.50 erases per switch instead of 0.75 (about 62k / 67k switches to 100k cycles instead of 133k; 0.7 s typical, 4.2 s worst record-store time) |
+| 1a | Records written as **two transactions with the check word last** remove the torn-*program* source (no torn program state reads both blank and valid; `codec.torn_study`), but **not** the torn-*erase* source (weak and over-erased erases read blank or old) | — | — | `PremiseB.test_two_transaction_records_remove_the_torn_program_source_but_not_torn_erases` | With the natural rule, 3 slots: clean to **5 faults** in the abstract profile (961,434 nodes, 632 s), and to 4 under R-THRESH with 1–3-level erase faults (276,087 nodes, 180 s); `searches.py --suite deep`. A bound, not a proof: torn erases still produce blank-then-valid slots |
+| 2 | **P3's "read back, re-program until stable" skips the disable** when a marginal magic reads 0x00; on a later boot it reads 0xE9 and the outgoing guest boots under STAGING (`INV2`, then INV3) | 2 | R-CORR marginal magic (the abstract model's own) | `DisableReadBack.test_witness_read_check_lets_the_guest_run_under_staging` | Program 0x00 unconditionally (what `txn_model.py` effectively does by peeking): clean to 3 faults; `DisableReadBack.test_programming_0x00_unconditionally_firms_the_magic` |
+| 3 | **Verified-skip (G4) on marginal units.** A torn unit program that reads complete on one boot is skipped, the switch commits, and the guest runs on cells that read otherwise on another boot (`INV1w`, and hard `INV1` under the other read; random runs also reach `recovery:active-image-damaged`) | 1 | Marginal cells in data units (not modelled by `txn_model.py`) | `VerifiedSkipOnMarginalUnits.test_witness_content_skip_commits_over_a_marginal_unit` | Rewrite every unit on resume (`skip='never'`): clean to 2 faults, at the cost of a full re-stage per resumed session (worse livelock). **But it conflicts with G5′:** with one unreadable generation, the live units are the target's only readable copy, and a torn rewrite destroys them (INV3 at 2 faults; `RewriteOnResumeVersusG5Prime`). `txn_model.py` sidesteps this only by disabling G5′ under `noskip`, which is its killed `strict_source` mutant. **`g5_recapture`** (capture the live units as a new target generation and re-point STAGING before rewriting, the G3c pattern) is clean to 3 faults. A progress log written after each unit completes would keep the skip sound instead [I, not modelled] |
+| 4 | **AN500 BITLINE with all slots in one physical block.** One interrupted, over-erasing cleanup erase makes the solid authoritative record misread: the store reads empty (`STUCK:recovery:no-record`, owner needed), and the active guest boots while its own record misreads (`INV2m`, no protocol action) | 1 | AN500 §6.2 cross-block leakage | `An500Bitline.test_witness_one_fault_empties_the_store_for_that_boot` | **No INV1/INV3 found to depth 3** with G1c as specified. At 2 faults the **scrub erases the solid authoritative record** because it misreads as torn; in the witness the session re-writes the same decision and the active guest then boots with no readable record (`INV2 … record-none`). F1 does not change this. Slots one physical block apart: identical to no-BITLINE (`test_slots_in_separate_physical_blocks_are_not_victims`). Re-erasing blank-looking slots when the store reads abnormal (AN500 §6.3 without an intent flag): clears the leak in the witness and cuts `recovery:no-record` stops (`test_re_erasing_blank_looking_slots_clears_the_leak`); it cannot help when the over-erased slot reads non-blank |
+| 5 | **R-BIT sector-0 resurrection.** A torn erase of the outgoing image's sector 0 can read as that image intact with the magic as 0xE9 ("magic erased first"), so it boots under STAGING. Also with G1c's oracle decisions: it is a property of P's single-byte bootability switch, not of an implementation choice | 1 | Per-bit adversarial reads (R-BIT); never under R-CORR or R-THRESH | `BitwiseMagicResurrection.test_witness_the_outgoing_image_boots_under_staging` | **kill_hash**: at P3, also clear the first byte of the appended SHA-256, which lives in another sector: clean to 2 faults under R-BIT, and no new outcome kinds to 3 faults under the abstract profile (`test_a_second_kill_byte_in_the_hash_sector_keeps_it_invalid`) |
+| 6 | **SD-REVERT.** If the card reverts the interrupted session's synced, read-back writes, one power cut after staging began loses the outgoing environment's latest writes. A barrier alone is not enough: the revert also removes g′ from the manifest, and G3c only re-captures a listed generation | 1 | SD-REVERT [S by analogy] | `SdRevert.test_witness_one_power_cut_loses_the_outgoing_writes` | **sd_barrier** (never overwrite outgoing data in the session that captured it) **plus g3c_absent** (G3c also re-captures when g′ is missing and the live data is still wholly the outgoing environment's): clean to 3 faults; each alone fails at 1–2. `SdRevert.test_barrier_and_g3c_absent_recapture_before_any_overwrite`. Cost: one extra Launcher boot per switch that captures |
+| 7 | **Negative result: premise 3 (CRC acceptance).** No modelled tear, and none of 20,000 seeded random tears, read as a *different* valid record with CRC32 (either init), or with a 16-bit sum; magic-only checking fails on every sample. An all-0x00 slot (pre-program fault) is rejected by the magic | — | — | `TornRecordAcceptance` | Keep magic + CRC32 |
+| 8 | **BITLINE fools the live-data checks (open).** With one unreadable generation, an interrupted, over-erasing *image-unit* erase leaks onto the outgoing environment's still-live `nvs` in the same physical block. G3c reads it as "already overwritten" and stages over the only readable copy (INV3). Found by the candidate rule set's random storms | 1 + one unreadable generation | AN500 BITLINE on the guest slot's block | `BitlineFoolsLiveDataChecks.test_witness_a_leak_makes_g3c_stage_over_the_only_copy` | **g3c_late** (G3c just before the first data unit, after the image erases have completed, as the hardening note already advised) closes this window (`test_g3c_after_the_image_units_recaptures_first`), but at 2 faults the same leak fools G5′ and a rollback overwrites the target's only copy (`byte-harness.txt`, suite `bitline-units`). **Unresolved [model]:** AN500 §6.3's remedy (an erase-intent flag kept outside the block, and re-erasing that sector first) or a fail-closed rule (never overwrite live data that reads garbage while no readable copy exists) are candidates, not modelled |
+
+**Agreement with track A** (independent: their scripts were not read or reused). The byte model reproduces the premise-B class from reads alone, at the same 4-fault bound for 3, 4 and 8 slots, and confirms that F1 removes it: clean to 4 faults with 3 slots and with 8 rotating slots, and to 3 faults under the AN500 erase faults. It adds two things track A's model cannot show: F1 does not help against BITLINE leakage (finding 4), and two-transaction records alone already remove the torn-*program* source of premise B, clean to 5 faults with the natural rule at no erase cost, but not the torn-*erase* source (finding 1a).
+
+**Disagreements with the abstract model**, all from decisions it makes on ground truth:
+- G1c as researched relies on premise B. The README sentence "a real implementation erases every non-blank slot that fails its CRC" is not sufficient (finding 1);
+- the slot study's wear and time figures assume cleanup knows which slots hold something; an implementable sound rule roughly doubles record-store erases and halves rotating endurance (finding 1);
+- P3 must not be conditional on a read (finding 2); verified-skip is unsound once data cells can be marginal (finding 3);
+- the abstract SD model cannot express a generation that vanishes from the manifest (finding 6).
+
+### Candidate rule set (research only, not an approved design)
+
+Tested together in seeded random storms: 8 + 1 rotating slots, two-transaction records, F1, unconditional disable, `skip='never'` with `g5_recapture`, kill_hash, sd_barrier, g3c_absent, the `byte` fault set, one unreadable generation and one SD revert; 20,000 runs of at most 8 faults for each of R-CORR (seed 7), R-THRESH (seed 8) and AN500 + BITLINE with slots one physical block apart (seed 9). **Result: not clean.** INV3 ends 4 of 20,000 runs under R-CORR, 4 under R-THRESH, and 35 under AN500 + BITLINE. Re-running the same seeds with one SD fault class at a time:
+- **R-CORR is clean with SD-ROT alone and with SD-REVERT alone.** Its runs need both in one run: a revert undoes the re-capture made after a rot. That is a double SD media fault. Whether it counts as an accepted single-store loss, like `gen_rot=2` in the abstract model, is unresolved [?]; the harness's accounting forgets writes only for rot, not for revert.
+- **The AN500 runs need only one unreadable generation plus BITLINE on the guest slot's block** (finding 8, open).
+
+- An earlier candidate without `g5_recapture` was **not** clean: those storms found the rewrite/G5′ conflict (finding 3), which the exhaustive search then reproduced at 2 faults.
+- Random runs found the 1- and 2-fault classes above when their mitigations were removed, but not the 4-fault premise-B witness. The targeted exhaustive searches carry the weight.
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-02 (track C of the overnight research session, issue #9) |
+| Python | CPython 3.15.2 for `results/byte-harness.txt`; the regression tests also pass under CPython 3.12.15 (CI). Standard library only |
+| Determinism | Exhaustive DFS in a fixed order; the visited set holds 64-bit hashes of states (a collision, probability about n²/2⁶⁴, would prune one node); random runs use fixed seeds (7, 8, 9; codec study seed 1) |
+| Commands | `cd research/guest-environments/harness && python3 -I searches.py > ../results/byte-harness.txt`; tests: `python3 -I -m unittest discover -s research/guest-environments/tests -v` |
+| Runtimes | `searches.py` about twelve minutes (741 s) on one core; `--suite deep` about fourteen minutes; regression tests about 2 s; exhaustive depth-4 runs 35–90 s each. Peak resident memory about 2 GB (the depth-5 run, before the visited set was hashed); lower since |
+| Abstract model compared | `txn_model.py` SHA-256 `bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf` (unchanged by this work) |
+
+| File | SHA-256 |
+|---|---|
+| `harness/nor.py` | `0c6558e7aae53f45c9ef075dedb07bb72887e19faf6f399a206cf335326dd69d` |
+| `harness/codec.py` | `7dc7ad58a060f7585c7a8b1668289639a6338c2139b5257a4be7f6a1d7eeff8a` |
+| `harness/sdcard.py` | `6b3b7cf69dd998a1b3008837ad1f769ad72ea988417fd324498694df2f35678e` |
+| `harness/system.py` | `3b3470f16a341dce52894da9669803fcf13c00e25e539e1d075f2cc63322aec0` |
+| `harness/differential.py` | `4091500cb442137b99bdcb9516707b079bbd7f29c75044e4842bd6572a2ef8ea` |
+| `harness/searches.py` | `6a496ba74844c7854764474dae305a9391916fa4ba30ab2a9352c40a5af1f382` |
+| `tests/test_byte_harness.py` | `317a7a3ff2ee128c793c9234c2e53ab3c903a13f18867872f670114bef5ea6f4` |
+| `results/byte-harness.txt` | `17769abddbddfbab823b88ecd6005b6292dd6644f94dc8ff856a7ce52632bb88` |
+
+**Targeted mutation checks of the harness** (scratch copies, `test_byte_harness.py`): 19 of 19 killed, after one test was added for the only survivor of the first round ("INV3 counts a marginal live copy"). Mutants: torn programs leave no weak cells; torn erases do nothing; a completed erase keeps the leak; the leak crosses physical blocks; F1 trusts blank-looking slots; gc-all trusts blank-looking slots; `disable='always'` reads back first; kill_hash dropped; g3c_absent ignored; recover_blank does not re-read; verified-skip never compares; INV1w dropped; INV3 counts a marginal live copy; the barrier never pauses; crash variants omit faults inside primitives; g5_recapture ignored; `source()` never reports G5′; g3c_late never re-verifies; no CRC check.
+
+### Limitations
+
+- **A second model, not a measurement.** Charge levels, thresholds, BITLINE and SD-REVERT are adversarial abstractions; their plausibility on this board is [HW] (track F's E2, E3 and E7).
+- **Bounds.** Exhaustive results hold to the stated depth only, mostly with 3 slots; 8-slot results come from depth-4 searches and random storms.
+- **Reductions.** Only the first 256 bytes of each sector are stored (the code never reads beyond them); one data unit and one `nvs` unit; two body blocks; leak reads use one fixed pattern (the first byte of every 16-byte line reads 0xFF); R-BIT explores one targeted pattern, not every per-bit read.
+- **Not covered:** residents and B1/B1′, weak validation, design D, packing, re-read scrub, FAT internals, partition-table writes, guest-side crash consistency, the progress-log idea in finding 3, and an erase-intent flag (AN500 §6.3) stored outside the record block.
 
