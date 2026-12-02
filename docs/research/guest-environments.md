@@ -13,6 +13,7 @@ The durable findings of the 2026-12-01 guest-environment research.
   - P as researched **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
     - **Designed out in the model** by variant **G1c** (firm by appending a copy, never by re-programming). Its price is liveness: after S − 1 well-placed faults, S being the number of record slots, recovery stops for the owner instead of guessing. See [Designing out premise R](#designing-out-premise-r-g1c).
     - **Owner decision (2026-12-01):** G1c is the preferred research direction, with an **eight-slot** initial research baseline. That is not a production flash layout. See [G1c slot study](#g1c-slot-study-2026-12-01).
+    - **Owner decision (2026-12-01), preferred research configuration:** G1c with **8 automatic record slots + 1 owner-confirmed reserve slot**, **rotating** allocation across the 8, and sector packing kept as a non-default alternative. That is 36 KiB at one 4 KiB erase sector per slot. It is a research baseline, not a production flash layout, and not authorization to implement. See [Preferred research configuration](#preferred-research-configuration-owner-decision-2026-12-01).
   - It also depends on an **SD-durability assumption**.
   - See [Model hardening](#model-hardening-2026-12-01-review).
 - **Labels:**
@@ -200,9 +201,9 @@ The owner adopted G1c as the preferred research direction, accepting less automa
   - recovery after one interruption is a single session;
   - a session needs at least 6 uninterrupted flash operations to make progress.
 - **Endurance [S/I]:** at the datasheet's 100k cycles, the hottest record sector lasts about 33k switches when the first blank slot is reused, and about 133k with **rotation** over 8 slots. Rotation is safe in the model.
-- **Owner-assisted recovery when no blank slot remains:**
+- **Owner-assisted recovery when no blank slot remains** (modelled behaviour and its limits for the preferred 8 + 1 configuration: [The owner-confirmed reserve](#the-owner-confirmed-reserve-modelled-behaviour-and-boundaries)):
   - Launcher stops without writing; every later boot from the stopped state is checked.
-  - The owner removes the likely cause (power), then may confirm **one session that appends into a reserve slot** automatic sessions never use. The normal cleanup then frees the store.
+  - The owner investigates and removes the likely cause (power), then may confirm **one session that appends into a reserve slot** automatic sessions never use. The normal cleanup then frees the store. The model does not assume the investigation succeeds: owner sessions are interrupted like any other.
   - Safe in the model; an unresolved stop then needs S + V − 1 faults.
   - Never safe: erasing or formatting the store; choosing a record by inspection; erasing the oldest record; writing back an old store image.
   - Beyond the reserve, only a host full-image restore remains: an owner decision that can lose recent writes.
@@ -228,6 +229,92 @@ The owner adopted G1c as the preferred research direction, accepting less automa
   - CRC acceptance under every corruption;
   - SD durability;
   - cryptographic implementation correctness.
+
+### Preferred research configuration (owner decision, 2026-12-01)
+
+| Element | Preferred research configuration |
+|---|---|
+| Record firming | **G1c**: firm by appending a copy, never by re-programming a record in place |
+| Automatic record slots | **8**, each its own independently erasable 4 KiB sector |
+| Owner-confirmed reserve | **1** more slot (sector), used only by a session the owner confirms |
+| Allocation | **Rotation** across the 8 ordinary slots (`pick='next'`) |
+| Sector packing | Kept as a **non-default** research alternative |
+| Flash | **36 KiB** (9 × 4 KiB) |
+
+- **Status:** a research baseline. It is not a production flash layout, not an approved architecture and not authorization to implement; a production implementation needs a separate design and implementation authorization. Nothing here is hardware-validated.
+- **Why packing stays non-default:** its capacity saving rests on unverified assumptions about correlated damage and program disturb inside one erase sector [?]. The packing counterexample (the "authoritative seq + 1" tie) and its corrected model behaviour are kept, with a regression test. A physical experiment would need separate approval and sacrificial hardware.
+- **The slot study measured rotation and the reserve separately, never together.** The combination is now modelled directly: [`preferred_config.py`](../../research/guest-environments/models/preferred_config.py), output [`preferred-config.txt`](../../research/guest-environments/results/preferred-config.txt), method and provenance in the [models README](../../research/guest-environments/README.md#preferred-research-configuration-8--1-reserve-rotation). Premise R is dropped throughout.
+
+#### What the model shows for the combination [model]
+
+| Check | Result |
+|---|---|
+| Exhaustive from a fresh store, marginal programs | **No safety violations** to 6 faults (270,446 nodes); no stop |
+| Exhaustive, conservative profile (torn erases, one unreadable generation) | **No safety violations** to 5 faults (571,791 nodes); no stop |
+| 100k random storms, ≤ 12 faults, seed 7, conservative | **None failed to converge** (the rest ended in safe refusals: SD absent or target unreadable); no owner confirmation was needed |
+| Out of a full store (7 torn copies), any reset: 2 more faults; conservative, 1 more | **No safety violations**; one more well-placed fault can leave an unresolved stop |
+| The same rules at 2 + 1 and 3 + 1 (owner checkpoints reachable), conservative, exhaustive to 4 faults | **No safety violations**; first unresolved stop at exactly S + V − 1 faults (2 and 3) |
+| Worst-case faults before an unresolved stop | **8 = S + V − 1.** A constructive witness reaches it with 8: 7 torn copies fill the ordinary slots, then 1 fault during or right after the reserve write. Exhaustive search finds no stop of any kind below 7 faults (to 6); that the bound is exactly 8 at this size is inferred from the S − 1 pattern and the exhaustive small analogues [I] |
+| Livelock | Unchanged: a session needs at least 6 uninterrupted flash operations |
+
+- **A fix found by combining them:** with rotation, an owner-confirmed session took the reserve even when its own scrub had just freed an ordinary slot ("next blank after the authoritative slot" can be the reserve). Safety was unaffected, but it spent the reserve needlessly. The model now uses the reserve only when no ordinary slot is blank, which is what `pick='first'` already did; earlier results are unchanged.
+
+#### Endurance: modelled erase frequency is not measured endurance
+
+| Quantity | Value | What it is |
+|---|---|---|
+| Modelled erase frequency [model] | **0.75 erases per switch** on each of the 8 ordinary sectors; **0** on the reserve | Erase operations the modelled protocol issues per uninterrupted switch (3 records per switch, each erased before programming and cleaned up after) |
+| Extra erases from interruptions [model] | ≤ 7 record erases to recover from one interruption; ≤ 8 for the worst cleanup before a stop; 2 reserve erases per owner recovery | Only when interruptions happen |
+| Manufacturer rating [V datasheet; S for this board] | 100k program/erase cycles per sector | GD25Q64C datasheet Rev 3.0. This board's in-package flash is identified only as GigaDevice JEDEC `C8 4017` (GD25Q64 class); the exact part, revision and its own guarantee are **unknown** |
+| Measured endurance [HW] | **None** | No cycling test has been run. One would need sacrificial hardware and separate approval |
+| Switches before the hottest record sector reaches 100k cycles [I] | ~133k (rotation) vs ~33k (first blank) | Arithmetic on the two rows above. It assumes the rating applies to this part, even wear and no other writes. A ratio, not a lifetime prediction |
+
+- **Rotation spreads record-store wear without new physical assumptions** [model]: it changes only which blank slot is chosen. It is safe in the model and has regression tests.
+- **Record-store rotation does not establish the endurance of the whole system** [I]. In the same model each switch also rewrites about once: the guest slot's sector 0 (erased), each image unit, the data partition and `nvs`, plus two magic-byte programs and usually one SD capture. Those regions already take more erases per switch than the rotating record store. Not modelled at all:
+  - the guest's own runtime writes to its data partition and `nvs`;
+  - application replacement (installing new firmware, Launcher updates);
+  - data staging and other writable partitions (Launcher's own `nvs`, the core-dump partition);
+  - SD-card wear inside the card's controller.
+
+  A whole-system wear budget is an open item ([category 2](#open-research-items-by-priority-2026-12-01)).
+
+#### The owner-confirmed reserve: modelled behaviour and boundaries
+
+**What the reserve is for.** It adds a **deliberate investigation checkpoint**: a fault storm that fills the automatic slots stops the device, and another write happens only after the owner has looked at the cause and confirmed it. **It does not add fault tolerance:** 9 automatic slots would also tolerate 8 faults before a stop (S − 1 = 8), the same as 8 + 1 before an unresolved stop (S + V − 1 = 8) [model pattern, exhaustive for small S; I at this size].
+
+**How owner-assisted recovery is initiated** [model]:
+1. An automatic session scrubs records that read invalid, finds no blank ordinary slot, and **stops** (`wait:no-blank-record-slot`) without writing anything further. It never erases a valid record, formats the store or picks a record by inspection.
+2. Every later boot from the stopped device (Launcher on power-on, whatever the keyboot selects on other resets) is checked under every possible read: no violations. A guest whose ACTIVE record is authoritative may keep running, and its writes are tracked.
+3. A stop is not necessarily permanent. In the modelled full store, only 1 of the 256 read combinations stops; in the others the next session either scrubs a torn copy that now reads invalid and continues (127), or finds the device already stable (128).
+4. The owner then **confirms one session**. It runs the same protocol but may append into the reserve, and only if no ordinary slot is blank even after its own scrub. When the copy completes, the normal cleanup erases every ordinary slot.
+
+- **Not modelled:** how the stop is shown, how the confirmation is given or authenticated, the investigation itself, or whether the cause was actually removed. Faults are injected into owner-confirmed sessions exactly as into automatic ones, so the results do not depend on the investigation succeeding.
+
+**If the reserve write is interrupted** [model; 8 + 1, torn erases modelled, next boot with every torn record reading valid]:
+
+| Interrupted | Store afterwards | Next boot |
+|---|---|---|
+| Before or during the reserve erase; or the program, with the copy reading invalid | Reserve still blank, or scrubbed as soon as the torn copy reads invalid | Stops again; **the owner may confirm again** |
+| During the program, with the torn copy reading valid | Reserve holds a torn copy | **Unresolved stop**: no usable reserve |
+| After the copy completed, before the first cleanup erase completed | Reserve holds a solid copy, ordinary slots still full | **Unresolved stop**: the next session cannot know the copy completed |
+| After the first cleanup erase | At least one ordinary slot blank | **Automatic sessions continue** |
+
+- Every boot from every one of these states is safe in the model, and exhaustive searches out of the full store add no safety violations (table above).
+- So one well-placed fault during or right after the reserve session uses the reserve up.
+
+**How the reserve becomes available again** [model]:
+- After a successful owner session the reserve holds the only record, and the device is stable.
+- There is **no separate re-arm step.** The reserve is erased by the normal cleanup after the **next completed record program**: on the next switch, the first record goes into an ordinary slot and its cleanup erases the reserve.
+- **Until then the reserve is occupied.** A storm during that next switch that fills all 8 ordinary slots before any session completes (8 faults) reaches an unresolved stop with no reserve left. That is still S + V − 1 faults, so the worst case is unchanged, but there is no usable owner checkpoint before the last one. In the small analogues, the first unresolved stop from the recovered state also comes at S faults (2 + 1: 2; 3 + 1: 3).
+- Re-arming inside the owner session (one more copy into an ordinary slot, whose cleanup erases the reserve) would close that window. It is not modelled [I]; see [category 2](#open-research-items-by-priority-2026-12-01).
+
+**When no usable reserve remains** [model]:
+- Every session, automatic or owner-confirmed, **stops without writing**, and every boot from that state is checked and safe.
+- Still not necessarily permanent: if a later boot reads a torn copy as invalid, it is scrubbed and the protocol continues on its own; a torn reserve copy that reads invalid is scrubbed too, and the owner may confirm again.
+- Otherwise the protocol offers nothing more. The remaining path lies outside it: a host full-image restore (not modelled; an explicit owner decision that can lose writes made since that image), or a design change.
+- Never, even for the owner: erasing or formatting the record store; choosing a record because it "looks right"; erasing the oldest record to make room; writing back an old copy of the store.
+
+**Boundaries.** Owner intervention is **not a guarantee of recovery from arbitrary hardware failure.** All of the above holds only within G1c's premises: completed record programs are solid; an interrupted operation affects only its own slot; a torn record never reads as different valid content; each slot is its own erase unit and failure domain [I]. A part that wears out or stops erasing, a correlated failure across sectors, a CRC that accepts a corrupted record, or SD damage after the outgoing data is gone is outside the model, and a reserve write cannot repair it.
 
 ### SD durability (item 3): an explicit, unvalidated assumption
 
@@ -302,13 +389,55 @@ These are measurements of Launcher 3.0.0 (`4b06de69`), built offline. The baseli
 - **Caveat 2: USB mass storage** [V]. Launcher, Bruce and Bit Pirate expose the raw card over USB, partition 2 included.
 - **Migrating the current card is destructive** (repartitioning) and needs explicit owner approval.
 
+## Open research items by priority (2026-12-01)
+
+Sorted into the owner's three categories. The sorting is a proposal for the owner to adjust [I]. The next decision it is measured against is the separate design-and-implementation authorization, and the narrowly scoped local proof of concept in issue #9's acceptance criteria. Categories 1 and 2 come first; category 3 may run in parallel when justified, but must not delay practical work or lengthen the critical path.
+
+**Unresolved, and kept visible:** physical durability (2.1), SD durability (1.1, 2.5), failure-domain independence (2.2) and cryptographic correctness (2.4). No model result here establishes any of them.
+
+**1. Needed for an upcoming engineering decision**
+
+| # | Item | Why now | Kind |
+|---|---|---|---|
+| 1.1 | **SD commit durability, host side:** FatFs on a file-backed disk, with power cuts injected between sector writes | P's correctness assumes an atomic SD commit, and FatFs `f_rename` is not atomic [V]. The design has to name its commit format (A/B manifests with CRC and seq, not rename) | Host fault injection |
+| 1.2 | **Record-store placement and encoding:** where the 36 KiB lives, how it coexists with Launcher's partition tables and existing installations; record header, check code and sequence encoding | Any design must specify them; the check code feeds 2.3 | Design input [I] |
+| 1.3 | **Read-only observations for the proof-of-concept plan:** [hardware items](#open-hardware-items) 2, 3 and 5 | The validation plan needs the actual boot log, reset reasons and Launcher's own `nvs` writes | [HW, read-only] |
+
+**2. Strengthens the established design against a concrete risk**
+
+| # | Item | Risk it addresses | Kind |
+|---|---|---|---|
+| 2.1 | **Physical durability of a completed record program** (G1c premise 1) | A record that completed later reads invalid or different | [HW, sacrificial; separate approval] |
+| 2.2 | **Failure-domain independence** (premises 2 and 4): do sectors share failure modes (block, charge pump, page buffer), and can an interrupted operation affect another sector? | Correlated damage across slots | [?]; vendor documentation first, then [HW, sacrificial] |
+| 2.3 | **Check-code acceptance** (premise 3): the chance that a torn or corrupted record passes the chosen CRC or hash, for the record size used | A damaged record accepted as valid | Host analysis and fault injection |
+| 2.4 | **Cryptographic correctness**, before any implementation that encrypts SD data: specialist review, real test vectors cross-checked against tink-py, interoperability tests, a rehearsed offline recovery on synthetic data | The symbolic model proves nothing about a real construction | Specialist review |
+| 2.5 | **SD durability on the real card type** (after 1.1) | A committed generation damaged by a later write | [HW, power-cut rig] |
+| 2.6 | **Whole-system wear budget:** erases per switch for every region (guest slot, data, `nvs`, Launcher's own writes, application replacement, staging, SD), and whether switching needs a rate limit | Record-store rotation does not bound the hottest region outside the store | Model counts plus source reading [I] |
+| 2.7 | **The exact flash part and its own rating** | Endurance figures currently borrow the GD25Q64C datasheet [S] | [HW, read-only ID read] and vendor confirmation |
+| 2.8 | **Re-arm the reserve inside the owner session** | The window after a recovery in which the reserve is occupied (above) | Model change and tests [I] |
+| 2.9 | **Finer fault points:** rot between G3c's verification and the first overwrite in the same session | A capture lost inside that window | Model change [I] |
+| 2.10 | **Harness coverage:** after a stop that a Launcher session reached by scrubbing, a guest boot is checked but the sessions after it are not explored. The searches out of a full store with any reset cover the main case | A missed interleaving | Model change [I] |
+
+**3. Exploratory, no immediate engineering dependency**
+
+| # | Item | Why it can wait |
+|---|---|---|
+| 3.1 | Premise R trials ([hardware item](#open-hardware-items) 4) | G1c designs R out |
+| 3.2 | Do interrupted programs produce marginal reads ([hardware item](#open-hardware-items) 1)? | G1c already assumes the worst; a measurement could only relax the model. A torn record reading as *different valid* content would fall under 2.1–2.3 |
+| 3.3 | Program disturb and correlated damage inside a sector; a log-order encoding that survives torn headers | Matters only if packing is reconsidered; a physical test needs separate approval and sacrificial hardware |
+| 3.4 | Measured cycling endurance | Destroys the sample; no decision depends on it while the modelled record-store rate stays below the guest regions' (2.6 and 2.7 come first) |
+| 3.5 | Write hold-up hardware (brown-out detection plus capacitance) | A hardware change; it would make "completed" observable |
+| 3.6 | Witnesses as a second commit record | Would also need B1′ |
+| 3.7 | Re-read scrub; slot counts other than 8 | Small or no gain at the chosen size |
+| 3.8 | Model scope: FAT internals, partition-table writes, full-image restore after an unresolved stop, Launcher's own `nvs`, marginal cells in data blocks, concurrency | No current design choice depends on them |
+
 ## Open hardware items
 
-1. Do interrupted programs on this flash produce marginal reads? [?][HW, sacrificial device]
-2. Is the second-stage boot log visible over the Cardputer's USB-C? [HW, read-only]
-3. What reset reason does an esptool hard reset produce on this board? [HW, read-only]
-4. **Premise R:** can an interrupted in-place re-program of identical bytes make a record read worse on this flash? (RP in place; magic 0x00 over 0xE9.) P with G1 depends on the answer; P with G1c does not [model]. A finite number of trials would be evidence, not a guarantee. [HW, sacrificial device]
-5. Which Launcher boot-time code writes the default `nvs`? [HW, read-only plus two reads]
+1. Do interrupted programs on this flash produce marginal reads? [?][HW, sacrificial device] (category 3)
+2. Is the second-stage boot log visible over the Cardputer's USB-C? [HW, read-only] (category 1)
+3. What reset reason does an esptool hard reset produce on this board? [HW, read-only] (category 1)
+4. **Premise R:** can an interrupted in-place re-program of identical bytes make a record read worse on this flash? (RP in place; magic 0x00 over 0xE9.) P with G1 depends on the answer; P with G1c does not [model]. A finite number of trials would be evidence, not a guarantee. [HW, sacrificial device] (category 3)
+5. Which Launcher boot-time code writes the default `nvs`? [HW, read-only plus two reads] (category 1)
 
 ## Sources (accessed 2026-12-01)
 
@@ -320,3 +449,6 @@ These are measurements of Launcher 3.0.0 (`4b06de69`), built offline. The baseli
   - [`txn_model.py`](../../research/guest-environments/models/txn_model.py)
   - [`crypto_model.py`](../../research/guest-environments/models/crypto_model.py)
   - [`deep_runs.py`](../../research/guest-environments/models/deep_runs.py)
+  - [`premise_r_runs.py`](../../research/guest-environments/models/premise_r_runs.py)
+  - [`slot_study.py`](../../research/guest-environments/models/slot_study.py)
+  - [`preferred_config.py`](../../research/guest-environments/models/preferred_config.py)
