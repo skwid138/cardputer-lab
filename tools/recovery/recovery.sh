@@ -10,6 +10,13 @@
 # ...`. rgate re-reads the device's MAC and security state at write time, so a different
 # board, an encrypted device, a stale or incomplete safety read, or a backup that no longer
 # verifies stops the write instead of relying on someone noticing a printed message.
+#
+# Evidence: each gate writes its records under fixed names in $P (the latest run is always
+# at the documented paths, e.g. $P/part-offset.txt). Before a run writes, any of those files
+# an earlier run left are moved into a new folder, $P/gate-history/<UTC time>-before-<gate>/
+# (with a -N suffix when runs land in the same second), so a repeated run never overwrites
+# earlier evidence (#42). If they can't be set aside, the gate fails before it touches the
+# device; pgate then also deletes an earlier part-offset.txt.
 
 CARDPUTER_FLASH_SIZE=8388608
 CARDPUTER_SPIFFS_OFFSET=0x670000
@@ -20,6 +27,45 @@ esp() { et --chip esp32s3 -p "${PORT:?set PORT to the device port}" --after no-r
 cardlab() { uv run --project "${REPO:?set REPO to the repository root}/tools/cardlab" cardlab "$@"; }
 
 _file_size() { wc -c <"$1" | tr -d ' '; }
+
+# _history_dir GATE: create and print a new, unique 0700 folder for an earlier run's files.
+_history_dir() {
+  local base="$P/gate-history" stamp dir n=0
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
+  if [ ! -d "$base" ] && ! mkdir -m 700 "$base"; then
+    echo "$1: cannot create $base; nothing was written" >&2
+    return 1
+  fi
+  dir="$base/$stamp-before-$1"
+  while [ -e "$dir" ]; do
+    n=$((n + 1))
+    dir="$base/$stamp-before-$1-$n"
+  done
+  if ! mkdir -m 700 "$dir"; then
+    echo "$1: cannot create $dir; nothing was written" >&2
+    return 1
+  fi
+  printf '%s\n' "$dir"
+}
+
+# _keep_earlier GATE FILE...: move the FILEs (names in $P) that an earlier run left into a
+# new history folder. Fails if any of them can't be moved; the caller must then stop.
+_keep_earlier() {
+  local gate="$1" name dest=""
+  shift
+  for name in "$@"; do
+    if [ ! -e "$P/$name" ] && [ ! -L "$P/$name" ]; then
+      continue
+    fi
+    if [ -z "$dest" ]; then
+      dest="$(_history_dir "$gate")" || return 1
+    fi
+    if ! mv "$P/$name" "$dest/$name"; then
+      echo "$gate: cannot move $P/$name into $dest; nothing was written" >&2
+      return 1
+    fi
+  done
+}
 
 # macrec OUTPUT: record the connected device's MAC, exactly one valid address, or fail.
 # esptool prints the MAC twice (connect banner and read-mac), so duplicates are collapsed;
@@ -57,6 +103,8 @@ security_ok() {
 # rgate: the restore gate. Needs B (backup dir), P (pre-restore dir), IMG (backup image).
 rgate() {
   : "${B:?}" "${P:?}" "${IMG:?}"
+  _keep_earlier rgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
+    backup-verify.json backup-verify.log || return 1
   if [ ! -s "$B/mac.txt" ]; then
     echo "rgate: the backup has no MAC record ($B/mac.txt)" >&2
     return 1
@@ -88,6 +136,7 @@ rgate() {
 r2check() {
   : "${P:?}" "${IMG:?}"
   local rc=0
+  _keep_earlier r2check compare.json compare.log || return 1
   cardlab image compare "$IMG" "$P/flash-current.bin" >"$P/compare.json" 2>"$P/compare.log" || rc=$?
   if [ "$rc" -gt 1 ]; then
     echo "r2check: compare could not run; see $P/compare.log" >&2
@@ -135,6 +184,14 @@ r2extract() {
 pgate() {
   : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}"
   local size
+  # Also moves an earlier run's part-offset.txt away, so only this run's can reach the write.
+  # If setting aside fails (even partway), that offset is deleted instead: it must never
+  # outlive a failing run, and it can be re-derived from that run's table-now.json.
+  if ! _keep_earlier pgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
+    table-now.json table-now.log part-offset.txt volume-verify.json volume-verify.log; then
+    rm -f "$P/part-offset.txt"
+    return 1
+  fi
   # Redundant with the cmp below (a missing record cannot match); kept for a clear message.
   if [ ! -s "$B/mac.txt" ]; then
     echo "pgate: the backup has no MAC record ($B/mac.txt)" >&2
