@@ -149,6 +149,31 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   done
 }
 
+@test "fgate: a plan file rewritten during the device checks cannot change what is written" {
+  # E.g. a second fgate run in the same P while the first is still checking the device.
+  local json
+  for json in "$(plan_json 0x350000)" "$(plan_json | jq -c '.passed = false')" \
+    "$(plan_json | jq -c 'del(.write)')" "$(plan_json 0x170000 "$(printf '%064d' 0)")"; do
+    rm -rf "$P/gate-history"
+    printf '%s\n' "$json" >"$BATS_TEST_TMPDIR/rewritten.json"
+    ESP_VERIFY_HOOK='cp "$BATS_TEST_TMPDIR/rewritten.json" "$P/slot-plan.json"'
+    : >"$CALLS"
+    run write
+    [ "$status" -ne 0 ] || { echo "written after the plan became: $json" >&2; return 1; }
+    [[ "$output" == *"or the plan changed after the plan; nothing was written"* ]] || return 1
+    refute_written
+    [ ! -e "$P/slot-offset.txt" ]
+  done
+  # The copy changed and the plan rewritten to match it: the copy is no longer FWSHA.
+  rm -rf "$P/gate-history" "$P/slot-artifact.bin"
+  ESP_VERIFY_HOOK='chmod 600 "$P/slot-artifact.bin" && printf x >>"$P/slot-artifact.bin" && plan_json 0x170000 "$(shasum -a 256 <"$P/slot-artifact.bin" | cut -d" " -f1)" >"$P/slot-plan.json"'
+  : >"$CALLS"
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/slot-offset.txt" ]
+}
+
 @test "fgate: a plan report that did not pass blocks the write, whatever cardlab returned" {
   PLAN_JSON="$(plan_json | jq -c '.passed = false')"
   run write

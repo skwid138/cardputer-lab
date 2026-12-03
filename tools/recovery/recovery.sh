@@ -482,12 +482,16 @@ fgate() {
     return 1
   fi
   _rollback_device fgate || return 1
-  if [ "$(_sha256_of "$P/slot-artifact.bin")" != "$(jq -r .artifact.sha256 "$P/slot-plan.json")" ] ||
-    [ "$(_sha256_of "$P/flash-current.bin")" != "$(jq -r .prewrite.sha256 "$P/slot-plan.json")" ]; then
-    echo "fgate: the artifact copy or the pre-write read changed after the plan; nothing was written" >&2
+  # The plan file is read again here, minutes later: prove all of it again against the files
+  # as they are now, then record SLOTOFF itself, which the plan has just been proven to equal.
+  if ! jq -e --arg off "$SLOTOFF" --arg want "$FWSHA" --arg fw "$(_sha256_of "$P/slot-artifact.bin")" \
+    --arg pre "$(_sha256_of "$P/flash-current.bin")" '.passed == true and .write.offset == $off
+      and .artifact.sha256 == $fw and $fw == ($want | ascii_downcase) and .prewrite.sha256 == $pre' \
+    "$P/slot-plan.json" >/dev/null 2>&1; then
+    echo "fgate: the artifact copy, the pre-write read or the plan changed after the plan; nothing was written" >&2
     return 1
   fi
-  if ! jq -r .write.offset "$P/slot-plan.json" >"$P/slot-offset.txt"; then
+  if ! printf '%s\n' "$SLOTOFF" >"$P/slot-offset.txt"; then
     rm -f "$P/slot-offset.txt"
     return 1
   fi
