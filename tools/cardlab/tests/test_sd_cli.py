@@ -47,7 +47,8 @@ def checks(report: dict[str, Any]) -> dict[str, bool]:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     guest = entry("guest", GUEST, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
-    other = entry("other", OTHER, sd=False)  # catalogued, not wanted on the card
+    # Catalogued and admitted, but not wanted on the card.
+    other = entry("other", OTHER, sd=False, klass="compatible-with-conditions")
     incompatible = entry("incompatible", INCOMPATIBLE, sd=False, klass="incompatible")
     unassessed = entry("unassessed", UNASSESSED, sd=False, klass="unassessed")
     guests = [guest, other, incompatible, unassessed]
@@ -125,7 +126,12 @@ def test_status_of_a_complete_card(
         "unmanaged": 1,
     }
     assert report["unmanaged_in_library"] == []
+    assert report["other_versions_in_library"] == []
+    assert report["outside_daily_use_library"] == []
     assert any("read-only" in n for n in report["notes"])
+    # Each library entry carries its class; the resident has none and isn't a library guest.
+    rated = {e["id"]: (e["class"], e["daily_use_library"]) for e in report["library"]}
+    assert rated == {"meshcore": (None, None), "guest": ("compatible", True)}
 
 
 def test_status_reports_missing_and_modified_files(
@@ -178,12 +184,50 @@ def test_status_keeps_other_versions_and_catalogued_entries(
 ) -> None:
     root = card(tmp_path)
     put(root, "firmware/guest/v0.9/guest.bin", b"previous known-working version")
+    put(root, "firmware/meshcore/v0.4/meshcore.bin", b"an older resident")
+    put(root, "firmware/some-tool/1.0/tool.bin", b"not in the manifest at all")
     put(root, "firmware/other/v1.0/other.bin", OTHER)  # in the manifest, but sd = false
-    code, report, _ = sd(capsys, repo, "status", str(root))
+    code, report, err = sd(capsys, repo, "status", str(root))
     assert code == 0
     other = next(e for e in report["library"] if e["id"] == "other")
     assert (other["state"], other["selected"]) == ("verified", False)
-    assert report["unmanaged_in_library"] == ["/firmware/guest/v0.9/guest.bin"]
+    assert report["unmanaged_in_library"] == [
+        "/firmware/guest/v0.9/guest.bin",
+        "/firmware/meshcore/v0.4/meshcore.bin",
+        "/firmware/some-tool/1.0/tool.bin",
+    ]
+    # Versions the manifest doesn't list, of firmware it does: unassessed, reported, kept.
+    assert report["other_versions_in_library"] == [
+        "/firmware/guest/v0.9/guest.bin",
+        "/firmware/meshcore/v0.4/meshcore.bin",
+    ]
+    assert "NOTE 2 file(s) of firmware versions the manifest doesn't list" in err
+
+
+def test_status_reports_research_firmware_on_the_card_without_removing_it(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Incompatible or unassessed firmware copied to the card by hand is named, not hidden."""
+    root = card(tmp_path)
+    put(root, "firmware/incompatible/v1.0/incompatible.bin", INCOMPATIBLE)
+    put(root, "firmware/unassessed/v1.0/unassessed.bin", UNASSESSED)
+    before = snapshot(root)
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 0, err  # the library itself is complete; the rest is for the owner to decide
+    outside = [
+        "/firmware/incompatible/v1.0/incompatible.bin",
+        "/firmware/unassessed/v1.0/unassessed.bin",
+    ]
+    assert report["outside_daily_use_library"] == outside
+    rated = {e["id"]: (e["class"], e["daily_use_library"]) for e in report["library"]}
+    assert rated["incompatible"] == ("incompatible", False)
+    assert rated["unassessed"] == ("unassessed", False)
+    assert "NOTE on the card but outside the daily-use library" in err
+    assert "cardlab never deletes" in err
+    code, report, _ = sd(capsys, repo, "plan", str(root))
+    assert actions(report) == {"meshcore": "skip", "guest": "skip"}
+    assert report["outside_daily_use_library"] == outside
+    assert snapshot(root) == before
 
 
 def test_status_matches_paths_case_insensitively_like_fat(
@@ -333,6 +377,12 @@ def test_plan_refuses_entries_that_must_not_go_on_the_card(
     assert code == 1
     assert actions(report) == {ident: "blocked"}
     assert reason in report["actions"][0]["reason"]
+    if ident in ("incompatible", "unassessed"):
+        assert report["actions"][0]["class"] == ident
+        assert report["actions"][0]["daily_use_library"] is False
+    # A blocked entry goes nowhere, so its conditions (other has one) aren't listed.
+    assert report["conditions"] == []
+    assert "CONDITION" not in err
     assert checks(report)["selection_allowed"] is False
     assert checks(report)["artifacts_available"] is True
     assert f"BLOCKED /firmware/{ident}/{version}/{ident}.bin: {reason}" in err
@@ -357,6 +407,51 @@ def test_default_plan_covers_only_entries_selected_for_the_card(
     assert code == 0
     assert actions(report) == {"meshcore": "skip", "guest": "skip"}
     assert checks(report)["selection_allowed"] is True
+
+
+def test_plan_surfaces_the_conditions_of_guests_it_keeps_or_copies(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    condition = "never use its synthetic mass-storage mode"
+    guest = entry(
+        "guest",
+        GUEST,
+        app_slot=0x10000,
+        data=SPIFFS_DATA,
+        mounts=LITTLEFS_BY_LABEL,
+        klass="compatible-with-conditions",
+        conditions=[condition],
+    )
+    repo = write_manifest(tmp_path / "repo", manifest([guest], resident_blob=RESIDENT))
+    root = card(tmp_path)
+    code, report, err = sd(capsys, repo, "plan", str(root))
+    assert code == 0, err
+    assert actions(report) == {"meshcore": "skip", "guest": "skip"}
+    assert report["conditions"] == [{"firmware": "guest@v1.0", "condition": condition}]
+    assert f"CONDITION guest@v1.0: {condition}" in err
+
+
+def test_plan_never_proposes_a_removal(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Older versions, unknown files, backups and app data are reported, never planned away."""
+    root = card(tmp_path, library=False)
+    put(root, "firmware/guest/v0.9/guest.bin", b"previous known-working version")
+    put(root, "firmware/guest/v1.0/notes.txt", b"beside a planned copy")
+    cache = cache_with(repo, ("meshcore", RESIDENT), ("guest", GUEST))
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 0, err
+    assert actions(report) == {"meshcore": "copy", "guest": "copy"}
+    planned = {a["path"] for a in report["actions"]}
+    assert planned == {"/firmware/meshcore/v1.0/meshcore.bin", "/firmware/guest/v1.0/guest.bin"}
+    assert report["unmanaged_in_library"] == [
+        "/firmware/guest/v0.9/guest.bin",
+        "/firmware/guest/v1.0/notes.txt",
+    ]
+    assert report["other_versions_in_library"] == ["/firmware/guest/v0.9/guest.bin"]
+    assert report["preserved"]["launcher"] == 6
+    assert report["preserved"]["meshcore"] == 1
+    assert "the plan proposes no removals" in err
 
 
 @pytest.fixture

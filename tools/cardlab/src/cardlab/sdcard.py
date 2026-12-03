@@ -11,6 +11,11 @@ Nothing here writes, deletes, mounts or formats anything: ``status`` reports, an
 what a sync would copy, skip or refuse. Only candidate library files are opened (to hash them);
 other files are listed by type only, and their names are reported only inside ``/firmware``.
 FAT is case-insensitive, so paths are matched case-insensitively.
+
+The plan only ever adds entries selected for the card (sd = true, or named) that may go there:
+the resident and guests in the daily-use library (class compatible or compatible-with-conditions).
+It never proposes an incompatible or unassessed guest, and never proposes removing anything:
+other firmware versions, unmanaged files, backups and application data are reported and kept.
 """
 
 import hashlib
@@ -20,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from cardlab.firmware import cache_state, display_path
+from cardlab.firmware import cache_state, daily_use_library, display_path
 from cardlab.manifest import Firmware, Manifest
 
 LIBRARY = "firmware"
@@ -146,6 +151,8 @@ def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any
                 "id": firmware.id,
                 "version": firmware.version,
                 "selected": firmware.sd,
+                "class": (firmware.assessment.compatibility_class if firmware.assessment else None),
+                "daily_use_library": daily_use_library(manifest, firmware),
                 "state": state,
                 "case_differs": item is not None and item.path != firmware.sd_path,
                 "_firmware": firmware,
@@ -154,10 +161,16 @@ def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any
     return inventory, library
 
 
-def _summary(inventory: Inventory, library: list[dict[str, Any]]) -> dict[str, Any]:
+def _summary(
+    inventory: Inventory, library: list[dict[str, Any]], manifest: Manifest
+) -> dict[str, Any]:
     managed = {entry["path"].casefold() for entry in library if entry["state"] != "missing"}
+    # /firmware/<id>/<version>/ for a manifest id at a version the manifest doesn't list.
+    ids = {f.id.casefold() for f in manifest.firmware}
+    versions = {(f.id.casefold(), f.version.casefold()) for f in manifest.firmware}
     counts = {"launcher": 0, "meshcore": 0, "system": 0, "appledouble": 0, "unmanaged": 0}
     unmanaged_library: list[str] = []
+    other_versions: list[str] = []
     appledouble_library: list[str] = []
     for item in inventory.items:
         if item.kind == "dir":
@@ -168,13 +181,21 @@ def _summary(inventory: Inventory, library: list[dict[str, Any]]) -> dict[str, A
             if "/" + item.path.casefold() not in managed:
                 counts["unmanaged"] += 1
                 unmanaged_library.append("/" + item.path)
+                parts = PurePosixPath(item.path.casefold()).parts
+                if len(parts) > 3 and parts[1] in ids and (parts[1], parts[2]) not in versions:
+                    other_versions.append("/" + item.path)
             continue
         counts[kind] += 1
         if kind == "appledouble" and in_library:
             appledouble_library.append("/" + item.path)
+    outside = [
+        e["path"] for e in library if e["state"] != "missing" and e["daily_use_library"] is False
+    ]
     return {
         "preserved": counts,
         "unmanaged_in_library": unmanaged_library,
+        "other_versions_in_library": other_versions,
+        "outside_daily_use_library": outside,
         "appledouble_in_library": appledouble_library,
     }
 
@@ -183,7 +204,8 @@ def _public(entry: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in entry.items() if not k.startswith("_")}
 
 
-def _notes(inventory: Inventory, preserved: dict[str, int]) -> list[str]:
+def _notes(inventory: Inventory, summary: dict[str, Any]) -> list[str]:
+    preserved = summary["preserved"]
     notes = [
         "read-only: nothing was written, deleted or formatted; FAT32/MBR and the card's "
         "Spotlight state are not checked from a directory",
@@ -195,6 +217,19 @@ def _notes(inventory: Inventory, preserved: dict[str, int]) -> list[str]:
             f"{preserved['appledouble']} AppleDouble (._*) files: remove them with dot_clean -m "
             "on the card; cardlab never deletes"
         )
+    if summary["outside_daily_use_library"]:
+        notes.append(
+            "on the card but outside the daily-use library (incompatible or unassessed): "
+            + ", ".join(summary["outside_daily_use_library"])
+            + "; Launcher can install it from the card, so move it off by hand if it should "
+            "not be offered beside the real identity (cardlab never deletes)"
+        )
+    if summary["other_versions_in_library"]:
+        notes.append(
+            f"{len(summary['other_versions_in_library'])} file(s) of firmware versions the "
+            "manifest doesn't list (unassessed, so outside the daily-use library) are kept: "
+            "see other_versions_in_library"
+        )
     return notes
 
 
@@ -205,7 +240,7 @@ def _check(name: str, passed: bool, detail: str = "") -> dict[str, Any]:
 def status(root: Path, manifest: Manifest) -> dict[str, Any]:
     """Library files missing, modified or verified, and what else is on the card (by count)."""
     inventory, library = _scan(root, manifest)
-    summary = _summary(inventory, library)
+    summary = _summary(inventory, library, manifest)
     bad = [e["path"] for e in library if e["state"] in ("modified", "not-a-file", "ambiguous")]
     missing = [e["path"] for e in library if e["state"] == "missing"]
     appledouble = summary["preserved"]["appledouble"]
@@ -222,7 +257,7 @@ def status(root: Path, manifest: Manifest) -> dict[str, Any]:
         "library": [_public(e) for e in library],
         **summary,
         "checks": checks,
-        "notes": _notes(inventory, summary["preserved"]),
+        "notes": _notes(inventory, summary),
         "passed": all(c["passed"] for c in checks),
     }
 
@@ -261,7 +296,11 @@ def plan(
     selected: list[Firmware] | None = None,
     space: Callable[[Path], tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
-    """What a sync would do. A dry run only: copy, skip, conflict or blocked; never delete."""
+    """What a sync would do. A dry run only: copy, skip, conflict or blocked; never delete.
+
+    Only the resident and daily-use guests can be copied; anything else is blocked, named or
+    not, cached or not. Nothing already on the card is ever proposed for removal.
+    """
     inventory, library = _scan(root, manifest)
     wanted = selected if selected is not None else [f for f in manifest.firmware if f.sd]
     by_key = {e["_firmware"].key: e for e in library}
@@ -269,12 +308,25 @@ def plan(
     copy_bytes = 0
     new_dirs: set[str] = set()
     refused: list[str] = []
+    conditions: list[dict[str, str]] = []
     for firmware in wanted:
         entry = by_key.get(firmware.key)
         state = entry["state"] if entry else "missing"
         path = "/" + firmware.sd_path
-        action: dict[str, Any] = {"path": path, "id": firmware.id, "version": firmware.version}
-        if refusal := _refusal(manifest, firmware):
+        action: dict[str, Any] = {
+            "path": path,
+            "id": firmware.id,
+            "version": firmware.version,
+            "class": firmware.assessment.compatibility_class if firmware.assessment else None,
+            "daily_use_library": daily_use_library(manifest, firmware),
+        }
+        refusal = _refusal(manifest, firmware)
+        if refusal is None and firmware.assessment is not None:
+            # A guest on the card is only usable while its conditions hold.
+            conditions.extend(
+                {"firmware": firmware.key, "condition": c} for c in firmware.assessment.conditions
+            )
+        if refusal:
             # Named explicitly or not, these are refused before anything about the card is.
             action |= {"action": "blocked", "reason": refusal}
             refused.append(path)
@@ -312,7 +364,7 @@ def plan(
     needed = sum(
         _rounded(a["bytes"], block) for a in actions if a["action"] == "copy"
     ) + block * len(new_dirs)
-    summary = _summary(inventory, library)
+    summary = _summary(inventory, library, manifest)
     conflicts = [a["path"] for a in actions if a["action"] == "conflict"]
     blocked = [a["path"] for a in actions if a["action"] == "blocked" and a["path"] not in refused]
     checks = [
@@ -330,7 +382,12 @@ def plan(
         "bytes_needed_estimate": needed,
         "free_bytes": free,
         **summary,
+        "conditions": conditions,
         "checks": checks,
-        "notes": _notes(inventory, summary["preserved"]),
+        "notes": [
+            *_notes(inventory, summary),
+            "the plan proposes no removals: other firmware versions, unmanaged files, backups "
+            "and application data stay; any cleanup is a separate, owner-approved step",
+        ],
         "passed": all(c["passed"] for c in checks),
     }

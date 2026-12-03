@@ -132,8 +132,9 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "files (/firmware/<id>/<version>/<asset> for manifest entries) are hashed and reported "
         "verified, modified or missing. Everything else is preserved and only counted: Launcher's "
         "files (/config.conf*, /bkp, /downloads, /Launcher_error.log), MeshCore's (/meshcore), "
-        "filesystem metadata and unknown files. Fails on modified or missing library files and "
-        "on AppleDouble (._*) files.",
+        "filesystem metadata and unknown files. Names, without failing, incompatible or "
+        "unassessed manifest firmware and unlisted versions found under /firmware. Fails on "
+        "modified or missing library files and on AppleDouble (._*) files.",
     )
     status.add_argument("dir", type=Path, metavar="DIR")
     plan = _command(
@@ -143,8 +144,10 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "Plan bringing DIR's firmware library up to the manifest (default: entries with sd = "
         "true). Each file is copied from the verified cache, skipped when verified, or refused: "
         "a modified file or something in the way is a conflict, never overwritten; an artifact "
-        "not in the cache is blocked. Also estimates the space needed. Writes nothing; there is "
-        "no apply step yet.",
+        "not in the cache is blocked; Launcher, and any guest outside the daily-use library "
+        "(incompatible or unassessed), is blocked even when named. Kept or copied guests' "
+        "conditions are printed. Also estimates the space needed. Never proposes a removal. "
+        "Writes nothing; there is no apply step yet.",
     )
     plan.add_argument("dir", type=Path, metavar="DIR")
     plan.add_argument("firmware", nargs="*", metavar="ID[@VERSION]")
