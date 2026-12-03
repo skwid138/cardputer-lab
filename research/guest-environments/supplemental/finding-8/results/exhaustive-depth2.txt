@@ -1,0 +1,31 @@
+== exhaustive (all outcomes), bitline-units config, depth=2
+none                       nodes=  24366   20.4s safety=INV3:writes-of-A-only-in-an-unlisted-file=96, INV3:writes-of-A-only-in-unreadable-generation=2042, INV3:writes-of-B-only-in-an-unlisted-file=144, INV3:writes-of-B-only-in-unreadable-generation=2282 | owner-stops(STUCK)=446 converged=44074
+   first INV3:writes-of-A-only-in-an-unlisted-file:
+       reset=L -> Launcher: ops[13] body1:=B torn-prim0:overerase +gen-A0-unreadable
+       reset=O res={nvs:lo,s0:leak,body0:leak,body1:hi} -> Launcher: ops[6] sd-commit torn-prim0:trunc
+       reset=L res={nvs:leak,s0:lo,body0:lo,body1:lo} -> Launcher => switched
+       normal use
+   stops: STUCK:wait:no-blank-record-slot=446
+g3c_late                   nodes=  21964   18.2s safety=INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-unreadable-generation=1 | owner-stops(STUCK)=446 converged=36550
+   first INV3:writes-of-A-only-in-unreadable-generation:
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher => pause:sd-durability-barrier
+       reset=L -> Launcher: ops[12] prog-lra1:ACTIVEA-> torn-prim1:weak2
+       reset=O res={rec@0x740000:hi} -> Launcher: ops[8] body1:=A torn-prim0:overerase +gen-A0-unreadable
+       reset=O res={nvs:leak,s0:leak,body0:leak,body1:hi} -> Launcher => switched
+   stops: STUCK:wait:no-blank-record-slot=446
+erase_first                nodes=  20679   13.9s safety=clean | owner-stops(STUCK)=446 converged=28951
+   stops: STUCK:wait:no-blank-record-slot=446
+intent_sd                  nodes=  35358   25.5s safety=clean | owner-stops(STUCK)=446 converged=50125
+   stops: STUCK:wait:no-blank-record-slot=446
+intent_sd+g3c_late         nodes=  32393   24.9s safety=clean | owner-stops(STUCK)=446 converged=45855
+   stops: STUCK:wait:no-blank-record-slot=446
+refuse_torn                nodes=  23815   19.8s safety=clean | owner-stops(STUCK)=22702 converged=40587
+   stops: STUCK:recovery:outgoing-copy-unreadable-and-live-torn=11276, STUCK:recovery:target-copy-unreadable-and-live-torn=10980, STUCK:wait:no-blank-record-slot=446
+witness                    nodes=  18639   20.8s safety=clean | owner-stops(STUCK)=446 converged=53979
+   stops: STUCK:wait:no-blank-record-slot=446
+g3c_late+refuse_torn       nodes=  21463   18.0s safety=clean | owner-stops(STUCK)=16846 converged=33735
+   stops: STUCK:recovery:outgoing-copy-unreadable-and-live-torn=5420, STUCK:recovery:target-copy-unreadable-and-live-torn=10980, STUCK:wait:no-blank-record-slot=446
+erase_first+refuse_torn    nodes=  20292   13.9s safety=clean | owner-stops(STUCK)=9894 converged=26508
+   stops: STUCK:recovery:outgoing-copy-unreadable-and-live-torn=4676, STUCK:recovery:target-copy-unreadable-and-live-torn=4772, STUCK:wait:no-blank-record-slot=446

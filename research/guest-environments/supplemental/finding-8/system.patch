@@ -1,0 +1,241 @@
+--- a/harness/system.py
++++ b/harness/system.py
+@@ -101,7 +101,8 @@
+                  rec_erase_faults=None, reads='corr', sd_faults=True, gen_rot=0, sd_revert=0,
+                  gid='unique', mutants=(), phys_block=0, rec_base=REC0, rec_stride=SECTOR,
+                  recover_blank='off', sd_barrier=False, kill_hash=False, g3c_absent=False,
+-                 g5_recapture=False, g3c_late=False):
++                 g5_recapture=False, g3c_late=False, erase_first=False, refuse_torn=False,
++                 witness=False, intent='off'):
+         assert blank in ('oracle', 'ff', 'gc-all', 'scrub-all', 'erase-all') and pick in ('first', 'next')
+         assert disable in ('oracle', 'always', 'read-check') and skip in ('oracle', 'content', 'never')
+         assert reads in ('corr', 'thresh', 'bit') and gid in ('unique', 'sd-counter')
+@@ -119,6 +120,18 @@
+         self.recover_blank = recover_blank
+         self.sd_barrier, self.kill_hash, self.g3c_absent = sd_barrier, kill_hash, g3c_absent
+         self.g5_recapture, self.g3c_late = g5_recapture, g3c_late
++        # 2026-12-02 correlated-failure variants (A.4).  See variant/README.md.
++        #   erase_first  stage() erases every image unit to completion BEFORE any read
++        #                of live data (G3c, G5'), then programs them: AN500 6.3 with the
++        #                STAGING record as the (implicit) erase-intent flag.
++        #   refuse_torn  fail closed: never overwrite live units that read torn while the
++        #                generation they might be the only copy of is unreadable.
++        #   witness      every captured generation is written twice (gen- and bak- files);
++        #                gen_rot then counts unreadable FILES, not generations.
++        #   intent       'sd': an explicit erase-intent file on SD around each image-unit
++        #                erase; stage() completes a named erase before reading live data.
++        assert intent in ('off', 'sd')
++        self.erase_first, self.refuse_torn, self.witness, self.intent = erase_first, refuse_torn, witness, intent
+ 
+     @property
+     def n(self):
+@@ -143,6 +156,10 @@
+         parts += ['g3c_absent'] if self.g3c_absent else []
+         parts += ['g5_recapture'] if self.g5_recapture else []
+         parts += ['g3c_late'] if self.g3c_late else []
++        parts += ['erase_first'] if self.erase_first else []
++        parts += ['refuse_torn'] if self.refuse_torn else []
++        parts += ['witness'] if self.witness else []
++        parts += [f'intent={self.intent}'] if self.intent != 'off' else []
+         return '/'.join(parts)
+ 
+ 
+@@ -188,6 +205,14 @@
+     return f'gen-{codec.gid_code(gid):08x}'
+ 
+ 
++def bak_name(gid):
++    return f'bak-{codec.gid_code(gid):08x}'
++
++
++def gen_files(gid):
++    return (gen_name(gid), bak_name(gid))
++
++
+ def gen_file(gid, env, data, nvs):
+     body = b'GEN1' + struct.pack('<I', codec.gid_code(gid)) + bytes([ENV_CODE[env]])
+     body += unit_bytes(b'DATA', data) + unit_bytes(b'NVS_', nvs)
+@@ -282,6 +307,9 @@
+                gens={ga: ('A', chash(a0, a0)), gb: ('B', chash(b0, b0))})
+     sd = SD({gen_name(ga): gen_file(ga, 'A', a0, a0), gen_name(gb): gen_file(gb, 'B', b0, b0),
+              'man-0': manifest_bytes(man)})
++    if pol.witness:
++        sd.files[bak_name(ga)] = gen_file(ga, 'A', a0, a0)
++        sd.files[bak_name(gb)] = gen_file(gb, 'B', b0, b0)
+     return Sys(fl, sd, 1, (('A', (a0, a0)), ('B', (b0, b0))))
+ 
+ 
+@@ -436,10 +464,12 @@
+         m = self.manifest()
+         if m is None or gid not in m['gens']:
+             return None
+-        g = gen_parse(self.st.sd.files.get(gen_name(gid)))
+-        if g is None or g[0] != gid or chash(g[2], g[3]) != m['gens'][gid][1]:
+-            return None
+-        return g[1], g[2], g[3]
++        for name in gen_files(gid):
++            g = gen_parse(self.st.sd.files.get(name))
++            if g is None or g[0] != gid or chash(g[2], g[3]) != m['gens'][gid][1]:
++                continue
++            return g[1], g[2], g[3]
++        return None
+ 
+     def committed(self, gid):
+         m = self.manifest()
+@@ -571,6 +601,8 @@
+         gid = ('g', 0x100 + m['counter'])   # sd-counter: the manifest's counter
+     data, nvs = cur
+     yield Op('sd-file', [('ver',), ('sdw', gen_name(gid), gen_file(gid, env, data, nvs))])
++    if ctx.pol.witness:
++        yield Op('sd-bak', [('sdw', bak_name(gid), gen_file(gid, env, data, nvs))])
+     m = ctx.manifest()
+     best = read_manifest(ctx.st.sd.files)
+     nm = dict(seq=m['seq'] + 1, sdseq=m['sdseq'] + 1, counter=m['counter'] + 1,
+@@ -727,6 +759,11 @@
+                                # g3c_absent: the manifest lost g' (SD-REVERT); the live
+                                # data is still wholly the outgoing environment's
+                                pol.g3c_absent and cur[0][0] == R.env and cur[1][0] == R.env)
++    if (pol.refuse_torn and R.tgt != R.env and gen_unreadable(ctx, R.gen) and not readable
++            and 'no_refuse' not in pol.mutants):
++        # Fail closed: the outgoing generation is unreadable and the live units do not
++        # read cleanly, so we cannot tell "already overwritten" from "misread".
++        return 'recovery:outgoing-copy-unreadable-and-live-torn'
+     if (R.tgt != R.env and gen_unreadable(ctx, R.gen) and still_live
+             and 'no_reverify' not in pol.mutants):
+         gid = yield from capture(ctx, R.env, cur)
+@@ -736,18 +773,65 @@
+         if pol.sd_barrier:
+             return 'pause:sd-durability-barrier'
+     return None
++
++
++def image_sectors(pol):
++    return [S0 // SECTOR] + [(BODY + i * SECTOR) // SECTOR for i in range(pol.nb)]
++
++
++INTENT_FILE = 'erase-intent'
++
++
++def intent_bytes(idx):
++    body = b'EI01' + struct.pack('<I', idx)
++    return body + struct.pack('<I', zlib.crc32(body))
++
++
++def intent_parse(raw):
++    if raw is None or len(raw) != 12 or raw[:4] != b'EI01' or zlib.crc32(raw[:8]) != struct.unpack('<I', raw[8:])[0]:
++        return None
++    return struct.unpack('<I', raw[4:8])[0]
+ 
+ 
++def erase_unit(ctx, name, idx):
++    """Prims for erasing image sector idx, wrapped in an SD intent when intent='sd'."""
++    if ctx.pol.intent == 'sd':
++        yield Op(f'intent:={name}', [('sdw', INTENT_FILE, intent_bytes(idx))])
++        yield Op(f'erase-{name}', [('erase', idx)])
++        yield Op('intent:=none', [('sdw', INTENT_FILE, b'EI01-none')])
++    else:
++        yield Op(f'erase-{name}', [('erase', idx)])
++
++
+ def stage(ctx):
+     pol, fl = ctx.pol, ctx.st.flash
+     if not ctx.sd_present():
+         return 'wait-sd'
++    pre_erased = False
++    if pol.intent == 'sd':
++        # AN500 6.3: complete a recorded, possibly interrupted image-unit erase before
++        # trusting any read in its block.  The intent lives on SD (another failure domain).
++        idx = intent_parse(ctx.st.sd.files.get(INTENT_FILE))
++        if idx is not None and idx in image_sectors(pol) and 'no_intent_recover' not in pol.mutants:
++            yield Op(f'intent-complete:{region(idx)}', [('erase', idx)])
++            yield Op('intent:=none', [('sdw', INTENT_FILE, b'EI01-none')])
++    if pol.erase_first and 'no_erase_first' not in pol.mutants:
++        # AN500 6.3 with the STAGING record as the intent flag: every image unit is
++        # expendable while STAGING, so erase them all to completion before reading live data.
++        yield Op('erase-image-first', [('erase', i) for i in image_sectors(pol)])
++        pre_erased = True
+     if not pol.g3c_late:
+         stop = yield from reverify(ctx)
+         if stop:
+             return stop
+     R = ctx.R
+     g = source(ctx, R.tgt_gen)
++    if g is None and pol.refuse_torn and ctx.committed(R.tgt_gen) is not None and 'no_refuse' not in pol.mutants:
++        cur = live(fl, ctx.res)
++        if not (isinstance(cur[0], tuple) and isinstance(cur[1], tuple)):
++            # Fail closed: the target generation is unreadable and the live units read
++            # torn; they may be the target's only copy, misread.  Do not roll back over them.
++            return 'recovery:target-copy-unreadable-and-live-torn'
+     if g is None:
+         if (R.env, R.gen) == (R.tgt, R.tgt_gen):
+             return 'recovery:rollback-source-unavailable'
+@@ -773,13 +857,20 @@
+     tgt = R.tgt
+     s0, bodies = image(tgt, pol.nb)
+     if not matches(ctx, S0, b'\xff' + s0[1:]):
+-        yield Op('erase-s0', [('erase', S0 // SECTOR)])
++        if not pre_erased:
++            yield from erase_unit(ctx, 's0', S0 // SECTOR)
+         yield prog_op(f's0:={tgt}(magic FF)', fl, S0, b'\xff' + s0[1:])
+     for i, b in enumerate(bodies):
+         a = BODY + i * SECTOR
+         if matches(ctx, a, b):
+             continue
+-        yield Op(f'body{i}:={tgt}', [('erase', a // SECTOR)] + fl.transactions(a, b))
++        if pre_erased:
++            yield prog_op(f'body{i}:={tgt}', fl, a, b)
++        elif pol.intent == 'sd':
++            yield from erase_unit(ctx, f'body{i}', a // SECTOR)
++            yield prog_op(f'body{i}:={tgt}', fl, a, b)
++        else:
++            yield Op(f'body{i}:={tgt}', [('erase', a // SECTOR)] + fl.transactions(a, b))
+     if pol.g3c_late:
+         # G3c immediately before the first outgoing-data unit: the image units' erases
+         # have completed by now, which also clears any BITLINE leak an interrupted
+@@ -903,17 +994,17 @@
+     m = best[0] if best else {'gens': {}}
+     ok = bad = orphan = 0
+     for name, raw in st.sd.files.items():
+-        if not name.startswith('gen-'):
++        if not name.startswith(('gen-', 'bak-')):
+             continue
+         g = gen_parse(raw)
+-        listed = [gid for gid, (e, h) in m['gens'].items() if gen_name(gid) == name]
++        listed = [gid for gid, (e, h) in m['gens'].items() if name in gen_files(gid)]
+         if g is not None and g[1] == env and (g[2], g[3]) == w:
+             if listed and m['gens'][listed[0]][1] == chash(g[2], g[3]):
+                 ok += 1
+             else:
+                 orphan += 1
+     for gid, (e, h) in m['gens'].items():
+-        if e == env and h == chash(*w) and gen_parse(st.sd.files.get(gen_name(gid))) is None:
++        if e == env and h == chash(*w) and all(gen_parse(st.sd.files.get(n)) is None for n in gen_files(gid)):
+             bad += 1
+     return ok, bad, orphan
+ 
+@@ -941,16 +1032,21 @@
+     if not best:
+         return []
+     m = best[0]
+-    unreadable = [g for g in m['gens'] if gen_parse(st.sd.files.get(gen_name(g))) is None]
+-    if len(unreadable) >= pol.gen_rot:
++    # Budget: gen_rot unreadable FILES (identical to generations without the witness).
++    bad_files = [n for g in m['gens'] for n in gen_files(g)
++                 if n in st.sd.files and gen_parse(st.sd.files[n]) is None]
++    if len(bad_files) >= pol.gen_rot:
+         return []
+-    return [g for g in sorted(m['gens'], key=repr) if g not in unreadable and gen_name(g) in st.sd.files]
++    return [g for g in sorted(m['gens'], key=repr)
++            if any(n in st.sd.files and gen_parse(st.sd.files[n]) is not None for n in gen_files(g))]
+ 
+ 
+ def rot(st, gid):
+     """SD-ROT of a committed generation; forget writes whose only copy it destroyed."""
+     st = st.copy()
+-    st.sd.rot(gen_name(gid))
++    # Rot the first still-readable file of the generation (gen-, then bak-).
++    name = next(n for n in gen_files(gid) if n in st.sd.files and gen_parse(st.sd.files[n]) is not None)
++    st.sd.rot(name)
+     ghost, lost = dict(st.ghost), []
+     sl = solid_live(st.flash)
+     for env, w in st.ghost:

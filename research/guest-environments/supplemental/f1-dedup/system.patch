@@ -1,0 +1,14 @@
+--- a/harness/system.py
++++ b/harness/system.py
+@@ -534,7 +534,10 @@
+     slot = blank_slot(ctx)
+     if slot is None:
+         raise SafeStop('wait:no-blank-record-slot')
+-    yield Op(f'erase-lra{slot}', [('erase', rec_sector(ctx.pol, slot))])
++    # VARIANT (2026-12-02 architecture study): 'f1_dedup' skips the pre-program erase of a
++    # slot that this same session already erased to completion (scrub or collect).
++    if not ('f1_dedup' in ctx.pol.mutants and ctx.known.get(slot) == 'erased'):
++        yield Op(f'erase-lra{slot}', [('erase', rec_sector(ctx.pol, slot))])
+     ctx.known[slot] = 'erased'
+     yield prog_op(f'prog-lra{slot}:{r.state}{r.env or ""}->{r.tgt or ""}', ctx.st.flash, rec_addr(ctx.pol, slot),
+                   codec.encode(r, ctx.pol.check))

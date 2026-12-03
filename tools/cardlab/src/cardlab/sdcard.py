@@ -232,9 +232,12 @@ def _refusal(manifest: Manifest, firmware: Firmware) -> str | None:
     role = manifest.role(firmware)
     if role == "launcher":
         return "Launcher is flashed over USB, never installed from the SD card"
-    verdict = firmware.assessment.verdict if firmware.assessment else None
-    if role == "guest" and verdict not in ("safe", "conditional"):
-        return f"its source assessment is {verdict}; only safe or conditional guests go on the card"
+    if role == "guest" and not manifest.in_daily_use_library(firmware):
+        klass = firmware.assessment.compatibility_class if firmware.assessment else None
+        return (
+            f"it is {klass}, outside the daily-use library; only compatible or "
+            "compatible-with-conditions guests go on the card"
+        )
     if not firmware.sd:
         return "sd = false in the manifest; review it and set sd = true to plan it"
     return None

@@ -1,0 +1,29 @@
+# python 3.15.2; argv: exh --cfg 4+1 --depth 4 --only G1c,F1,firm-inpl,tomb,uepoch,epoch
+== exhaustive DFS, cfg=4+1, depth=4, faults=abstract  [model]
+G1c | S=4+1/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=71944 time=53s
+   safety: INV3:lost-writes-of-B
+   max work in one boot: 14 erases + 10 prog txns (9 record erases) -> <= 7.0 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 2 prog txns -> <= 2.5 s, status wait-sd
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher: ops[14] prog-lra3:ACTIVEB-> torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi} -> Launcher [SD absent]: ops[1] prog-lra3:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:lo} -> Launcher [SD absent]: ops[1] prog-lra0:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f0000:lo,rec@0x7f3000:hi} -> Launcher [SD absent]: ops[1] prog-lra1:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f0000:hi,rec@0x7f1000:hi,rec@0x7f3000:hi} -> Launcher => switched
+       B used; user asks for A
+       reset=L res={rec@0x7f1000:lo} -> Launcher => switched
+F1 | S=4+1/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=58075 time=41s
+   safety: clean; STUCK=434; owner-checkpoint=7644; converged=140894; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=434, converged=140894, owner-checkpoint=7644
+   max work in one boot: 15 erases + 10 prog txns (10 record erases) -> <= 7.5 s at max timings, status switched
+   max work in one boot ending in a stop: 6 erases + 2 prog txns -> <= 3.0 s, status wait-sd
+firm-inpl | S=4+1/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/firm=inplace | depth=4 nodes=47874 time=29s
+   safety: clean; STUCK=96; owner-checkpoint=4111; converged=147218; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=96, converged=147218, owner-checkpoint=4111
+   max work in one boot: 14 erases + 10 prog txns (9 record erases) -> <= 7.0 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 6 prog txns -> <= 2.5 s, status wait:no-blank-record-slot
+tomb | S=4+1/pick=next/blank=tomb/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=87574 time=70s
+   safety: clean; STUCK=492; owner-checkpoint=10230; converged=226264; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=492, converged=226264, owner-checkpoint=10230
+   max work in one boot: 8 erases + 17 prog txns (3 record erases) -> <= 4.1 s at max timings, status switched
+   max work in one boot ending in a stop: 1 erases + 7 prog txns -> <= 0.5 s, status wait-sd

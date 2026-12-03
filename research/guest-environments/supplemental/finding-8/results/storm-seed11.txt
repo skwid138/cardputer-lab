@@ -1,0 +1,232 @@
+== seeded storm: candidate (8+1 rotating, byte->an500 faults, BITLINE 256K, slots 256K apart from 0x580000), seed 11
+none                       seed=11 runs=20000     23s violations=27 stops=5149 ok=14824 owner-confirmed=0 | INV3:writes-of-A-only-in-an-unlisted-file=1, INV3:writes-of-A-only-in-unreadable-generation=17, INV3:writes-of-B-only-in-an-unlisted-file=3, INV3:writes-of-B-only-in-unreadable-generation=6, ok=14824, stop:refused:no-sd=2409, stop:refused:target-unavailable=2740
+   example INV3:writes-of-A-only-in-an-unlisted-file (run 12001):
+       L {} Launcher ops[13] erase-lra2 torn-prim0:preprog
+       O {} Launcher ops[3] scrub-lra4 torn-prim0:preprog
+       L {} Launcher ops[16] erase-s0 torn-prim0:overerase +rot
+       O {nvs:lo,s0:lo,body0:leak,body1:leak} Launcher ops[10] gc-lra3 torn-prim0:preprog
+       L {nvs:lo,s0:lo,body0:leak,body1:lo} Launcher ops[12] sd-commit torn-prim0:trunc
+       O {nvs:leak,s0:hi,body0:leak,body1:leak} Launcher => switched
+   example INV3:writes-of-A-only-in-unreadable-generation (run 5768):
+       L {} Launcher ops[19] body1:=B torn-prim0:overerase +rot
+       O {nvs:lo,s0:lo,body0:lo,body1:hi} Launcher ops[5] scrub-lra6 crash-before
+       O {nvs:lo,s0:lo,body0:leak,body1:lo} Launcher ops[2] scrub-lra3 torn-prim0:preprog
+       L {nvs:lo,s0:lo,body0:leak,body1:hi} Launcher => wait-sd
+       L {nvs:leak,s0:leak,body0:leak,body1:lo} Launcher => switched
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 114):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[13] body0:=B torn-prim1:weak2
+       L {body0:lo} Launcher ops[12] s0:=B(magic FF) crash-before
+       O {body0:lo} Launcher ops[2] scrub-lra2 torn-prim0:preprog
+       O {body0:hi} Launcher ops[6] scrub-lra7 crash-before
+       O {body0:hi} Launcher ops[18] prog-lra6:ACTIVEB-> cut-before-prim1 +rot
+       O {} Launcher ops[15] gc-lra6 crash-before +sd-revert
+       L {} Launcher ops[7] erase-lra0 torn-prim0:overerase
+       O {} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 4330):
+       L {} Launcher => switched
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher => wait-sd
+       L {} Launcher ops[12] s0:=A(magic FF) torn-prim0:prefix
+       O {} Launcher ops[13] body0:=A torn-prim0:overerase +rot
+       O {nvs:lo,s0:lo,body0:hi,body1:lo} Launcher ops[1] scrub-lra2 crash-before
+       L {nvs:leak,s0:leak,body0:hi,body1:leak} Launcher ops[12] s0:=A(magic FF) torn-prim0:weak2
+       L {nvs:leak,s0:leak,body0:lo,body1:leak} Launcher ops[1] scrub-lra2 crash-before
+       L {nvs:leak,s0:hi,body0:lo,body1:leak} Launcher => switched
+g3c_late                   seed=11 runs=20000     24s violations=10 stops=5165 ok=14825 owner-confirmed=0 | INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=3, INV3:writes-of-B-only-in-unreadable-generation=6, ok=14825, stop:recovery:rollback-source-unavailable=34, stop:refused:no-sd=2436, stop:refused:target-unavailable=2695
+   example INV3:writes-of-A-only-in-unreadable-generation (run 11723):
+       L {} Launcher ops[18] body0:=B cut-before-prim1
+       L {} Launcher ops[7] scrub-lra8 torn-prim0:overerase
+       O {} Launcher => switched
+       L {} Launcher ops[6] scrub-lra7 torn-prim0:preprog
+       O {} -> guest B wrote
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[18] prog-lra0:ACTIVEA-> torn-prim1:weak2
+       O {body1391:hi} Launcher ops[3] scrub-lra3 torn-prim0:overerase
+       O {} Launcher ops[11] erase-s0 torn-prim0:overerase +rot
+       L {nvs:lo,s0:lo,body0:leak,body1:lo} Launcher ops[9] prog-lra1:STAGINGB->A torn-prim1:prefix
+       O {nvs:leak,s0:lo,body0:lo,body1:lo} Launcher ops[16] body0:=B torn-prim0:overerase
+       L {nvs:lo,s0:leak,body0:lo,body1:lo} Launcher => switched
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 113):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[13] body0:=B torn-prim1:weak2
+       L {body0:lo} Launcher ops[12] s0:=B(magic FF) crash-before
+       O {body0:lo} Launcher ops[2] scrub-lra2 torn-prim0:preprog
+       O {body0:hi} Launcher ops[6] scrub-lra7 crash-before
+       O {body0:hi} Launcher ops[18] prog-lra6:ACTIVEB-> cut-before-prim1 +rot
+       O {} Launcher ops[15] gc-lra6 crash-before +sd-revert
+       L {} Launcher ops[7] erase-lra0 torn-prim0:overerase
+       O {} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 9513):
+       L {} Launcher ops[4] scrub-lra5 torn-prim0:overerase
+       L {} Launcher ops[22] erase-lra3 torn-prim0:overerase
+       L {} Launcher ops[11] erase-s0 torn-prim0:overerase
+       L {nvs:lo,s0:lo,body0:leak,body1:lo} Launcher ops[5] scrub-lra6 crash-before +rot
+       L {nvs:lo,s0:lo,body0:lo,body1:lo} Launcher ops[11] sd-file crash-before
+       O {nvs:lo,s0:hi,body0:lo,body1:leak} Launcher ops[8] erase-lra5 torn-prim0:overerase
+       O {nvs:leak,s0:hi,body0:lo,body1:leak} Launcher ops[0] scrub-lra0 crash-before
+       L {nvs:leak,s0:lo,body0:lo,body1:lo} Launcher ops[2] scrub-lra2 torn-prim0:overerase
+       L {nvs:leak,s0:lo,body0:leak,body1:leak} Launcher => switched
+erase_first                seed=11 runs=20000     24s violations=7 stops=5110 ok=14883 owner-confirmed=0 | INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=1, INV3:writes-of-B-only-in-unreadable-generation=5, ok=14883, stop:refused:no-sd=2414, stop:refused:target-unavailable=2696
+   example INV3:writes-of-A-only-in-unreadable-generation (run 8076):
+       L {} Launcher => stable
+       L {} Launcher ops[11] magic:=00 torn-prim0:bits
+       O {} Launcher ops[2] scrub-lra3 crash-before
+       O {} Launcher ops[16] prog-lra3:STAGINGA->B torn-prim0:prefix
+       O {} Launcher ops[2] scrub-lra3 crash-before
+       O {} Launcher => switched
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[17] erase-lra1 torn-prim0:overerase +rot
+       O {} Launcher ops[5] scrub-lra6 torn-prim0:overerase
+       O {} Launcher ops[16] gc-lra1 crash-before +sd-revert
+       L {} Launcher ops[9] gc-lra1 torn-prim0:preprog
+       L {} Launcher => switched
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 18116):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[13] body0:=B torn-prim0:weak2
+       O {body0:lo} Launcher ops[5] scrub-lra6 crash-before
+       O {body0:lo} Launcher ops[0] scrub-lra0 crash-before
+       L {body0:lo} Launcher ops[5] scrub-lra6 torn-prim0:preprog
+       L {body0:hi} Launcher => wait-sd
+       L {body0:lo} Launcher ops[18] prog-lra6:ACTIVEB-> cut-before-prim1 +rot
+       O {} Launcher ops[16] gc-lra6 crash-before +sd-revert
+       L {} Launcher ops[15] s0:=A(magic FF) crash-before
+       O {} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 2975):
+       L {} Launcher ops[22] erase-lra3 torn-prim0:preprog +rot
+       L {} Launcher ops[3] scrub-lra4 crash-before
+       O {} Launcher ops[16] gc-lra3 torn-prim0:preprog +sd-revert
+       O {} Launcher ops[5] scrub-lra6 torn-prim0:preprog
+       O {} Launcher ops[1] scrub-lra1 torn-prim0:overerase
+       O {} Launcher ops[21] prog-lra7:ACTIVEA-> torn-prim0:weak2
+intent_sd                  seed=11 runs=20000     25s violations=8 stops=5122 ok=14870 owner-confirmed=0 | INV3:writes-of-A-only-in-an-unlisted-file=1, INV3:writes-of-A-only-in-unreadable-generation=4, INV3:writes-of-B-only-in-an-unlisted-file=1, INV3:writes-of-B-only-in-unreadable-generation=2, ok=14870, stop:refused:no-sd=2292, stop:refused:target-unavailable=2830
+   example INV3:writes-of-A-only-in-an-unlisted-file (run 11077):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[24] nvs:=('B', 0) torn-prim1:weak2
+       O {nvs:hi} Launcher ops[18] body0:=B torn-prim0:prefix
+       O {nvs:lo} Launcher => switched
+       L {} Launcher ops[12] hash:=00 crash-before
+       L {} Launcher ops[17] gc-lra0 crash-before
+       L {} Launcher ops[13] intent:=none crash-before
+       O {} Launcher ops[27] erase-lra4 torn-prim0:overerase
+       L {} Launcher ops[13] intent:=none crash-before +rot
+       O {} Launcher ops[17] gc-lra5 torn-prim0:preprog +sd-revert
+       O {} Launcher => switched
+   example INV3:writes-of-A-only-in-unreadable-generation (run 602):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[17] intent:=none torn-prim0:trunc
+       L {} Launcher ops[16] erase-body0 torn-prim0:overerase +rot +sd-revert
+       O {nvs:leak,s0:leak,body1:leak} Launcher ops[26] prog-lra6:ACTIVEB-> crash-before
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 7900):
+       L {} Launcher ops[8] erase-lra1 torn-prim0:overerase
+       L {} Launcher ops[24] intent:=body1 torn-prim0:trunc
+       O {} Launcher ops[12] erase-s0 torn-prim0:preprog
+       L {} Launcher ops[28] prog-lra5:ACTIVEB-> torn-prim0:prefix
+       O {} Launcher ops[17] intent:=none torn-prim0:trunc +rot
+       O {} Launcher ops[15] gc-lra6 torn-prim0:overerase +sd-revert
+       O {rec@0x700000:hi} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 14000):
+       L {} Launcher => stable
+       L {} Launcher ops[17] gc-lra1 torn-prim0:preprog
+       O {} Launcher ops[13] intent:=none crash-before
+       O {} Launcher ops[27] erase-lra5 torn-prim0:overerase
+       O {} Launcher ops[5] scrub-lra6 torn-prim0:preprog
+       L {} Launcher ops[1] scrub-lra1 torn-prim0:preprog +rot
+       L {} Launcher ops[2] scrub-lra2 torn-prim0:preprog
+       L {} Launcher ops[15] gc-lra5 torn-prim0:overerase +sd-revert
+       O {rec@0x6c0000:lo} Launcher ops[11] erase-lra0 torn-prim0:overerase
+       L {} Launcher => switched
+intent_sd+g3c_late         seed=11 runs=20000     26s violations=3 stops=5158 ok=14839 owner-confirmed=0 | INV3:writes-of-B-only-in-an-unlisted-file=1, INV3:writes-of-B-only-in-unreadable-generation=2, ok=14839, stop:recovery:rollback-source-unavailable=33, stop:refused:no-sd=2348, stop:refused:target-unavailable=2777
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 7920):
+       L {} Launcher ops[8] erase-lra1 torn-prim0:overerase
+       L {} Launcher ops[24] intent:=body1 torn-prim0:trunc
+       O {} Launcher ops[12] erase-s0 torn-prim0:preprog
+       L {} Launcher ops[28] prog-lra5:ACTIVEB-> torn-prim0:prefix
+       O {} Launcher ops[17] intent:=none torn-prim0:trunc +rot
+       O {} Launcher ops[15] gc-lra6 torn-prim0:overerase +sd-revert
+       O {rec@0x700000:hi} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 11728):
+       L {} Launcher ops[30] erase-lra3 torn-prim0:overerase
+       L {} Launcher ops[15] intent:=body0 torn-prim0:trunc +rot
+       O {} Launcher ops[15] gc-lra4 torn-prim0:preprog +sd-revert
+       O {} Launcher ops[4] scrub-lra4 crash-before
+       L {} Launcher => switched
+refuse_torn                seed=11 runs=20000     25s violations=6 stops=5255 ok=14739 owner-confirmed=0 | INV3:writes-of-B-only-in-an-unlisted-file=2, INV3:writes-of-B-only-in-unreadable-generation=4, ok=14739, stop:recovery:outgoing-copy-unreadable-and-live-torn=206, stop:recovery:target-copy-unreadable-and-live-torn=156, stop:refused:no-sd=2434, stop:refused:target-unavailable=2459
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 108):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[13] body0:=B torn-prim1:weak2
+       L {body0:lo} Launcher ops[12] s0:=B(magic FF) crash-before
+       O {body0:lo} Launcher ops[2] scrub-lra2 torn-prim0:preprog
+       O {body0:hi} Launcher ops[6] scrub-lra7 crash-before
+       O {body0:hi} Launcher ops[18] prog-lra6:ACTIVEB-> cut-before-prim1 +rot
+       O {} Launcher ops[15] gc-lra6 crash-before +sd-revert
+       L {} Launcher ops[7] erase-lra0 torn-prim0:overerase
+       O {} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 11136):
+       L {} Launcher ops[18] body0:=B torn-prim1:weak2
+       O {body0:lo} Launcher ops[15] data:=('B', 0) cut-before-prim1
+       O {} Launcher ops[17] erase-lra5 crash-before +rot
+       L {} Launcher ops[7] scrub-lra8 torn-prim0:preprog
+       O {} Launcher ops[15] gc-lra5 torn-prim0:preprog +sd-revert
+       O {} Launcher ops[23] magic:=E9 torn-prim0:bits
+witness                    seed=11 runs=20000     28s violations=0 stops=2435 ok=17565 owner-confirmed=0 | ok=17565, stop:refused:no-sd=2435
+g3c_late+refuse_torn       seed=11 runs=20000     25s violations=6 stops=5244 ok=14750 owner-confirmed=0 | INV3:writes-of-B-only-in-an-unlisted-file=2, INV3:writes-of-B-only-in-unreadable-generation=4, ok=14750, stop:recovery:outgoing-copy-unreadable-and-live-torn=167, stop:recovery:rollback-source-unavailable=34, stop:recovery:target-copy-unreadable-and-live-torn=157, stop:refused:no-sd=2443, stop:refused:target-unavailable=2443
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 109):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[13] body0:=B torn-prim1:weak2
+       L {body0:lo} Launcher ops[12] s0:=B(magic FF) crash-before
+       O {body0:lo} Launcher ops[2] scrub-lra2 torn-prim0:preprog
+       O {body0:hi} Launcher ops[6] scrub-lra7 crash-before
+       O {body0:hi} Launcher ops[18] prog-lra6:ACTIVEB-> cut-before-prim1 +rot
+       O {} Launcher ops[15] gc-lra6 crash-before +sd-revert
+       L {} Launcher ops[7] erase-lra0 torn-prim0:overerase
+       O {} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 11100):
+       L {} Launcher ops[18] body0:=B torn-prim1:weak2
+       O {body0:lo} Launcher ops[15] data:=('B', 0) cut-before-prim1
+       O {} Launcher ops[17] erase-lra5 crash-before +rot
+       L {} Launcher ops[7] scrub-lra8 torn-prim0:preprog
+       O {} Launcher ops[15] gc-lra5 torn-prim0:preprog +sd-revert
+       O {} Launcher ops[23] magic:=E9 torn-prim0:bits
+erase_first+refuse_torn    seed=11 runs=20000     25s violations=7 stops=5139 ok=14854 owner-confirmed=0 | INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=1, INV3:writes-of-B-only-in-unreadable-generation=5, ok=14854, stop:recovery:outgoing-copy-unreadable-and-live-torn=158, stop:recovery:target-copy-unreadable-and-live-torn=160, stop:refused:no-sd=2386, stop:refused:target-unavailable=2435
+   example INV3:writes-of-A-only-in-unreadable-generation (run 8090):
+       L {} Launcher => stable
+       L {} Launcher ops[11] magic:=00 torn-prim0:bits
+       O {} Launcher ops[2] scrub-lra3 crash-before
+       O {} Launcher ops[16] prog-lra3:STAGINGA->B torn-prim0:prefix
+       O {} Launcher ops[2] scrub-lra3 crash-before
+       O {} Launcher => switched
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[17] erase-lra1 torn-prim0:overerase +rot
+       O {} Launcher ops[5] scrub-lra6 torn-prim0:overerase
+       O {} Launcher ops[16] gc-lra1 crash-before +sd-revert
+       L {} Launcher ops[9] gc-lra1 torn-prim0:preprog
+       L {} Launcher => switched
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 18121):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[13] body0:=B torn-prim0:weak2
+       O {body0:lo} Launcher ops[5] scrub-lra6 crash-before
+       O {body0:lo} Launcher ops[0] scrub-lra0 crash-before
+       L {body0:lo} Launcher ops[5] scrub-lra6 torn-prim0:preprog
+       L {body0:hi} Launcher => wait-sd
+       L {body0:lo} Launcher ops[18] prog-lra6:ACTIVEB-> cut-before-prim1 +rot
+       O {} Launcher ops[16] gc-lra6 crash-before +sd-revert
+       L {} Launcher ops[15] s0:=A(magic FF) crash-before
+       O {} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 2991):
+       L {} Launcher ops[22] erase-lra3 torn-prim0:preprog +rot
+       L {} Launcher ops[3] scrub-lra4 crash-before
+       O {} Launcher ops[16] gc-lra3 torn-prim0:preprog +sd-revert
+       O {} Launcher ops[5] scrub-lra6 torn-prim0:preprog
+       O {} Launcher ops[1] scrub-lra1 torn-prim0:overerase
+       O {} Launcher ops[21] prog-lra7:ACTIVEA-> torn-prim0:weak2

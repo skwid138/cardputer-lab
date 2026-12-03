@@ -1,0 +1,7 @@
+# python 3.15.2; argv: exh --cfg 3+0 --depth 5 --only firm-inpl
+== exhaustive DFS, cfg=3+0, depth=5, faults=abstract  [model]
+firm-inpl | S=3+0/pick=first/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/firm=inplace | depth=5 nodes=213189 time=106s
+   safety: clean; STUCK=68874; owner-checkpoint=0; converged=521009; safe-stops=907
+   outcomes: STUCK:wait:no-blank-record-slot=68874, converged=521009, safe-stop:wait:no-blank-record-slot=907
+   max work in one boot: 12 erases + 10 prog txns (7 record erases) -> <= 6.0 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 6 prog txns -> <= 2.5 s, status wait:no-blank-record-slot

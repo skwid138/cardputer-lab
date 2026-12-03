@@ -26,7 +26,7 @@ from firmware_builders import (
 RESIDENT = merged_blob(app=app_blob(0xA00))
 GUEST = merged_blob()
 OTHER = merged_blob(app=app_blob(0x333))
-UNSAFE = merged_blob(app=app_blob(0x444))
+INCOMPATIBLE = merged_blob(app=app_blob(0x444))
 UNASSESSED = merged_blob(app=app_blob(0x555))
 PRIVATE_NAMES = ["wd-20261201-101010.csv", "my-private-notes.txt", "SPIFFS.spiffs.0.bin"]
 
@@ -48,9 +48,9 @@ def checks(report: dict[str, Any]) -> dict[str, bool]:
 def repo(tmp_path: Path) -> Path:
     guest = entry("guest", GUEST, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
     other = entry("other", OTHER, sd=False)  # catalogued, not wanted on the card
-    unsafe = entry("unsafe", UNSAFE, sd=False, verdict="unsafe")
-    unassessed = entry("unassessed", UNASSESSED, sd=False, verdict="unassessed")
-    guests = [guest, other, unsafe, unassessed]
+    incompatible = entry("incompatible", INCOMPATIBLE, sd=False, klass="incompatible")
+    unassessed = entry("unassessed", UNASSESSED, sd=False, klass="unassessed")
+    guests = [guest, other, incompatible, unassessed]
     return write_manifest(tmp_path / "repo", manifest(guests, resident_blob=RESIDENT))
 
 
@@ -311,8 +311,8 @@ def test_plan_on_a_full_card(
     ("ident", "blob", "reason"),
     [
         ("launcher", app_blob(0x900), "Launcher is flashed over USB"),
-        ("unsafe", UNSAFE, "its source assessment is unsafe"),
-        ("unassessed", UNASSESSED, "its source assessment is unassessed"),
+        ("incompatible", INCOMPATIBLE, "it is incompatible, outside the daily-use library"),
+        ("unassessed", UNASSESSED, "it is unassessed, outside the daily-use library"),
         ("other", OTHER, "sd = false in the manifest"),
     ],
 )
@@ -342,17 +342,17 @@ def test_a_refused_entry_already_on_the_card_is_still_refused(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = card(tmp_path)
-    put(root, "firmware/unsafe/v1.0/unsafe.bin", UNSAFE)  # copied there by hand, say
-    code, report, _ = sd(capsys, repo, "plan", str(root), "unsafe")
+    put(root, "firmware/incompatible/v1.0/incompatible.bin", INCOMPATIBLE)  # by hand, say
+    code, report, _ = sd(capsys, repo, "plan", str(root), "incompatible")
     assert code == 1
-    assert actions(report) == {"unsafe": "blocked"}
+    assert actions(report) == {"incompatible": "blocked"}
 
 
 def test_default_plan_covers_only_entries_selected_for_the_card(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = card(tmp_path)
-    cache = cache_with(repo, ("other", OTHER), ("unsafe", UNSAFE))
+    cache = cache_with(repo, ("other", OTHER), ("incompatible", INCOMPATIBLE))
     code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
     assert code == 0
     assert actions(report) == {"meshcore": "skip", "guest": "skip"}

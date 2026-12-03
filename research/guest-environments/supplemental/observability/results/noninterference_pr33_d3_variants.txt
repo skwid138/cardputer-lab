@@ -1,0 +1,79 @@
+### variant: baseline
+   solidified-twin leaks: 9916
+     e.g. lra=(Rec(seq=7, state='ACTIVE', env='A', gen=('g', 3), tgt=None, tgt_gen=None, store_seq=3), ('U', Rec(seq=6, state='STAGING', env='B', gen=('g', 5), tgt='A', tgt_gen=('g', 3), store_seq=3)), None, None, None, None, None, None, None) magic='FF' res={('lra', 1): False}
+     real: ['scrub-lra1', 'erase-lra1', 'prog-lra1:ACTIVEA->', 'gc-lra0', 'magic:=E9'] -> enabled
+     twin: ['erase-lra1', 'prog-lra1:ACTIVEA->', 'gc-lra0', 'magic:=E9'] -> enabled
+== G1c-8+1: P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn,reprogram_invalid/records=copyx8/reserve=1  depth=3 nodes=8118 sessions=27316 obs-groups=3949 leaking-groups=1610 (0.9s)
+   outcomes: {}
+   witness: same reads, hidden lra differs at slots [1]:
+     slot 1: H1 None
+             H2 ('U', Rec(seq=2, state='LEAVING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=None, store_seq=1))  (both read None)
+     H1 ops ['erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+     H2 ops ['scrub-lra1', 'erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+   witness: same reads, hidden lra differs at slots [1]:
+     slot 1: H1 None
+             H2 ('U', Rec(seq=2, state='LEAVING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=None, store_seq=1))  (both read None)
+     H1 ops ['erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+     H2 ops ['scrub-lra1', 'erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+   leaking groups by hidden component: {'lra': 1495, 'lra+magic': 113, 'lra+ghost/ver': 2}
+   solidified-twin leaks: 10516
+     e.g. lra=(Rec(seq=7, state='ACTIVE', env='A', gen=('g', 3), tgt=None, tgt_gen=None, store_seq=3), ('U', Rec(seq=6, state='STAGING', env='B', gen=('g', 5), tgt='A', tgt_gen=('g', 3), store_seq=3)), None, None, None) magic='FF' res={('lra', 1): False}
+     real: ['scrub-lra1', 'erase-lra1', 'prog-lra1:ACTIVEA->', 'gc-lra0', 'magic:=E9'] -> enabled
+     twin: ['erase-lra1', 'prog-lra1:ACTIVEA->', 'gc-lra0', 'magic:=E9'] -> enabled
+== G1c-4+1: P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn,reprogram_invalid/records=copyx4/reserve=1  depth=3 nodes=8298 sessions=28096 obs-groups=4129 leaking-groups=1610 (0.9s)
+   outcomes: {'owner-checkpoint': 300}
+   witness: same reads, hidden lra differs at slots [1]:
+     slot 1: H1 None
+             H2 ('U', Rec(seq=2, state='LEAVING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=None, store_seq=1))  (both read None)
+     H1 ops ['erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+     H2 ops ['scrub-lra1', 'erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+   witness: same reads, hidden lra differs at slots [1]:
+     slot 1: H1 None
+             H2 ('U', Rec(seq=2, state='LEAVING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=None, store_seq=1))  (both read None)
+     H1 ops ['erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+     H2 ops ['scrub-lra1', 'erase-lra1', 'prog-lra1:LEAVINGA->B', 'gc-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'gc-lra1', 'erase-s0', 's0:=B(magic FF)', 'body0:=B', 'body1:=B', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'gc-lra0', 'magic:=E9'] -> switched
+   leaking groups by hidden component: {'lra': 1495, 'lra+magic': 113, 'lra+ghost/ver': 2}
+   solidified-twin leaks: 1527
+     e.g. lra=(('U', Rec(seq=7, state='ACTIVE', env='A', gen=('g', 3), tgt=None, tgt_gen=None, store_seq=3)), Rec(seq=6, state='STAGING', env='B', gen=('g', 5), tgt='A', tgt_gen=('g', 3), store_seq=3)) magic='FF' res={('lra', 0): False}
+     real: ['reprog-lra1', 'scrub-lra0', 'erase-lra0', 'prog-lra0:ACTIVEA->', 'magic:=E9'] -> switched
+     twin: ['reprog-lra1', 'erase-lra0', 'prog-lra0:ACTIVEA->', 'magic:=E9'] -> switched
+== G1-rp-2: P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn,reprogram_marginal  depth=3 nodes=2135 sessions=6886 obs-groups=1454 leaking-groups=178 (0.2s)
+   outcomes: {'INV2:A-ran-while-record-STAGING': 17, 'STUCK:recovery:no-record': 263, 'INV2:B-ran-while-record-STAGING': 26, 'INV3:lost-writes-of-B': 50, 'INV1:A-ran-on-wrong-or-torn-data': 356, 'INV2:A-ran-while-record-none': 6, 'INV3:lost-writes-of-A': 16, 'INV2:A-ran-while-record-LEAVING': 1, 'STUCK:recovery:active-image-damaged': 64, 'INV2:B-ran-while-record-none': 15, 'INV2:B-ran-while-record-LEAVING': 1, 'INV1:B-ran-on-wrong-or-torn-data': 4}
+   witness: same reads, hidden lra differs at slots [0]:
+     slot 0: H1 ('U', Rec(seq=3, state='STAGING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=('g', 'B0'), store_seq=1))
+             H2 None  (both read None)
+     H1 ops ['reprog-lra1', 'scrub-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+     H2 ops ['reprog-lra1', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+   witness: same reads, hidden lra differs at slots [0]:
+     slot 0: H1 ('U', Rec(seq=3, state='STAGING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=('g', 'B0'), store_seq=1))
+             H2 None  (both read None)
+     H1 ops ['reprog-lra1', 'scrub-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+     H2 ops ['reprog-lra1', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+   leaking groups by hidden component: {'lra': 176, 'lra+magic': 2}
+### variant: --f1
+# variant: F1 scrub (every non-authoritative slot that does not read valid)
+   solidified-twin leaks: 0
+== G1c-8+1: P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn,reprogram_invalid/records=copyx8/reserve=1  depth=3 nodes=8118 sessions=27316 obs-groups=3949 leaking-groups=0 (1.5s)
+   outcomes: {}
+   leaking groups by hidden component: {}
+   solidified-twin leaks: 0
+== G1c-4+1: P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn,reprogram_invalid/records=copyx4/reserve=1  depth=3 nodes=8298 sessions=28096 obs-groups=4129 leaking-groups=0 (1.2s)
+   outcomes: {'owner-checkpoint': 300}
+   leaking groups by hidden component: {}
+   solidified-twin leaks: 1527
+     e.g. lra=(('U', Rec(seq=7, state='ACTIVE', env='A', gen=('g', 3), tgt=None, tgt_gen=None, store_seq=3)), Rec(seq=6, state='STAGING', env='B', gen=('g', 5), tgt='A', tgt_gen=('g', 3), store_seq=3)) magic='FF' res={('lra', 0): False}
+     real: ['reprog-lra1', 'scrub-lra0', 'erase-lra0', 'prog-lra0:ACTIVEA->', 'magic:=E9'] -> switched
+     twin: ['reprog-lra1', 'erase-lra0', 'prog-lra0:ACTIVEA->', 'magic:=E9'] -> switched
+== G1-rp-2: P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=erase_torn,reprogram_marginal  depth=3 nodes=2135 sessions=6886 obs-groups=1454 leaking-groups=178 (0.2s)
+   outcomes: {'INV2:A-ran-while-record-STAGING': 17, 'STUCK:recovery:no-record': 263, 'INV2:B-ran-while-record-STAGING': 26, 'INV3:lost-writes-of-B': 50, 'INV1:A-ran-on-wrong-or-torn-data': 356, 'INV2:A-ran-while-record-none': 6, 'INV3:lost-writes-of-A': 16, 'INV2:A-ran-while-record-LEAVING': 1, 'STUCK:recovery:active-image-damaged': 64, 'INV2:B-ran-while-record-none': 15, 'INV2:B-ran-while-record-LEAVING': 1, 'INV1:B-ran-on-wrong-or-torn-data': 4}
+   witness: same reads, hidden lra differs at slots [0]:
+     slot 0: H1 ('U', Rec(seq=3, state='STAGING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=('g', 'B0'), store_seq=1))
+             H2 None  (both read None)
+     H1 ops ['reprog-lra1', 'scrub-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+     H2 ops ['reprog-lra1', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+   witness: same reads, hidden lra differs at slots [0]:
+     slot 0: H1 ('U', Rec(seq=3, state='STAGING', env='A', gen=('g', 'A0'), tgt='B', tgt_gen=('g', 'B0'), store_seq=1))
+             H2 None  (both read None)
+     H1 ops ['reprog-lra1', 'scrub-lra0', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+     H2 ops ['reprog-lra1', 'magic:=00', 'sd-file', 'sd-commit', 'erase-lra0', 'prog-lra0:STAGINGA->B', 'erase-s0', 's0:=B(magic FF)', "data:=('B', 0)", "nvs:=('B', 0)", 'erase-lra1', 'prog-lra1:ACTIVEB->', 'magic:=E9'] -> switched
+   leaking groups by hidden component: {'lra': 176, 'lra+magic': 2}

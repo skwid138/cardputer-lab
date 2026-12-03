@@ -1,0 +1,59 @@
+# python 3.15.2; argv: exh --cfg 8+1 --depth 4 --only G1c,G1c+premB,F1,2txn,F1+2txn,gc-all,firm-same,firm-inpl,tomb,tomb+2txn
+== exhaustive DFS, cfg=8+1, depth=4, faults=abstract  [model]
+G1c | S=8+1/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=83018 time=79s
+   safety: INV3:lost-writes-of-B
+   max work in one boot: 15 erases + 10 prog txns (10 record erases) -> <= 7.5 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 2 prog txns -> <= 2.5 s, status wait-sd
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher: ops[14] prog-lra3:ACTIVEB-> torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi} -> Launcher [SD absent]: ops[1] prog-lra3:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:lo} -> Launcher [SD absent]: ops[1] prog-lra4:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi,rec@0x7f4000:lo} -> Launcher [SD absent]: ops[1] prog-lra5:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi,rec@0x7f4000:hi,rec@0x7f5000:hi} -> Launcher => switched
+       B used; user asks for A
+       reset=L res={rec@0x7f5000:lo} -> Launcher => switched
+G1c+premB | S=8+1/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/premise_b | depth=4 nodes=28393 time=12s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=45404; safe-stops=0
+   outcomes: converged=45404
+   max work in one boot: 15 erases + 10 prog txns (10 record erases) -> <= 7.5 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 2 prog txns -> <= 2.5 s, status wait-sd
+F1 | S=8+1/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=52021 time=44s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=131480; safe-stops=0
+   outcomes: converged=131480
+   max work in one boot: 19 erases + 10 prog txns (14 record erases) -> <= 9.5 s at max timings, status switched
+   max work in one boot ending in a stop: 10 erases + 2 prog txns -> <= 5.0 s, status wait-sd
+2txn | S=8+1/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64 | depth=4 nodes=224567 time=270s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=1020018; safe-stops=0
+   outcomes: converged=1020018
+   max work in one boot: 15 erases + 14 prog txns (10 record erases) -> <= 7.5 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 3 prog txns -> <= 2.5 s, status wait-sd
+F1+2txn | S=8+1/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64 | depth=4 nodes=83820 time=81s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=223861; safe-stops=0
+   outcomes: converged=223861
+   max work in one boot: 19 erases + 14 prog txns (14 record erases) -> <= 9.5 s at max timings, status switched
+   max work in one boot ending in a stop: 10 erases + 3 prog txns -> <= 5.0 s, status wait-sd
+gc-all | S=8+1/pick=next/blank=gc-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=49459 time=40s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=125180; safe-stops=0
+   outcomes: converged=125180
+   max work in one boot: 18 erases + 10 prog txns (13 record erases) -> <= 9.0 s at max timings, status switched
+   max work in one boot ending in a stop: 9 erases + 2 prog txns -> <= 4.5 s, status wait-sd
+firm-same | S=8+1/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/firm=same-seq | depth=4 nodes=138904 time=147s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=618973; safe-stops=0
+   outcomes: converged=618973
+   max work in one boot: 15 erases + 10 prog txns (10 record erases) -> <= 7.5 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 2 prog txns -> <= 2.5 s, status wait-sd
+firm-inpl | S=8+1/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/firm=inplace | depth=4 nodes=44265 time=36s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=185067; safe-stops=0
+   outcomes: converged=185067
+   max work in one boot: 14 erases + 10 prog txns (9 record erases) -> <= 7.0 s at max timings, status switched
+   max work in one boot ending in a stop: 0 erases + 2 prog txns -> <= 0.0 s, status wait-sd
+tomb | S=8+1/pick=next/blank=tomb/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=80532 time=79s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=215852; safe-stops=0
+   outcomes: converged=215852
+   max work in one boot: 8 erases + 21 prog txns (3 record erases) -> <= 4.1 s at max timings, status switched
+   max work in one boot ending in a stop: 1 erases + 11 prog txns -> <= 0.5 s, status wait-sd
+tomb+2txn | S=8+1/pick=next/blank=tomb/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64 | depth=4 nodes=152103 time=178s
+   safety: clean; STUCK=0; owner-checkpoint=0; converged=411244; safe-stops=0
+   outcomes: converged=411244
+   max work in one boot: 8 erases + 36 prog txns (3 record erases) -> <= 4.1 s at max timings, status switched
+   max work in one boot ending in a stop: 1 erases + 21 prog txns -> <= 0.6 s, status wait-sd

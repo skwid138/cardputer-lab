@@ -1,0 +1,4 @@
+R-CORR seed=7 none            25s violations=4 | INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=2, INV3:writes-of-B-only-in-unreadable-generation=1, ok=14819, stop:refused:no-sd=2424, stop:refused:target-unavailable=2753
+R-CORR seed=7 erase_first     25s violations=1 | INV3:writes-of-B-only-in-an-unlisted-file=1, ok=14892, stop:refused:no-sd=2320, stop:refused:target-unavailable=2787
+R-THRESH seed=8 none            25s violations=4 | INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=2, INV3:writes-of-B-only-in-unreadable-generation=1, ok=14829, stop:refused:no-sd=2408, stop:refused:target-unavailable=2759
+R-THRESH seed=8 erase_first     25s violations=1 | INV3:writes-of-B-only-in-unreadable-generation=1, ok=14726, stop:refused:no-sd=2473, stop:refused:target-unavailable=2800

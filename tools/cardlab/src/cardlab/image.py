@@ -592,36 +592,91 @@ def _second_table(blob: bytes) -> PartitionTable | None:
         return None
 
 
-def _image_validity(blob: bytes) -> dict[str, Any]:
-    checks = verify(blob, image_name="")["checks"]
-    failed = [c["name"] for c in checks if not c["passed"]]
-    return {
+@dataclass(frozen=True)
+class CompareContext:
+    """The Launcher layout both reads must have: ``verify``'s ``--resident``/``--guest`` checks.
+
+    Without it, ``compare`` treats the reads as standalone MeshCore images.
+    """
+
+    resident: str
+    resident_size: int | None = None
+    guest: str | None = None
+    guest_size: int | None = None
+    guest_filesystem: str | None = None
+
+    def verify_options(self) -> dict[str, Any]:
+        return {
+            "resident": self.resident,
+            "resident_size": self.resident_size,
+            "guest": self.guest,
+            "guest_size": self.guest_size,
+            "guest_filesystem": self.guest_filesystem,
+        }
+
+    def summary(self) -> dict[str, Any]:
+        def size(value: int | None) -> str | None:
+            return None if value is None else f"0x{value:x}"
+
+        return self.verify_options() | {
+            "resident_size": size(self.resident_size),
+            "guest_size": size(self.guest_size),
+        }
+
+
+def _image_validity(blob: bytes, context: CompareContext | None = None) -> dict[str, Any]:
+    options = context.verify_options() if context is not None else {}
+    verified = verify(blob, image_name="", **options)
+    failed = [c["name"] for c in verified["checks"] if not c["passed"]]
+    validity: dict[str, Any] = {
         "bytes": len(blob),
         "sha256": hashlib.sha256(blob).hexdigest(),
         "valid": not failed,
         "failed_checks": failed,
     }
+    if context is not None and context.guest is not None:
+        guest = verified.get("guest")
+        validity["guest_filesystem"] = guest["filesystem"] if guest else None
+    return validity
 
 
-def compare(first: bytes, second: bytes) -> dict[str, Any]:
+def compare(first: bytes, second: bytes, context: CompareContext | None = None) -> dict[str, Any]:
     """Compare two reads of the same MeshCore device.
 
     Passing requires positive evidence, never the absence of a finding: both images must
     pass ``verify`` on their own (so identically broken inputs fail), and the identity must
     be present in both and identical. An identity comparison that could not be made is a
     failure, not a success.
+
+    With a Launcher ``context``, each image is judged by ``verify`` with that resident and
+    guest (so the guest is classified, never parsed as SPIFFS), the MeshCore files and
+    identity are compared in the resident only, and the pass/fail conditions are also
+    reported as named checks. The boot-slot condition is unchanged: a different boot slot
+    still fails, but as its own check, apart from any verification failure.
     """
-    report: dict[str, Any] = {
-        "version": 1,
-        "a": _image_validity(first),
-        "b": _image_validity(second),
+    report: dict[str, Any] = {"version": 1}
+    if context is not None:
+        report["context"] = context.summary()
+    report |= {
+        "a": _image_validity(first, context),
+        "b": _image_validity(second, context),
         "identical": first == second,
     }
     regions = [("bootloader", *_REGION_BOOTLOADER), ("partition_table", *_REGION_TABLE)]
     try:
         table = parse_partition_table(first[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH])
     except PartitionTableError as error:
-        report |= {"error": f"first image: {error}", "passed": False}
+        report["error"] = f"first image: {error}"
+        if context is not None:  # keep the checks list, so a caller can always iterate it
+            return _finish(
+                report,
+                [
+                    Check("a_passes_verify", report["a"]["valid"], _failed_count(report["a"])),
+                    Check("b_passes_verify", report["b"]["valid"], _failed_count(report["b"])),
+                    Check("a_partition_table_readable", False, report["error"]),
+                ],
+            )
+        report["passed"] = False
         return report
     regions += [(f"partition:{p.label}", p.offset, p.end) for p in table.partitions]
     report["regions"] = [
@@ -638,7 +693,10 @@ def compare(first: bytes, second: bytes) -> dict[str, Any]:
     report["same_size"] = len(first) == len(second) == FLASH_SIZE
 
     second_table = _second_table(second)
-    report["boot_slot_identical"] = _boot_label(first, table) == _boot_label(second, second_table)
+    boot_a, boot_b = _boot_label(first, table), _boot_label(second, second_table)
+    report["boot_slot_identical"] = boot_a == boot_b
+    if context is not None:
+        report["boot_slot"] = {"a": boot_a, "b": boot_b}
 
     files: list[dict[str, Any]] = []
     data_partitions: list[dict[str, Any]] = []
@@ -646,13 +704,17 @@ def compare(first: bytes, second: bytes) -> dict[str, Any]:
     first_volumes = _volumes(first, table)
     second_volumes = _volumes(second, second_table) if second_table is not None else {}
     for label, a_volume in sorted(first_volumes.items()):
-        if a_volume is None:
+        # The guest was classified by verify; its bytes may be LittleFS over residual SPIFFS
+        # block headers, which must never be judged as SPIFFS (#37, #39).
+        if a_volume is None or (context is not None and label == context.guest):
             continue
         b_volume = second_volumes.get(label)
         usable = b_volume is not None and b_volume.magic_valid
         data_partitions.append({"label": label, "usable_in_b": usable})
         if b_volume is None:
             continue
+        if context is not None and label != context.resident:
+            continue  # under Launcher only the resident holds MeshCore's files
         a = meshcore.file_digests(a_volume)
         b = meshcore.file_digests(b_volume)
         files += [
@@ -664,15 +726,49 @@ def compare(first: bytes, second: bytes) -> dict[str, Any]:
     report["data_partitions"] = data_partitions
     report["meshcore_files"] = files
     report["identity_identical"] = identity_identical
-    report["passed"] = (
-        report["a"]["valid"]
-        and report["b"]["valid"]
-        and report["code_identical"]
-        and report["same_size"]
-        and report["boot_slot_identical"]
-        and all(d["usable_in_b"] for d in data_partitions)
+    unusable = [d["label"] for d in data_partitions if not d["usable_in_b"]]
+    boot_detail = "" if boot_a == boot_b else f"a boots {boot_a}, b boots {boot_b}"
+    conditions = [
+        Check("a_passes_verify", report["a"]["valid"], _failed_count(report["a"])),
+        Check("b_passes_verify", report["b"]["valid"], _failed_count(report["b"])),
+        Check("code_identical", report["code_identical"]),
+        Check("same_size", report["same_size"]),
+        Check("boot_slot_identical", boot_a == boot_b, boot_detail),
+        Check("data_partitions_usable_in_b", not unusable, ", ".join(unusable)),
+    ]
+    if context is not None and context.guest is not None:
+        conditions.append(_guest_filesystem_kept(report["a"], report["b"]))
+    conditions.append(
         # Unreachable as None once both images verify (verify requires an identity); kept so
         # an unknown comparison can never count as success if that ever changes.
-        and identity_identical is True
+        Check("identity_identical", identity_identical is True, _identity_detail(report))
     )
+    if context is not None:
+        return _finish(report, conditions)
+    report["passed"] = all(c.passed for c in conditions)  # standalone: no checks list, as before
     return report
+
+
+# Guest contents that hold (or may hold) the guest's data. Once a read finds one of these,
+# the next read must find the same: a wipe or a reformat between reads is not a guest's
+# normal use. Erased or unformatted contents may become a filesystem (the guest's first save).
+_GUEST_DATA_FILESYSTEMS = ("littlefs", "spiffs", "ambiguous")
+
+
+def _guest_filesystem_kept(a: dict[str, Any], b: dict[str, Any]) -> Check:
+    before, after = a.get("guest_filesystem"), b.get("guest_filesystem")
+    kept = before not in _GUEST_DATA_FILESYSTEMS or after == before
+    detail = "" if kept else f"a holds {before}, b holds {after}"
+    return Check("guest_filesystem_kept", kept, detail)
+
+
+def _failed_count(validity: dict[str, Any]) -> str:
+    count = len(validity["failed_checks"])
+    return f"{count} failed checks" if count else ""
+
+
+def _identity_detail(report: dict[str, Any]) -> str:
+    identical = report["identity_identical"]
+    if identical is None:
+        return "could not be compared"
+    return "" if identical else "the identity file differs"

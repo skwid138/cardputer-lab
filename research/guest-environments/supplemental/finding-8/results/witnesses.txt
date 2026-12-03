@@ -1,0 +1,10 @@
+== minimized finding-8 witnesses under each mitigation (bitline-units base config)
+none                       W1(G3c,1 fault): switched -> INV3:writes-of-B-only-in-unreadable-generation | W2(G5',2 faults): switched -> INV3:writes-of-A-only-in-unreadable-generation
+g3c_late                   W1(G3c,1 fault): pause:sd-durability-barrier -> no violation | W2(G5',2 faults): switched -> INV3:writes-of-A-only-in-unreadable-generation
+erase_first                W1(G3c,1 fault): pause:sd-durability-barrier -> no violation | W2(G5',2 faults): pause:sd-durability-barrier -> no violation [leak impossible on s0,body0]
+intent_sd                  W1(G3c,1 fault): pause:sd-durability-barrier -> no violation | W2(G5',2 faults): pause:sd-durability-barrier -> no violation
+intent_sd+g3c_late         W1(G3c,1 fault): pause:sd-durability-barrier -> no violation | W2(G5',2 faults): pause:sd-durability-barrier -> no violation
+refuse_torn                W1(G3c,1 fault): recovery:outgoing-copy-unreadable-and-live-torn -> no violation (owner stop or wait) | W2(G5',2 faults): recovery:target-copy-unreadable-and-live-torn -> no violation (owner stop or wait)
+witness                    W1(G3c,1 fault): switched -> ok (guest ran, INV3 holds) | W2(G5',2 faults): switched -> ok (guest ran, INV3 holds)
+g3c_late+refuse_torn       W1(G3c,1 fault): pause:sd-durability-barrier -> no violation | W2(G5',2 faults): recovery:target-copy-unreadable-and-live-torn -> no violation (owner stop or wait)
+erase_first+refuse_torn    W1(G3c,1 fault): pause:sd-durability-barrier -> no violation | W2(G5',2 faults): pause:sd-durability-barrier -> no violation [leak impossible on s0,body0]

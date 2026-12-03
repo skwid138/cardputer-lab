@@ -1,0 +1,17 @@
+total 0s
+== erase opportunities per uninterrupted switch (each erase is one AN500 interruption point)
+S=3+0 pick=first blank=ff        plain           per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 6.0} total=11.0
+S=3+0 pick=first blank=ff        candidate-units per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 7.67} total=12.67
+S=3+0 pick=first blank=scrub-all plain           per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 8.0} total=13.0
+S=3+0 pick=first blank=scrub-all candidate-units per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 11.33} total=16.33
+S=4+0 pick=next blank=ff        plain           per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 6.0} total=11.0
+S=4+0 pick=next blank=ff        candidate-units per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 7.67} total=12.67
+S=4+0 pick=next blank=scrub-all plain           per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 9.0} total=14.0
+S=4+0 pick=next blank=scrub-all candidate-units per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 13.17} total=18.17
+S=8+1 pick=next blank=ff        plain           per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 6.0} total=11.0
+S=8+1 pick=next blank=ff        candidate-units per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 7.67} total=12.67
+S=8+1 pick=next blank=scrub-all plain           per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 14.0} total=19.0
+S=8+1 pick=next blank=scrub-all candidate-units per switch: {'data': 1.0, 'image': 3.0, 'nvs': 1.0, 'rec': 22.33} total=27.33
+real 0.04
+user 0.03
+sys 0.00

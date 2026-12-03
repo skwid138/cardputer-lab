@@ -138,9 +138,16 @@ def entry(
     app_slot: int = 0x10000,
     data: list[dict[str, Any]] | None = None,
     mounts: list[dict[str, Any]] | None = None,
-    verdict: str | None = "safe",
+    klass: str | None = "compatible",
+    validation: str | None = None,
+    conditions: list[str] | None = None,
     hardware: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """A manifest entry. ``klass`` None makes it unrated (the launcher and the resident).
+
+    ``validation`` defaults to none for an unassessed guest and binary-inspected otherwise, and
+    a compatible-with-conditions guest gets one synthetic condition unless ``conditions`` says.
+    """
     asset = f"{ident}.bin"
     digest = sha256(blob)
     firmware: dict[str, Any] = {
@@ -173,8 +180,15 @@ def entry(
             "sources": ["tests"],
         },
     }
-    if verdict is not None:
-        firmware["assessment"]["verdict"] = verdict
+    if klass is not None:
+        assessment = firmware["assessment"]
+        assessment["class"] = klass
+        if conditions is None and klass == "compatible-with-conditions":
+            conditions = ["never use its synthetic factory reset"]
+        if conditions:
+            assessment["conditions"] = conditions
+        default = "none" if klass == "unassessed" else "binary-inspected"
+        assessment["validation"] = validation or default
     if hardware:
         firmware["hardware"] = hardware
     return firmware
@@ -207,7 +221,7 @@ def manifest(
     layout: list[dict[str, Any]] | None = None,
     resident_blob: bytes | None = None,
 ) -> dict[str, Any]:
-    launcher = entry("launcher", app_blob(0x900), sd=False, verdict=None)
+    launcher = entry("launcher", app_blob(0x900), sd=False, klass=None)
     del launcher["install"]
     resident = entry(
         "meshcore",
@@ -215,7 +229,7 @@ def manifest(
         app_slot=0x170000,
         data=SPIFFS_DATA,
         mounts=SPIFFS_FIRST,
-        verdict=None,
+        klass=None,
     )
     return {
         "schema": 1,

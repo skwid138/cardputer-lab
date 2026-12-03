@@ -36,6 +36,10 @@ jobs:
       - name: research model regression checks
         working-directory: .
         run: uv run --no-project --python 3.12 python -I -m unittest discover -s research/guest-environments/tests -v
+      # Firmware catalog (#6, #9): Launcher install planning on synthetic images (well under a second).
+      - name: firmware catalog inspector checks
+        working-directory: .
+        run: uv run --no-project --python 3.12 python -I -m unittest discover -s research/firmware-catalog/tests -v
 
   recovery:
     name: recovery helpers (shellcheck, bats incl. zsh)

@@ -1,0 +1,12 @@
+# python 3.15.2; argv: exh --cfg 4+0 --depth 4 --faults recs-w12 --only G1c+premB2,2txn
+== exhaustive DFS, cfg=4+0, depth=4, faults=recs-w12  [model]
+G1c+premB2 | S=4+0/pick=next/blank=ff/disable=oracle/skip=oracle/faults=recs-w12/rec_erase=weak1,weak2/reads=corr/rec_chunk=64/premise_b | depth=4 nodes=44644 time=29s
+   safety: clean; STUCK=1996; owner-checkpoint=0; converged=96352; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=1996, converged=96352
+   max work in one boot: 14 erases + 14 prog txns (9 record erases) -> <= 7.0 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 3 prog txns -> <= 2.5 s, status wait-sd
+2txn | S=4+0/pick=next/blank=ff/disable=oracle/skip=oracle/faults=recs-w12/rec_erase=weak1,weak2/reads=corr/rec_chunk=64 | depth=4 nodes=170113 time=161s
+   safety: clean; STUCK=30258; owner-checkpoint=0; converged=586923; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=30258, converged=586923
+   max work in one boot: 14 erases + 14 prog txns (9 record erases) -> <= 7.0 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 3 prog txns -> <= 2.5 s, status wait-sd
