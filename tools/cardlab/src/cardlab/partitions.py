@@ -78,9 +78,6 @@ class PartitionTable:
         slots = [p for p in self.partitions if p.type == 0x00 and 0x10 <= p.subtype <= 0x1F]
         return sorted(slots, key=lambda p: p.subtype)
 
-    def first_of(self, type_: int, subtype: int) -> Partition | None:
-        return next((p for p in self.partitions if (p.type, p.subtype) == (type_, subtype)), None)
-
 
 def parse_partition_table(blob: bytes, *, flash_size: int | None = None) -> PartitionTable:
     """Parse a partition table and report structural problems without raising for them."""

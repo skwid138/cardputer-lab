@@ -232,7 +232,7 @@ macrec "$B/mac.txt" && cat "$B/mac.txt"
 | `image_size_8mib`, `image_sha256_matches_sums` | The file is a complete 8 MiB read and has not changed since its checksum was recorded |
 | `bootloader_valid`, `bootloader_chip_esp32s3` | The bootloader's checksum and SHA-256 are valid, and it targets ESP32-S3 |
 | `partition_table_valid` | The table's MD5 is valid with no overlaps or misalignment. The JSON lists the layout; expect `default_8MB` |
-| `boot_app_valid` | The app that otadata selects has a valid checksum and SHA-256 |
+| `boot_app_valid` | The app the bootloader would boot (otadata's selection, else the factory app or `ota_0`) has a valid checksum and SHA-256. Fails if the image leaves that app open or would boot nothing; `boot_selection.detail` says why |
 | `data_partition_spiffs_magic` | The SPIFFS block magic matches the partition size, so the firmware would mount it rather than reformat it. One block with an odd magic (an interrupted erase, which SPIFFS erases at mount) is only a warning |
 | `data_partition_spiffs_consistent` | No damaged files and no duplicate live pages in the data partition. A file with a page in that odd-magic block is damaged: the next mount erases it |
 | `meshcore_identity_present`, `identity_size_valid`, `identity_keypair_consistent` | `_main.id` is 96 bytes, and its private half derives its public half |
