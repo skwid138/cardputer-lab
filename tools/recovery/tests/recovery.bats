@@ -254,6 +254,17 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
   [ "$(grep -c preamble "$P/backup-verify.json" "$P/compare.json" | grep -c ':0$')" = 2 ]
 }
 
+@test "r2: the extracted partition and its dd log are never set aside, however often R2 runs" {
+  run r2
+  [ "$status" -eq 0 ]
+  run r2
+  [ "$status" -eq 0 ]
+  [ "$(ls -ld "$P/gate-history" | cut -c1-10)" = "drwx------" ]
+  [ "$(history_dirs | sed 's/^.*-before-//' | sort | tr '\n' ' ')" = "r2check rgate " ]
+  [ "$(find "$P/gate-history" -name backup-spiffs.bin -o -name dd.log | wc -l | tr -d ' ')" = 0 ]
+  [ -s "$P/backup-spiffs.bin" ]
+}
+
 @test "rgate: evidence that cannot be set aside blocks the write and stays in place" {
   run rgate
   [ "$status" -eq 0 ]
@@ -351,4 +362,32 @@ EOF
   [ "$(history_dirs | wc -l | tr -d ' ')" = 1 ]
   grep -q '"run": 1' "$P/gate-history/$(history_dirs)/backup-verify.json"
   grep -q '"run": 2' "$P/backup-verify.json"
+}
+
+@test "zsh: evidence that cannot be set aside blocks the write" {
+  if ! command -v zsh >/dev/null; then
+    [ -z "${REQUIRE_ZSH-}" ] || { echo "zsh is required in CI" >&2; return 1; }
+    skip "zsh not installed"
+  fi
+  cat >"$BATS_TEST_TMPDIR/blocked.zsh" <<EOF
+source "$LIB"
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null
+esp() {
+  case "\$1" in
+    read-mac) print "MAC:                $FAKE_MAC" ;;
+    get-security-info) print 'Secure Boot: Disabled'; print 'Flash Encryption: Disabled' ;;
+    verify-flash) return 0 ;;
+    write-flash) print WROTE ;;
+  esac
+}
+cardlab() { print '{}'; return 0; }
+rgate || exit 1
+touch "\$P/gate-history"
+rgate && esp write-flash 0x0 "\$IMG"
+EOF
+  run zsh -f "$BATS_TEST_TMPDIR/blocked.zsh"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *WROTE* ]]
+  [[ "$output" == *"nothing was written"* ]]
+  [ -s "$P/backup-verify.json" ]
 }

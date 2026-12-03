@@ -271,6 +271,7 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
   [ "$(history_dirs | wc -l | tr -d ' ')" = 1 ]
   kept="$P/gate-history/$(history_dirs)"
   [[ "$kept" == *-before-pgate ]]
+  [ "$(ls -ld "$P/gate-history" | cut -c1-10)" = "drwx------" ]
   [ "$(ls -ld "$kept" | cut -c1-10)" = "drwx------" ]
   for f in $PGATE_FILES; do
     cmp -s "$BATS_TEST_TMPDIR/first/$f" "$kept/$f"
@@ -352,6 +353,33 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
       cmp -s "$BATS_TEST_TMPDIR/first/$f" "$P/$f"
     fi
   done
+}
+
+@test "pgate: dangling symlinks at evidence names are set aside, never written through" {
+  ln -s "$BATS_TEST_TMPDIR/outside-offset" "$P/part-offset.txt"
+  ln -s "$BATS_TEST_TMPDIR/outside-maclog" "$P/mac-now.txt.log"
+  run write
+  [ "$status" -eq 0 ]
+  grep -q 'esp write-flash 0x190000' "$CALLS"
+  kept="$P/gate-history/$(history_dirs)"
+  [ -L "$kept/part-offset.txt" ]
+  [ -L "$kept/mac-now.txt.log" ]
+  [ ! -L "$P/part-offset.txt" ]
+  [ ! -L "$P/mac-now.txt.log" ]
+  [ ! -e "$BATS_TEST_TMPDIR/outside-offset" ]
+  [ ! -e "$BATS_TEST_TMPDIR/outside-maclog" ]
+}
+
+@test "pgate: history folders are named in UTC" {
+  date() { # fails unless asked for UTC
+    [ "${1-}" = -u ] || return 1
+    command date "$@"
+  }
+  run pgate
+  run write
+  unset -f date
+  [ "$status" -eq 0 ]
+  [[ "$(history_dirs)" =~ ^[0-9]{8}T[0-9]{6}Z-before-pgate$ ]]
 }
 
 @test "zsh: pgate keeps an earlier run's evidence, writes, and blocks when it can't set it aside" {
