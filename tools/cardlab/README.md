@@ -107,6 +107,24 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
     - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
   - **`--deleted APP`** checks, after a delete, that no partition carries APP's label and that the established registry holds none of its keys.
 
+### Single app-slot writes
+
+These are the host-side, read-only checks behind `fgate` and `fcheck` in [`tools/recovery`](../recovery/recovery.sh) ([#48](https://github.com/skwid138/cardputer-lab/issues/48)). They work on files only.
+
+```sh
+uv run cardlab slot plan PREWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+uv run cardlab slot verify-write PREWRITE POSTWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+```
+
+- **`slot plan`** passes only when:
+  - `PREWRITE` is a complete 8 MiB read with a valid partition table;
+  - exactly one partition has the label, and it is an app partition with exactly that subtype, offset and size;
+  - the artifact has that SHA-256 and is exactly one valid ESP32-S3 app image: checksum and appended SHA-256 valid, an app description, no trailing bytes. So a bootloader, a merged full-flash image or a truncated download fails;
+  - the range the write really erases (the artifact rounded up to whole 4 KiB sectors, as esptool erases) starts at the slot, ends inside it, and touches neither the bootloader and partition-table area nor any other partition.
+  - Its report gives the write's `offset`, `length` and `erase_end`, and the pre-write read's SHA-256.
+- **`slot verify-write`** recomputes the plan, then passes only when `POSTWRITE` holds exactly the artifact at the slot, `0xFF` for the rest of the erased sectors, and `PREWRITE`'s bytes everywhere else. A failing region names its first differing address, never the bytes.
+- These protect the flashing operation, not what the installed firmware does when it runs.
+
 ## Output contract
 
 This follows the owner's script conventions:
