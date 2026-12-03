@@ -152,6 +152,27 @@ The example targets MeshCore's slot in the rehearsal device's Launcher layout: `
 - **`slot verify-write`** recomputes the plan, then passes only when `POSTWRITE` holds exactly the artifact at the slot, `0xFF` for the rest of the erased sectors, and `PREWRITE`'s bytes everywhere else. A failing region names its first differing address, never the bytes.
 - These protect the flashing operation, not what the installed firmware does when it runs.
 
+### One-time sanitation of reclaimed flash
+
+These are the host-side, read-only checks behind `egate` and `echeck` in [`tools/recovery`](../recovery/recovery.sh) ([#50](https://github.com/skwid138/cardputer-lab/issues/50), owner decision B6). They work on files only.
+
+```sh
+uv run cardlab region plan SOURCE PREERASE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000
+uv run cardlab region verify-erase SOURCE PREERASE POSTERASE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000
+```
+
+- **Reclaimed** bytes are those that `SOURCE` (the verified standalone image, `P1`) kept in one of its data partitions (MeshCore's node data in `spiffs`, the core dump) and that `PREERASE` (a verified full read of the Launcher layout) gives to the guest's new data partition or leaves unallocated. Launcher erases neither, so without an erase they keep what the standalone layout left there (in the rehearsal, block headers of MeshCore's old SPIFFS volume).
+- **`region plan`** passes only when:
+  - both are complete 8 MiB reads with valid partition tables (MD5, Launcher's layout rules, nothing hidden after the MD5 entry);
+  - `SOURCE` is a standalone layout: exactly one SPIFFS-subtype partition;
+  - `PREERASE` holds exactly the stated resident and guest (both `data/spiffs`, the stated sizes, the guest above the resident), and otherwise only app partitions and `nvs`, `otadata`, `phy` and `coredump`. Any other data partition fails;
+  - the guest holds no filesystem yet: `erased` or `unformatted` by signature, as `image verify --guest` classifies it. An erase after the guest's first storage use would destroy its data;
+  - there is a reclaimed range, and every range is 4 KiB aligned and touches neither the bootloader and partition-table area nor any partition but the guest (the same rule as `slot plan`).
+  - Its report lists each reclaimed stretch (`offset`, `length`, the source partition's label, the destination role), the merged erase ranges (`offset`, `length`, `end`, inclusive `last`), the SHA-256 of both reads, and the **block roles** found in each range by address: `erased`, `source-spiffs` (a block of the source's SPIFFS volume at its own position, with its pages counted as data, index, deleted or free from the lookup page), or `other` (non-erased bytes). Never contents or file names.
+  - For the migration's layouts it plans one range: `0x730000`, length `0xd0000` (the guest's `spiffs`, the free space above it, and the source's `coredump` at `0x7F0000`, which the Launcher layout leaves unallocated).
+- **`region verify-erase`** recomputes the plan, then passes only when `POSTERASE` is `0xFF` in every planned range and equal to `PREERASE` everywhere else. A failing region names its first differing address, never the bytes. An erase that was interrupted, stopped short, ran one sector too far or changed anything else fails.
+- This removes stale data from reclaimed flash once. It is not isolation between firmware: any firmware can still read, erase or format any partition.
+
 ## Output contract
 
 This follows the owner's script conventions:
