@@ -11,18 +11,24 @@ repository tracks the scripts, representative results and that difference as
 
   1. checks that the tracked harness is the revision the patch was made against
      (SHA-256 of every harness file), and refuses otherwise;
-  2. copies the track directory into <out_dir>, which must be new or empty;
-  3. puts a patched harness copy where the track's scripts look for it and checks the
-     patched `system.py` against the recorded SHA-256;
-  4. adds an unpatched copy, or a copy of `txn_model.py`, where a track needs one.
+  2. applies the patch in memory and checks the patched `system.py` against the
+     recorded SHA-256; for `observability`, checks that `models/txn_model.py` is one of
+     the two revisions its outputs were recorded with (TXN_MODELS);
+  3. only then builds the track in a temporary directory beside <out_dir>: the track
+     directory, the patched harness copy where the track's scripts look for it, and an
+     unpatched copy or a copy of `txn_model.py` where a track needs one;
+  4. renames the finished tree to <out_dir>, which must be new or empty.
 
-It writes only under <out_dir> and never modifies a tracked file.  Standard library
-only; the patch is applied by a strict unified-diff reader, and the SHA-256 check of
-the result is the real guard.
+It fails closed: on any refusal or error the temporary tree is removed and <out_dir>
+is left as it was, so a refused run leaves nothing usable behind.  It writes only
+<out_dir> and that temporary sibling (creating missing parent directories) and never
+modifies a tracked file.  Standard library only; the patch is applied by a strict
+unified-diff reader, and the SHA-256 check of the result is the real guard.
 
-Output: a JSON summary on stdout (`"version": 1`); errors on stderr.  Exit codes:
-0 success, 1 a precondition failed (hash mismatch, patch does not apply, output
-directory not empty), 2 usage.
+Output: a JSON summary on stdout (`"version": 1`), including which `txn_model.py`
+revision was copied; errors on stderr.  Exit codes: 0 success, 1 a precondition
+failed (hash mismatch, unknown `txn_model.py`, patch does not apply, output directory
+not empty), 2 usage.
 """
 from __future__ import annotations
 
@@ -31,6 +37,7 @@ import json
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -55,10 +62,16 @@ TRACKS = {
                      baseline='upstream36/research/guest-environments'),
     'observability': dict(work='work'),
 }
+# The observability outputs and the CI leak counts are recorded for exactly these
+# revisions of models/txn_model.py; any other revision is refused.
+TXN_MODELS = {
+    'bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf': 'main before PR #33 (after the G1c slot study)',
+    '1247d29971801f984550afafd4adb78f2fb9a43b908f7ffab7ad70f600a55a84': 'PR #33 (main from its merge, 0a18e87)',
+}
 
 
 class Refused(Exception):
-    """A precondition failed; nothing usable was produced."""
+    """A precondition failed; nothing was left at <out_dir>."""
 
 
 def sha256(path):
@@ -111,33 +124,57 @@ def check_harness(harness=ROOT / 'harness'):
 def materialize(track, out, root=ROOT):
     spec = TRACKS[track]
     out = Path(out)
-    if out.exists() and any(out.iterdir()):
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise Refused(f'{out} is not empty')
     harness = root / 'harness'
     check_harness(harness)
-    shutil.copytree(HERE / track, out, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
-    made = {}
+    # Every check that can refuse runs before anything is written.
+    patched = None
     if 'variant' in spec:
-        dst = out / spec['variant']
-        dst.mkdir(parents=True)
-        for name in HARNESS_FILES:
-            shutil.copy2(harness / name, dst / name)
-        patched = apply_patch((harness / 'system.py').read_text(), (HERE / track / 'system.patch').read_text())
-        (dst / 'system.py').write_text(patched)
-        got = sha256(dst / 'system.py')
+        src = (harness / 'system.py').read_bytes().decode('utf-8')
+        patch = (HERE / track / 'system.patch').read_bytes().decode('utf-8')
+        patched = apply_patch(src, patch).encode('utf-8')
+        got = hashlib.sha256(patched).hexdigest()
         if got != spec['patched']:
             raise Refused(f'patched system.py is {got}, expected {spec["patched"]}')
-        made['variant_system_py'] = got
-    if 'baseline' in spec:
-        base = out / spec['baseline']
-        shutil.copytree(harness, base / 'harness', ignore=shutil.ignore_patterns('__pycache__'))
-        shutil.copytree(root / 'models', base / 'models', ignore=shutil.ignore_patterns('__pycache__'))
+    txn = None
     if 'work' in spec:
-        dst = out / spec['work']
-        dst.mkdir(parents=True)
-        shutil.copy2(root / 'models' / 'txn_model.py', dst / 'txn_model.py')
-        made['txn_model_py'] = sha256(dst / 'txn_model.py')
-    return dict(version=1, track=track, out=str(out), sha256=made)
+        txn_bytes = (root / 'models' / 'txn_model.py').read_bytes()   # the bytes checked are the bytes copied
+        txn = hashlib.sha256(txn_bytes).hexdigest()
+        if txn not in TXN_MODELS:
+            raise Refused(f'models/txn_model.py is {txn}, not a revision the observability outputs were '
+                          f'recorded with ({", ".join(TXN_MODELS)})')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=f'.{out.name}.partial-', dir=out.parent))
+    try:
+        shutil.copytree(HERE / track, tmp, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
+        made = {}
+        if 'variant' in spec:
+            dst = tmp / spec['variant']
+            dst.mkdir(parents=True)
+            for name in HARNESS_FILES:
+                shutil.copy2(harness / name, dst / name)
+            (dst / 'system.py').write_bytes(patched)
+            made['variant_system_py'] = spec['patched']
+        if 'baseline' in spec:
+            base = tmp / spec['baseline']
+            shutil.copytree(harness, base / 'harness', ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(root / 'models', base / 'models', ignore=shutil.ignore_patterns('__pycache__'))
+        if 'work' in spec:
+            dst = tmp / spec['work']
+            dst.mkdir(parents=True)
+            (dst / 'txn_model.py').write_bytes(txn_bytes)
+            made['txn_model_py'] = txn
+        if out.exists():
+            out.rmdir()                     # empty, checked above; fails if it is no longer
+        tmp.rename(out)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    summary = dict(version=1, track=track, out=str(out), sha256=made)
+    if txn:
+        summary['txn_model'] = TXN_MODELS[txn]
+    return summary
 
 
 def main(argv):
