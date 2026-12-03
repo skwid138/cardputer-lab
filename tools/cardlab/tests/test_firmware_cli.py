@@ -167,6 +167,7 @@ def test_committed_manifest_bit_pirate_and_bruce_do_not_fit_together(
     assert code == 1
     assert checks(report)["bit-pirate@v1.8_fits"] is True
     assert checks(report)["bruce@1.16.1_fits"] is False
+    assert checks(report)["one_guest_at_a_time"] is False
     # Bruce isn't placed, so its mounts aren't counted: no collision on Bit Pirate's spiffs.
     assert checks(report)["no_storage_collision"] is True
     mounted = [m["firmware"] for m in report["mounts"]]
@@ -665,8 +666,51 @@ def test_check_admits_only_the_daily_use_library(
     else:
         assert report["conditions"] == []
         assert "CONDITION" not in err
-    not_admitted = f"guest@v1.0 is {klass}: not in the daily-use library"
+    # The class is always stated with its validation level.
+    level = "none" if klass == "unassessed" else "binary-inspected"
+    assert f"_in_daily_use_library: {klass} ({level})" in err
+    not_admitted = f"guest@v1.0 is {klass} ({level}): not in the daily-use library"
     assert (not_admitted in err) is not admitted
+
+
+def test_two_guests_at_once_are_unassessed_even_when_each_is_admitted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catalog: each row is rated as the only guest; a class doesn't carry over to two."""
+    small = [
+        entry("one", merged_blob(app=app_blob(0x100)), app_slot=0x100000),
+        entry("two", merged_blob(app=app_blob(0x200)), app_slot=0x100000),
+    ]
+    path = setup(tmp_path, small)
+    code, report, err = check(capsys, path, "one", "two")
+    assert code == 1
+    failed = {name for name, passed in checks(report).items() if not passed}
+    assert failed == {"one_guest_at_a_time"}
+    assert "FAIL one_guest_at_a_time: each class was rated with that guest as the only one" in err
+    code, report, _ = check(capsys, path, "one")
+    assert code == 0
+    assert "one_guest_at_a_time" not in checks(report)
+
+
+@pytest.mark.parametrize("klass", ["compatible", "compatible-with-conditions"])
+def test_a_failed_hardware_record_contradicts_a_daily_use_class(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], klass: str
+) -> None:
+    failed = PASSED_HERE | {"result": "failed"}
+    path = setup(tmp_path, [bit_pirate_like(klass=klass, hardware=[failed])])
+    code, _, err = check(capsys, path, "guest")
+    assert code == 2
+    assert f"failed hardware record in layout test-resident contradicts class {klass}" in err
+    # Recorded against an incompatible guest it is consistent, and reported as failed.
+    path = setup(tmp_path, [bit_pirate_like(klass="incompatible", sd=False, hardware=[failed])])
+    code, _, err = check(capsys, path, "guest")
+    assert code == 1
+    assert "NOTE guest@v1.0: a failed hardware record in layout test-resident" in err
+    # A failure elsewhere (a disposable configuration, say) doesn't touch the class.
+    elsewhere = failed | {"layout": "disposable"}
+    path = setup(tmp_path, [bit_pirate_like(klass=klass, hardware=[elsewhere])])
+    code, _, err = check(capsys, path, "guest")
+    assert code == 0, err
 
 
 def test_hardware_records_elsewhere_do_not_raise_the_validation_level(
@@ -681,6 +725,9 @@ def test_hardware_records_elsewhere_do_not_raise_the_validation_level(
     assert code == 0, err
     assert report["firmware"][1]["assessment"]["validation"] == "binary-inspected"
     assert report["firmware"][1]["hardware_validated_in_layout"] is False
+    # Said as it is: a partial record in the layout is not "no hardware validation".
+    assert "NOTE guest@v1.0: a partial hardware record in layout test-resident" in err
+    assert "no hardware validation" not in err
     path = setup(tmp_path, [bit_pirate_like(validation="hardware-validated", hardware=[elsewhere])])
     code, _, err = check(capsys, path, "guest")
     assert code == 2
@@ -1002,8 +1049,9 @@ def test_fetch_downloads_named_research_firmware_without_admitting_it(
     assert (artifact["state"], artifact["class"]) == ("downloaded", klass)
     assert artifact["daily_use_library"] is False
     assert "never admits it to the daily-use library" in report["admission"]
-    assert f"NOTE guest@v1.0 is {klass}: not in the daily-use library" in err
-    assert "fetched for research only" in err
+    level = "none" if klass == "unassessed" else "binary-inspected"
+    assert f"NOTE guest@v1.0 is {klass} ({level}): not in the daily-use library" in err
+    assert "a download is for research only" in err
     assert leftovers(tmp_path) == ["guest/v1.0/guest.bin"]
     # The verified download changes nothing about admission: check still refuses the guest.
     code, report, _ = check(capsys, path, "guest", "--require-artifacts")

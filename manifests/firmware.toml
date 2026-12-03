@@ -17,8 +17,9 @@
 # - The daily-use library is the guests classed compatible or compatible-with-conditions, at
 #   these exact assets. `sd = true` selects guests from it for the card. Downloading a firmware
 #   (`cardlab fw fetch`) never admits it.
-# - The manifest must agree with the catalog: tests/test_manifest_catalog.py checks every class,
-#   condition, validation level and binary fact against the catalog and its inspector results.
+# - The manifest must agree with the catalog: tools/cardlab/tests/test_manifest_catalog.py checks
+#   every class, condition, validation level and binary fact against the catalog and its
+#   inspector results.
 # - A provisioning manifest is never a backup: identities, configs and app data are backed up
 #   privately, outside this repository.
 # - Updates are deliberate: add a new [[firmware]] entry for a new version and keep the previous

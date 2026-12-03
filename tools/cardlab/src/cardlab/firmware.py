@@ -141,11 +141,18 @@ def daily_use_library(manifest: Manifest, firmware: Firmware) -> bool | None:
     return manifest.in_daily_use_library(firmware)
 
 
+def rating(firmware: Firmware) -> str:
+    """The class with its validation level, as the glossary says a class is always stated."""
+    a = firmware.assessment
+    if a is None or a.compatibility_class is None:
+        return "unrated"
+    return f"{a.compatibility_class} ({a.validation})"
+
+
 def _not_admitted_note(firmware: Firmware) -> str:
-    klass = firmware.assessment.compatibility_class if firmware.assessment else None
     return (
-        f"{firmware.key} is {klass}: not in the daily-use library; explore it only in a "
-        "disposable test configuration"
+        f"{firmware.key} is {rating(firmware)}: not in the daily-use library; explore it only "
+        "in a disposable test configuration"
     )
 
 
@@ -313,6 +320,30 @@ def _resolve(layout: Iterable[Partition], mount: Mount) -> Partition | None:
     assert mount.subtype is not None
     code = launcher.subtype_of(mount.subtype)
     return next((p for p in ordered if p.type == 0x01 and p.subtype == code), None)
+
+
+def _hardware_notes(
+    firmware: Firmware, records: list[Any], layout: str, *, what_if: bool
+) -> list[str]:
+    """What the hardware records in the assessed layout say, worded by their results."""
+    if what_if:
+        return [f"{firmware.key}: no hardware validation in this what-if layout"]
+    results = {h.result for h in records}
+    notes = []
+    if "passed" in results:
+        notes.append(
+            f"{firmware.key}: hardware-validated in layout {layout} only within the recorded "
+            "scope (hardware_validation[].scope); everything else is unvalidated"
+        )
+    for result in ("partial", "failed"):
+        if result in results:
+            notes.append(
+                f"{firmware.key}: a {result} hardware record in layout {layout}; see "
+                "hardware_validation"
+            )
+    if not results:
+        notes.append(f"{firmware.key}: no hardware validation in layout {layout}")
+    return notes
 
 
 def _artifact_checks(
@@ -493,6 +524,16 @@ def check(
     detail = ", ".join(f"{a['firmware']} declares {a['partition']}" for a in adoptions)
     checks.append(Check("no_guest_install_adopts_resident_data", not adoptions, detail))
 
+    if len(guests) > 1:
+        # Catalog, "The assessed layout": a class doesn't carry over to two guests at once.
+        checks.append(
+            Check(
+                "one_guest_at_a_time",
+                False,
+                "each class was rated with that guest as the only one; this combination of "
+                f"{len(guests)} guests is unassessed",
+            )
+        )
     conditions: list[dict[str, str]] = []
     for firmware in (resident, *guests):
         role = manifest.role(firmware)
@@ -500,8 +541,7 @@ def check(
         if role == "guest":
             # Admission is the class alone; fit, collisions and artifacts are separate checks.
             admitted = manifest.in_daily_use_library(firmware)
-            klass = firmware.assessment.compatibility_class if firmware.assessment else None
-            checks.append(Check(f"{firmware.key}_in_daily_use_library", admitted, str(klass)))
+            checks.append(Check(f"{firmware.key}_in_daily_use_library", admitted, rating(firmware)))
             if not admitted:
                 notes.append(_not_admitted_note(firmware))
             elif firmware.assessment is not None:
@@ -510,19 +550,10 @@ def check(
                     for c in firmware.assessment.conditions
                 )
             artifact = _artifact_checks(firmware, cache, checks, notes, require=require_artifacts)
-        in_layout = [
-            h
-            for h in firmware.hardware
-            if h.layout == layout_decl.name and h.result == "passed" and not what_if
-        ]
-        if role == "guest" and not in_layout:
-            where = "this what-if layout" if what_if else f"layout {layout_decl.name}"
-            notes.append(f"{firmware.key}: no hardware validation in {where}")
-        elif role == "guest":
-            notes.append(
-                f"{firmware.key}: hardware-validated in layout {layout_decl.name} only within "
-                "the recorded scope (hardware_validation[].scope); everything else is unvalidated"
-            )
+        here = [h for h in firmware.hardware if h.layout == layout_decl.name and not what_if]
+        in_layout = [h for h in here if h.result == "passed"]
+        if role == "guest":
+            notes.extend(_hardware_notes(firmware, here, layout_decl.name, what_if=what_if))
         firmware_reports.append(
             {
                 "id": firmware.id,
@@ -678,7 +709,7 @@ def fetch(
                 state, detail = _download(firmware, destination, opener or _open)
         admitted = daily_use_library(manifest, firmware)
         if admitted is False:
-            notes.append(_not_admitted_note(firmware) + " (fetched for research only)")
+            notes.append(_not_admitted_note(firmware) + "; a download is for research only")
         artifacts.append(
             {
                 "id": firmware.id,
