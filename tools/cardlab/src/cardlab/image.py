@@ -6,7 +6,7 @@ legitimate runtime data change between two reads of the same device?"
 """
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from cardlab import meshcore, nvs
@@ -20,7 +20,7 @@ from cardlab.partitions import (
     PartitionTableError,
     parse_partition_table,
 )
-from cardlab.spiffs import SpiffsError, SpiffsVolume, read_spiffs
+from cardlab.spiffs import SpiffsError, SpiffsFile, SpiffsVolume, read_spiffs
 
 FLASH_SIZE = 8 * 1024 * 1024
 ESP32S3_CHIP_ID = 9
@@ -104,6 +104,18 @@ def _identity_label(tables: list[PartitionTable | None], resident: str | None) -
     return labels.pop() if len(labels) == 1 else None
 
 
+@dataclass(frozen=True)
+class IdentitySource:
+    """The authoritative image whose identity file the verified image's must equal (#49).
+
+    ``partition`` is the source's SPIFFS partition holding it; None means the source's only
+    SPIFFS partition. The bytes are never part of a repr, so they can't reach a log.
+    """
+
+    blob: bytes = field(repr=False)
+    partition: str | None = None
+
+
 def verify(
     blob: bytes,
     *,
@@ -119,6 +131,7 @@ def verify(
     deleting: str | None = None,
     deleting_spiffs_link: str | None = None,
     deleted: str | None = None,
+    identity_source: IdentitySource | None = None,
 ) -> dict[str, Any]:
     checks: list[Check] = []
     digest = hashlib.sha256(blob).hexdigest()
@@ -192,6 +205,8 @@ def verify(
             )
         if deleted is not None:
             _verify_deleted(table, registry, report, checks, deleted)
+    if identity_source is not None:
+        _verify_identity_source(blob, table, report, checks, resident, identity_source)
     return _finish(report, checks)
 
 
@@ -449,6 +464,129 @@ def _verify_guest(
         same = report["guest"]["sha256"] == expected.sha256
         detail = "" if same else "the guest's bytes changed since the recorded read"
         checks.append(Check("guest_unchanged", same, detail))
+
+
+_IDENTITY_FILE_SIZE = 96  # public key, then the expanded private key (meshcore.py)
+
+
+@dataclass
+class _IdentityFile:
+    """Where an image's identity file is and whether it was established: never its bytes.
+
+    ``data`` stays in memory for the comparison only; it is excluded from the repr, and
+    nothing but the fields named in ``report`` leaves this module.
+    """
+
+    partition: str | None = None
+    present: bool | None = None
+    size: int | None = None
+    data: bytes | None = field(default=None, repr=False)
+    problem: str = ""
+
+    def report(self, prefix: str = "") -> dict[str, Any]:
+        return {
+            f"{prefix}partition": self.partition,
+            f"{prefix}present": self.present,
+            f"{prefix}size": self.size,
+        }
+
+
+def _identity_file(
+    blob: bytes, table: PartitionTable, label: str | None, *, side: str, label_flag: str
+) -> _IdentityFile:
+    """The one identity file in the one SPIFFS partition ``label`` (or the only one).
+
+    ``side`` names the image in problems ("image", "source"). Every step must be
+    established: exactly one candidate partition, a readable and intact SPIFFS volume,
+    exactly one undamaged identity file of exactly 96 bytes. Otherwise ``problem`` says
+    which step failed, naming only labels, counts and sizes.
+    """
+    found = _IdentityFile()
+    candidates = [p for p in _spiffs_partitions(table) if label is None or p.label == label]
+    if len(candidates) != 1:
+        found.problem = (
+            f"{len(candidates)} SPIFFS partitions in the {side} and no {label_flag}"
+            if label is None
+            else f"{len(candidates)} SPIFFS partitions labelled {label} in the {side}"
+        )
+        return found
+    part = candidates[0]
+    found.partition = part.label
+    where = part.label if side == "image" else f"the {side}'s {part.label}"
+    try:
+        volume = read_spiffs(_slice(blob, part))
+    except SpiffsError:
+        found.problem = f"{where} is not a readable SPIFFS volume"
+        return found
+    if not volume.magic_valid or volume.problems:
+        # The firmware would reformat (or might misread) such a volume: not established.
+        found.problem = f"{where} is not an intact SPIFFS volume"
+        return found
+    files: list[SpiffsFile] = [f for f in volume.files if f.name == meshcore.IDENTITY]
+    found.present = bool(files)
+    if len(files) != 1:
+        found.problem = (
+            f"{len(files)} identity files in {where}" if files else f"no identity file in {where}"
+        )
+        return found
+    found.size = files[0].size
+    if files[0].problems:
+        found.problem = f"the identity file in {where} is damaged"
+        return found
+    if files[0].size != _IDENTITY_FILE_SIZE or len(files[0].data) != _IDENTITY_FILE_SIZE:
+        found.problem = (
+            f"the identity file in {where} is {files[0].size} bytes, not {_IDENTITY_FILE_SIZE}"
+        )
+        return found
+    found.data = files[0].data
+    return found
+
+
+def _source_table(blob: bytes) -> tuple[PartitionTable | None, str]:
+    try:
+        table = parse_partition_table(
+            blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(blob)
+        )
+    except PartitionTableError:
+        return None, "the source's partition table is unreadable"
+    if table.md5_valid is not True or table.problems:
+        return None, "the source's partition table is invalid"
+    return table, ""
+
+
+def _verify_identity_source(
+    blob: bytes,
+    table: PartitionTable,
+    report: dict[str, Any],
+    checks: list[Check],
+    resident: str | None,
+    source: IdentitySource,
+) -> None:
+    """The complete identity file equals the authoritative source's, byte for byte (#49).
+
+    In this image it is read from the resident when one is given, else from the only SPIFFS
+    partition; in the source, from ``source.partition``, else from its only SPIFFS
+    partition. Read-only. Only labels, sizes, presence and the verdict are reported: never
+    the bytes, a digest or any other value derived from them. Anything that can't be
+    established fails, and ``equal`` is then None.
+    """
+    mine = _identity_file(blob, table, resident, side="image", label_flag="--resident")
+    source_table, problem = _source_table(source.blob)
+    theirs = _IdentityFile(problem=problem)
+    if source_table is not None:
+        theirs = _identity_file(
+            source.blob,
+            source_table,
+            source.partition,
+            side="source",
+            label_flag="--identity-source-partition",
+        )
+    equal = None
+    if mine.data is not None and theirs.data is not None:
+        equal = mine.data == theirs.data
+    report["identity_source"] = mine.report() | theirs.report("source_") | {"equal": equal}
+    problem = mine.problem or theirs.problem or ("" if equal else "the identity files differ")
+    checks.append(Check("identity_matches_source", equal is True, problem))
 
 
 def _alignment(partition: Partition) -> int:

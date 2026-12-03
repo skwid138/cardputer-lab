@@ -59,6 +59,7 @@ uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --gu
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-filesystem littlefs --guest-sha256 DIGEST
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleting bitpir --deleting-spiffs-link spiffs
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleted bitpir
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --identity-source P1_IMAGE --identity-source-partition spiffs
 uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs
 ```
 
@@ -107,6 +108,16 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
     - It replays Launcher 3.0.0's delete: the app, its FAT links, and its data link unless that is `spiffs`.
     - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
   - **`--deleted APP`** checks, after a delete, that no partition carries APP's label and that the established registry holds none of its keys.
+  - **`--identity-source SOURCE`** (with optional **`--identity-source-partition LABEL`**) is the migration's exact identity check ([#49](https://github.com/skwid138/cardputer-lab/issues/49)). It compares the complete 96-byte identity file `/identity/_main.id` in this image with the one in SOURCE, the authoritative image (`P1`), byte for byte, and adds the check `identity_matches_source`.
+    - **In this image** the file is read from the `--resident`, or else from the image's only SPIFFS partition. **In SOURCE** it is read from `--identity-source-partition`, or else from SOURCE's only SPIFFS partition. A layout with several SPIFFS partitions and no label is ambiguous and fails.
+    - **It fails closed** unless every step is established on both sides:
+      - SOURCE's partition table parses and is valid;
+      - exactly one SPIFFS-subtype partition is selected;
+      - it is a readable SPIFFS volume with valid magic and no volume problems;
+      - it holds exactly one identity file, undamaged and exactly 96 bytes.
+      - Anything else fails with a detail naming the step, and `equal` is `null`.
+    - **It reports only allow-listed metadata** in `identity_source`: `partition`, `present`, `size`, the same three with `source_` for SOURCE, and `equal` (`true`, `false`, or `null` when it couldn't be compared). It never prints, logs or writes the identity's bytes or any digest or encoding of them. Its tests assert that no identity bytes appear in stdout, stderr or the JSON, as hex, base64 or SHA-256/SHA-1/MD5 digests, and that nothing is written.
+    - It is read-only, like every `verify` option. An unreadable SOURCE file is a usage error (exit 2).
 
 ## Output contract
 
@@ -124,7 +135,7 @@ This follows the owner's script conventions:
 
 Reports never contain key material, channel names or secrets, contact data, message contents, or the names of unrecognised files. Tests assert that the fake secrets in the fixtures never appear in any output, as hex or base64.
 
-Per-file digests are computed for `compare` but never printed: a digest of a low-entropy file, such as prefs holding a PIN, could confirm a guess.
+Per-file digests are computed for `compare` but never printed: a digest of a low-entropy file, such as prefs holding a PIN, could confirm a guess. `verify --identity-source` compares the identity file's bytes in memory and computes no digest at all.
 
 ## What it understands
 
