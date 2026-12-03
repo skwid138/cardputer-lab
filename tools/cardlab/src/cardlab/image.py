@@ -93,7 +93,11 @@ def verify(
     resident_size: int | None = None,
     guest: str | None = None,
     guest_size: int | None = None,
+    guest_filesystem: str | None = None,
+    guest_sha256: str | None = None,
     deleting: str | None = None,
+    deleting_spiffs_link: str | None = None,
+    deleted: str | None = None,
 ) -> dict[str, Any]:
     checks: list[Check] = []
     digest = hashlib.sha256(blob).hexdigest()
@@ -143,12 +147,24 @@ def verify(
     _verify_data(blob, table, report, checks, expected_prefix, guest)
     if resident is not None:
         _verify_resident(table, report, checks, resident, resident_size)
-        links = _launcher_links(blob, table)
-        _verify_registry(links, report, checks, resident)
+        registry = _launcher_registry(blob, table)
+        _verify_registry(registry, report, checks, resident)
         if guest is not None:
-            _verify_guest(table, len(blob), report, checks, guest, guest_size, resident)
+            _verify_guest(
+                blob,
+                table,
+                report,
+                checks,
+                guest,
+                resident,
+                GuestExpectations(guest_size, guest_filesystem, guest_sha256),
+            )
         if deleting is not None:
-            _verify_deleting(table, links, report, checks, deleting, resident)
+            _verify_deleting(
+                table, registry, report, checks, deleting, resident, deleting_spiffs_link
+            )
+        if deleted is not None:
+            _verify_deleted(table, registry, report, checks, deleted)
     return _finish(report, checks)
 
 
@@ -274,49 +290,98 @@ def _verify_resident(
 
 
 def _classify_guest(region: bytes) -> str:
+    """What a guest partition's bytes are recognisable as, by signature only.
+
+    Returns erased, littlefs, spiffs, unformatted (no recognisable filesystem) or ambiguous
+    (both signatures). This is recognition, not a statement that the filesystem is intact or
+    would mount. Launcher never erases a new data partition, so a guest's LittleFS is formatted
+    over whatever was there, such as residual block headers from an older SPIFFS volume that
+    SPIFFS's reader still parses. Such residue (magic not valid for this partition) never
+    masks a LittleFS superblock. A volume whose SPIFFS magic is valid *and* which has a
+    LittleFS superblock is ambiguous, and so matches no expected filesystem (fails closed).
+    """
+    if region.count(0xFF) == len(region):
+        return "erased"
+    littlefs = _has_littlefs_superblock(region)
     try:
-        volume = read_spiffs(region)
+        spiffs = read_spiffs(region).magic_valid
     except SpiffsError:
-        return _other_filesystem(region) or "unformatted"
-    return "spiffs" if volume.magic_valid else "unformatted"
+        spiffs = False
+    if littlefs and spiffs:
+        return "ambiguous"
+    if littlefs:
+        return "littlefs"
+    return "spiffs" if spiffs else "unformatted"
 
 
-def _launcher_links(blob: bytes, table: PartitionTable) -> dict[str, dict[str, Any]] | None:
-    """Launcher's app registry links, read allow-listed from the nvs partition."""
-    part = next(
-        (p for p in table.partitions if (p.type, p.subtype, p.label) == (0x01, 0x02, "nvs")), None
-    )
-    return None if part is None else nvs.launcher_links(_slice(blob, part))
+def _launcher_registry(blob: bytes, table: PartitionTable) -> nvs.Registry | None:
+    """Launcher's app registry, read allow-listed and strictly from the nvs partition."""
+    parts = [p for p in table.partitions if (p.type, p.subtype, p.label) == (0x01, 0x02, "nvs")]
+    return nvs.launcher_registry(_slice(blob, parts[0])) if len(parts) == 1 else None
+
+
+def _registry_unknown(registry: nvs.Registry | None) -> str:
+    """Why the registry can't be relied on, or "" when it can."""
+    if registry is None:
+        return "no single nvs partition"
+    return "registry not established" if registry.problems else ""
 
 
 def _verify_registry(
-    links: dict[str, dict[str, Any]] | None,
+    registry: nvs.Registry | None,
     report: dict[str, Any],
     checks: list[Check],
     resident: str,
 ) -> None:
-    """No app may link the resident: deleting that app would then erase MeshCore's data."""
-    report["launcher_registry"] = links
-    if links is None:
-        checks.append(Check("resident_not_linked_to_an_app", False, "no nvs partition"))
+    """No app may link the resident: deleting that app would then erase MeshCore's data.
+
+    An unreadable, damaged or ambiguous registry fails rather than counting as "no links".
+    """
+    report["launcher_registry"] = None
+    if registry is not None:
+        report["launcher_registry"] = {
+            "established": registry.established,
+            "problems": list(registry.problems),
+            "apps": registry.apps,
+        }
+    unknown = _registry_unknown(registry)
+    checks.append(Check("launcher_registry_established", not unknown, unknown))
+    if unknown or registry is None:
+        checks.append(Check("resident_not_linked_to_an_app", False, unknown))
         return
     linked = sorted(
-        app for app, link in links.items() if link["spiffs"] == resident or resident in link["fat"]
+        app
+        for app, link in registry.apps.items()
+        if link["spiffs"] == resident or resident in link["fat"]  # type: ignore[operator]
     )
     detail = f"linked to {', '.join(linked)}" if linked else ""
     checks.append(Check("resident_not_linked_to_an_app", not linked, detail))
 
 
+@dataclass(frozen=True)
+class GuestExpectations:
+    size: int | None = None
+    filesystem: str | None = None  # erased, littlefs, spiffs, unformatted or ambiguous
+    sha256: str | None = None  # the guest's bytes when a later read must find them unchanged
+
+
 def _verify_guest(
+    blob: bytes,
     table: PartitionTable,
-    flash_size: int,
     report: dict[str, Any],
     checks: list[Check],
     label: str,
-    expected_size: int | None,
     resident: str,
+    expected: GuestExpectations,
 ) -> None:
-    """The guest's own data partition, checked after its install and before it is used."""
+    """The guest's own data partition: its place in the layout and, when asked, its contents.
+
+    Its layout is checked after the guest's install and before it is used. After a guest has
+    saved something, ``filesystem`` and ``sha256`` make the guest's persistence mechanical: a
+    later read must find the same bytes, not merely a recognisable filesystem.
+    """
+    flash_size = len(blob)
+    expected_size = expected.size
     matches = [p for p in table.partitions if p.label == label]
     present = len(matches) == 1
     detail = "" if present else f"{len(matches)} partitions are labelled {label}"
@@ -332,11 +397,14 @@ def _verify_guest(
         if p is not part and p.offset < part.end and part.offset < p.end
     ]
     inside = part.offset >= TABLE_OFFSET + 0x1000 and part.end <= flash_size
+    region = _slice(blob, part) if inside else b""
     report["guest"] = {
         "label": part.label,
         "subtype": part.subtype_name,
         "offset": f"0x{part.offset:x}",
         "size": f"0x{part.size:x}",
+        "filesystem": _classify_guest(region) if inside else None,
+        "sha256": hashlib.sha256(region).hexdigest() if inside else None,
     }
     is_spiffs = (part.type, part.subtype) == (0x01, _SUBTYPE_SPIFFS)
     checks.append(Check("guest_subtype_spiffs", is_spiffs, f"{part.type_name}/{part.subtype_name}"))
@@ -346,6 +414,14 @@ def _verify_guest(
     checks.append(Check("guest_above_resident", above, "" if above else "not above the resident"))
     detail = ", ".join(overlapping) if overlapping else ("" if inside else "outside the flash")
     checks.append(Check("guest_no_overlap", inside and not overlapping, detail))
+    found = report["guest"]["filesystem"]
+    if expected.filesystem is not None:
+        matches = found == expected.filesystem
+        checks.append(Check("guest_filesystem", matches, "" if matches else f"found {found}"))
+    if expected.sha256 is not None:
+        same = report["guest"]["sha256"] == expected.sha256
+        detail = "" if same else "the guest's bytes changed since the recorded read"
+        checks.append(Check("guest_unchanged", same, detail))
 
 
 def _alignment(partition: Partition) -> int:
@@ -374,16 +450,21 @@ def _compacted_offsets(partitions: list[Partition], flash_size: int) -> dict[int
 
 def _verify_deleting(
     table: PartitionTable,
-    links: dict[str, dict[str, Any]] | None,
+    registry: nvs.Registry | None,
     report: dict[str, Any],
     checks: list[Check],
     app: str,
     resident: str,
+    expected_spiffs_link: str | None,
 ) -> None:
     """Would Launcher's Delete of this app leave the resident untouched and in place?
 
     launcherDeleteAppByLabel (src/app_registry.cpp:410-500 @ 4b06de6) erases the app, its
     f_ partitions and its s_ partition unless that one is labelled spiffs, then compacts.
+    Its links come from the registry, so the registry must be established and must hold
+    exactly the association the procedure expects: the app registered, its s_ link equal to
+    ``expected_spiffs_link`` (None: no link) and no FAT links. Absent or unreadable registry
+    entries are never taken to mean "nothing else is erased".
     """
     apps = [
         p
@@ -394,14 +475,28 @@ def _verify_deleting(
     present = len(apps) == 1
     checks.append(Check("deleting_app_present", present, "" if present else f"no OTA app {app}"))
     report["deleting"] = None
-    if not present or len(residents) != 1:
+    unknown = _registry_unknown(registry)
+    record = None if unknown or registry is None else registry.apps.get(app)
+    registered = record is not None and record["registered"] is True
+    detail = unknown or ("" if registered else f"{app} is not in the registry")
+    checks.append(Check("deleting_app_registered", registered, detail))
+    expected: dict[str, object] = {
+        "registered": True,
+        "spiffs": expected_spiffs_link,
+        "fat": [],
+    }
+    as_expected = record == expected
+    detail = unknown or ("" if as_expected else "the registry links differ from the expected")
+    checks.append(Check("deleting_registry_as_expected", as_expected, detail))
+    if not present or len(residents) != 1 or record is None:
         return
-    link = (links or {}).get(app, {"spiffs": None, "fat": []})
-    erases = [app, *link["fat"]]
-    if link["spiffs"] not in (None, "spiffs"):
-        erases.append(link["spiffs"])
-    spares = links is not None and "<invalid>" not in erases and resident not in erases
-    detail = "" if spares else "the resident would be erased, or the registry is unreadable"
+    fat = record["fat"]
+    assert isinstance(fat, list)
+    erases = [app, *fat]
+    if record["spiffs"] not in (None, "spiffs"):
+        erases.append(record["spiffs"])
+    spares = resident not in erases
+    detail = "" if spares else "the resident would be erased"
     checks.append(Check("deleting_app_spares_resident", spares, detail))
     remaining = [p for p in table.partitions if p.label not in erases]
     after = _compacted_offsets(remaining, FLASH_SIZE)
@@ -411,16 +506,41 @@ def _verify_deleting(
     report["deleting"] = {"app": app, "erases": erases, "resident_moves": not in_place}
 
 
+def _verify_deleted(
+    table: PartitionTable,
+    registry: nvs.Registry | None,
+    report: dict[str, Any],
+    checks: list[Check],
+    app: str,
+) -> None:
+    """After a Launcher Delete: the app's partition and all its registry keys are gone."""
+    in_table = [p.label for p in table.partitions if p.label == app]
+    checks.append(Check("deleted_app_not_in_table", not in_table))
+    unknown = _registry_unknown(registry)
+    in_registry = None if unknown or registry is None else app in registry.apps
+    detail = unknown or ("" if in_registry is False else f"{app} is still in the registry")
+    checks.append(Check("deleted_app_not_in_registry", in_registry is False, detail))
+    report["deleted"] = {"app": app, "in_table": bool(in_table), "in_registry": in_registry}
+
+
 _LITTLEFS_MAGIC = b"littlefs"
+
+
+def _has_littlefs_superblock(region: bytes) -> bool:
+    """A LittleFS v2 superblock signature: recognition only, not integrity or mountability.
+
+    LittleFS keeps its superblock in its metadata pair, blocks 0 and 1. Each starts with a
+    revision count (4 bytes) and a tag (4 bytes), then the magic "littlefs" (littlefs/lfs.c,
+    lfs_dir_commit of the superblock). Nothing else is parsed.
+    """
+    return any(region[b + 8 : b + 16] == _LITTLEFS_MAGIC for b in (0, 4096))
 
 
 def _other_filesystem(region: bytes) -> str | None:
     """Recognise data that is legitimately not SPIFFS in a SPIFFS-subtype partition."""
     if region.count(0xFF) == len(region):
         return "erased"
-    # LittleFS v2 keeps its superblock in block 0 or 1: revision (4 bytes), tag (4 bytes),
-    # then the magic "littlefs" (littlefs/lfs.c, lfs_dir_commit of the superblock).
-    if any(region[b + 8 : b + 16] == _LITTLEFS_MAGIC for b in (0, 4096)):
+    if _has_littlefs_superblock(region):
         return "littlefs"
     return None
 
