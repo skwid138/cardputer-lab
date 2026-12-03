@@ -14,6 +14,7 @@ import pytest
 from test_cli import (
     DEVICE_LINKS,
     LITTLEFS_OVER_RESIDUE,
+    LITTLEFS_SUPERBLOCK,
     SPIFFS_SIZE,
     assert_no_nvs_secrets,
     assert_no_secrets,
@@ -22,6 +23,7 @@ from test_cli import (
     registry_nvs,
     residual_spiffs_headers,
     run,
+    valid_guest_spiffs,
     with_blocks,
     write_image,
 )
@@ -45,6 +47,7 @@ CHECK_NAMES = [
     "same_size",
     "boot_slot_identical",
     "data_partitions_usable_in_b",
+    "guest_filesystem_kept",
     "identity_identical",
 ]
 LEGACY_KEYS = [
@@ -272,6 +275,89 @@ def test_resident_context_alone_still_fails_closed_on_a_guest_over_residual_head
     assert "guest_filesystem" not in report["b"]
 
 
+# --- The guest's filesystem must survive into the second read, even without
+# --guest-filesystem: a guest wiped or replaced between the reads is not "kept" ---
+
+GUEST_SAVED = with_blocks(LITTLEFS_OVER_RESIDUE, {0: littlefs_block(3)})
+AMBIGUOUS_GUEST = with_blocks(valid_guest_spiffs(), {0: littlefs_block(1)})
+
+
+@pytest.mark.parametrize(
+    ("a_guest", "b_guest", "a_fs", "b_fs"),
+    [
+        (LITTLEFS_OVER_RESIDUE, b"", "littlefs", "erased"),
+        (LITTLEFS_OVER_RESIDUE, b"\x00" * SPIFFS_SIZE, "littlefs", "unformatted"),
+        (LITTLEFS_OVER_RESIDUE, valid_guest_spiffs(), "littlefs", "spiffs"),
+        (valid_guest_spiffs(), b"", "spiffs", "erased"),
+        (valid_guest_spiffs(), LITTLEFS_OVER_RESIDUE, "spiffs", "littlefs"),
+        (AMBIGUOUS_GUEST, LITTLEFS_OVER_RESIDUE, "ambiguous", "littlefs"),
+    ],
+    ids=[
+        "littlefs-wiped",
+        "littlefs-zeroed",
+        "littlefs-replaced-by-spiffs",
+        "spiffs-wiped",
+        "spiffs-replaced-by-littlefs",
+        "ambiguous-changed",
+    ],
+)
+def test_a_guest_filesystem_lost_between_the_reads_fails_its_own_check(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    a_guest: bytes,
+    b_guest: bytes,
+    a_fs: str,
+    b_fs: str,
+) -> None:
+    a = launcher_read(tmp_path, "a.bin", guest=a_guest)
+    b = launcher_read(tmp_path, "b.bin", guest=b_guest)
+    code, report, text = compare(capsys, a, b, *CONTEXT)  # no --guest-filesystem
+    assert code == 1
+    assert report["a"]["valid"] is report["b"]["valid"] is True
+    assert failed_conditions(report) == {"guest_filesystem_kept"}
+    assert f"FAIL guest_filesystem_kept: a holds {a_fs}, b holds {b_fs}" in text
+
+
+@pytest.mark.parametrize(
+    ("a_guest", "b_guest"),
+    [
+        (residual_spiffs_headers(), LITTLEFS_OVER_RESIDUE),
+        (b"", LITTLEFS_OVER_RESIDUE),
+        (b"", valid_guest_spiffs()),
+        (LITTLEFS_OVER_RESIDUE, GUEST_SAVED),
+        (valid_guest_spiffs(), valid_guest_spiffs(b"profile=changed")),
+        (residual_spiffs_headers(), b""),
+    ],
+    ids=[
+        "first-save-over-residue",
+        "first-save-littlefs-on-erased",
+        "first-save-spiffs-on-erased",
+        "littlefs-in-use",
+        "spiffs-in-use",
+        "unused-guest-erased",
+    ],
+)
+def test_expected_guest_transitions_pass(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], a_guest: bytes, b_guest: bytes
+) -> None:
+    a = launcher_read(tmp_path, "a.bin", guest=a_guest)
+    b = launcher_read(tmp_path, "b.bin", guest=b_guest)
+    code, report, text = compare(capsys, a, b, *CONTEXT)
+    assert code == 0, text
+    assert failed_conditions(report) == set()
+    assert differing_regions(report) == ["partition:spiffs"]
+
+
+def test_without_a_guest_there_is_no_guest_filesystem_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = launcher_read(tmp_path, "a.bin", guest=LITTLEFS_SUPERBLOCK)
+    b = launcher_read(tmp_path, "b.bin", guest=LITTLEFS_SUPERBLOCK)
+    code, report, text = compare(capsys, a, b, "--resident", "mcdata")
+    assert code == 0, text
+    assert "guest_filesystem_kept" not in [c["name"] for c in report["checks"]]
+
+
 # --- Region-by-region report: the same names and results with or without context ---
 
 
@@ -315,7 +401,7 @@ def test_the_region_report_is_the_same_with_or_without_context(
         (
             {"guest": residual_spiffs_headers()},
             {"guest_filesystem"},
-            {"b_passes_verify"},
+            {"b_passes_verify", "guest_filesystem_kept"},
         ),
         (
             {"mcdata": node_spiffs(identity=other_identity())},

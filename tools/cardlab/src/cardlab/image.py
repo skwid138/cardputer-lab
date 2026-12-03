@@ -725,14 +725,31 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
         Check("same_size", report["same_size"]),
         Check("boot_slot_identical", boot_a == boot_b, boot_detail),
         Check("data_partitions_usable_in_b", not unusable, ", ".join(unusable)),
+    ]
+    if context is not None and context.guest is not None:
+        conditions.append(_guest_filesystem_kept(report["a"], report["b"]))
+    conditions.append(
         # Unreachable as None once both images verify (verify requires an identity); kept so
         # an unknown comparison can never count as success if that ever changes.
-        Check("identity_identical", identity_identical is True, _identity_detail(report)),
-    ]
+        Check("identity_identical", identity_identical is True, _identity_detail(report))
+    )
     if context is not None:
         return _finish(report, conditions)
     report["passed"] = all(c.passed for c in conditions)  # standalone: no checks list, as before
     return report
+
+
+# Guest contents that hold (or may hold) the guest's data. Once a read finds one of these,
+# the next read must find the same: a wipe or a reformat between reads is not a guest's
+# normal use. Erased or unformatted contents may become a filesystem (the guest's first save).
+_GUEST_DATA_FILESYSTEMS = ("littlefs", "spiffs", "ambiguous")
+
+
+def _guest_filesystem_kept(a: dict[str, Any], b: dict[str, Any]) -> Check:
+    before, after = a.get("guest_filesystem"), b.get("guest_filesystem")
+    kept = before not in _GUEST_DATA_FILESYSTEMS or after == before
+    detail = "" if kept else f"a holds {before}, b holds {after}"
+    return Check("guest_filesystem_kept", kept, detail)
 
 
 def _failed_count(validity: dict[str, Any]) -> str:
