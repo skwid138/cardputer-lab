@@ -6,7 +6,9 @@ LIB="$BATS_TEST_DIRNAME/../recovery.sh"
 FAKE_MAC="02:00:00:00:00:01"
 OTHER_MAC="02:00:00:00:00:02"
 SECURITY_DISABLED=$'Secure Boot: Disabled\nFlash Encryption: Disabled'
-GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{"label": "spiffs", "offset": "0x670000", "size": "0x180000"}]}}'
+GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs", "offset": "0x670000", "size": "0x180000"}]}}'
+# What the zsh stubs print: the standalone table rgate's standalone context requires (#47).
+ZSH_VERIFY='{"partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs"}]}}'
 GOOD_COMPARE='{"version": 1, "passed": false, "code_identical": true, "same_size": true, "boot_slot_identical": true}'
 
 setup() {
@@ -24,7 +26,18 @@ setup() {
   cp "$IMG" "$P/flash-current.bin"
   : >"$B/SHA256SUMS"
   ESP_READ_MAC_OUT=$(printf 'MAC:                %s\nMAC:                %s\n' "$FAKE_MAC" "$FAKE_MAC")
-  export B P IMG PORT
+  # The recovery session (#47) binds this backup for this phase; rgate needs it. Written
+  # literally here, independent of rbind (tested in rgate-session.bats).
+  BK="$BATS_TEST_TMPDIR/bk"
+  RPHASE=rehearsal
+  mkdir -m 700 "$BK"
+  cat >"$BK/recovery-session.json" <<JSON
+{"version": 1, "kind": "cardputer-lab recovery session", "created_utc": "20261203T000000Z",
+ "phase": "rehearsal", "device_mac": "$FAKE_MAC", "backup_dir": "$(realpath "$B")",
+ "image": "$(realpath "$IMG")", "image_sha256": "$(shasum -a 256 <"$IMG" | cut -d' ' -f1)",
+ "layout": "standalone"}
+JSON
+  export B P IMG PORT BK RPHASE
 
   esp() {
     echo "esp $*" >>"$CALLS"
@@ -201,9 +214,10 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 }
 
 @test "r2: a backup whose data partition is not spiffs at 0x670000 blocks the write" {
-  CARDLAB_VERIFY_JSON='{"partition_table": {"partitions": [{"label": "spiffs", "offset": "0x200000", "size": "0x180000"}]}}'
+  CARDLAB_VERIFY_JSON='{"partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs", "offset": "0x200000", "size": "0x180000"}]}}'
   run r2
   [ "$status" -ne 0 ]
+  [[ "$output" == *GATE-OK* ]]
   refute_written
 }
 
@@ -216,7 +230,7 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 
 # --- Evidence of earlier runs (#42): set aside, never overwritten ---
 
-RGATE_FILES="mac-now.txt mac-now.txt.log security-now.txt verify-current.log backup-verify.json backup-verify.log"
+RGATE_FILES="mac-now.txt mac-now.txt.log security-now.txt verify-current.log backup-verify.json backup-verify.log session-now.json"
 
 history_dirs() { ls "$P/gate-history" 2>/dev/null; }
 
@@ -225,7 +239,7 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
   [ "$status" -eq 0 ]
   mkdir "$BATS_TEST_TMPDIR/first"
   for f in $RGATE_FILES; do cp "$P/$f" "$BATS_TEST_TMPDIR/first/$f"; done
-  CARDLAB_VERIFY_JSON='{"version": 1, "passed": true, "run": 2}'
+  CARDLAB_VERIFY_JSON='{"version": 1, "passed": true, "run": 2, "partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs"}]}}'
   : >"$CALLS"
   run r1
   [ "$status" -eq 0 ]
@@ -238,7 +252,7 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
     cmp -s "$BATS_TEST_TMPDIR/first/$f" "$kept/$f"
     [ -e "$P/$f" ]
   done
-  [ "$(ls "$kept" | wc -l | tr -d ' ')" = 6 ]
+  [ "$(ls "$kept" | wc -l | tr -d ' ')" = 7 ]
   grep -q '"run": 2' "$P/backup-verify.json"
 }
 
@@ -314,7 +328,7 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
   fi
   cat >"$BATS_TEST_TMPDIR/run.zsh" <<EOF
 source "$LIB"
-B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null; BK="$BK"; RPHASE="$RPHASE"
 esp() {
   case "\$1" in
     read-mac) print "MAC:                \$ZSH_MAC"; print "MAC:                \$ZSH_MAC" ;;
@@ -323,7 +337,7 @@ esp() {
     write-flash) print WROTE ;;
   esac
 }
-cardlab() { print '{}'; return 0; }
+cardlab() { print '$ZSH_VERIFY'; return 0; }
 rgate && esp write-flash 0x0 "\$IMG"
 EOF
   run env ZSH_MAC="$FAKE_MAC" zsh -f "$BATS_TEST_TMPDIR/run.zsh"
@@ -341,7 +355,7 @@ EOF
   fi
   cat >"$BATS_TEST_TMPDIR/twice.zsh" <<EOF
 source "$LIB"
-B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null; BK="$BK"; RPHASE="$RPHASE"
 esp() {
   case "\$1" in
     read-mac) print "MAC:                $FAKE_MAC" ;;
@@ -350,7 +364,7 @@ esp() {
     write-flash) print WROTE ;;
   esac
 }
-cardlab() { print "{\"run\": \$RUN}"; return 0; }
+cardlab() { print "{\"run\": \$RUN, \"partition_table\": {\"partitions\": [{\"label\": \"spiffs\", \"type\": \"data\", \"subtype\": \"spiffs\"}]}}"; return 0; }
 RUN=1
 rgate || exit 1
 RUN=2
@@ -371,7 +385,7 @@ EOF
   fi
   cat >"$BATS_TEST_TMPDIR/blocked.zsh" <<EOF
 source "$LIB"
-B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null; BK="$BK"; RPHASE="$RPHASE"
 esp() {
   case "\$1" in
     read-mac) print "MAC:                $FAKE_MAC" ;;
@@ -380,7 +394,7 @@ esp() {
     write-flash) print WROTE ;;
   esac
 }
-cardlab() { print '{}'; return 0; }
+cardlab() { print '$ZSH_VERIFY'; return 0; }
 rgate || exit 1
 touch "\$P/gate-history"
 rgate && esp write-flash 0x0 "\$IMG"

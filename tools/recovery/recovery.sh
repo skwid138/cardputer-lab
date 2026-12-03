@@ -17,6 +17,13 @@
 # (with a -N suffix when runs land in the same second), so a repeated run never overwrites
 # earlier evidence (#42). If they can't be set aside, the gate fails before it touches the
 # device; pgate then also deletes an earlier part-offset.txt.
+#
+# Recovery session (#47): rgate restores, or protects a write with, only the rollback image
+# that the private session file $BK/recovery-session.json binds for this device and phase.
+# rbind writes that file, after checking the image with its explicit layout context. It
+# guards against operator mistakes (P0 selected while P1 is authoritative, a binding left
+# from an earlier phase, the wrong layout context). It is not an authorization mechanism or
+# a security boundary: anyone who can run these helpers can rebind.
 
 CARDPUTER_FLASH_SIZE=8388608
 CARDPUTER_SPIFFS_OFFSET=0x670000
@@ -100,11 +107,266 @@ security_ok() {
   fi
 }
 
-# rgate: the restore gate. Needs B (backup dir), P (pre-restore dir), IMG (backup image).
+# --- Recovery session (#47) ---
+
+_SESSION_KIND="cardputer-lab recovery session"
+
+# _session_valid FILE: succeed only if FILE holds exactly one well-formed session: known keys
+# only, and a layout context that is either standalone or the complete Launcher context.
+# The single validator for what rbind writes and what the gates accept.
+_session_valid() {
+  jq -e -s --arg kind "$_SESSION_KIND" '
+    def str($re): type == "string" and test($re);
+    def abspath: str("\\A/[^\\x00-\\x1f]+\\z")
+      and (split("/") | .[1:] | map(. != "" and . != "." and . != "..") | all);
+    def partlabel: str("\\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\\z");
+    def size: str("\\A0x[0-9a-f]{1,8}\\z") and (test("\\A0x0+\\z") | not);
+    ["version", "kind", "created_utc", "phase", "device_mac", "backup_dir", "image",
+      "image_sha256", "layout"] as $base
+    | ["resident", "resident_size", "guest", "guest_size", "guest_filesystem"] as $context
+    | length == 1 and (.[0] | type == "object") and (.[0]
+      | .version == 1 and .kind == $kind
+      and (.created_utc | str("\\A[0-9]{8}T[0-9]{6}Z\\z"))
+      and (.phase | str("\\A[a-z][a-z0-9-]{0,31}\\z"))
+      and (.device_mac | str("\\A[0-9a-f]{2}(:[0-9a-f]{2}){5}\\z"))
+      and (.backup_dir | abspath) and (.image | abspath)
+      and (.backup_dir as $dir | .image | startswith($dir + "/")
+        and (.[($dir | length) + 1:] | test("/") | not))
+      and (.image_sha256 | str("\\A[0-9a-f]{64}\\z"))
+      and (if .layout == "standalone" then keys == ($base | sort)
+        elif .layout == "launcher" then keys == ($base + $context | sort)
+          and (.resident | partlabel) and .resident != "spiffs"
+          and (.guest | partlabel) and .guest != .resident
+          and (.resident_size | size) and (.guest_size | size)
+          and (.guest_filesystem | . == "erased" or . == "littlefs" or . == "spiffs"
+            or . == "unformatted")
+        else false end))' "$1" >/dev/null 2>&1
+}
+
+# _session_verify SESSION REPORT: cardlab image verify of $IMG against $B/SHA256SUMS, with
+# the layout context that the (already validated) SESSION file records; the JSON report goes
+# to REPORT. A plain verify also passes some Launcher layouts (a guest's clean LittleFS is
+# reported, not failed), so a standalone context must also be one: exactly one SPIFFS
+# partition, named spiffs. A Launcher context gets cardlab's resident and guest checks.
+_session_verify() {
+  case "$(jq -r .layout "$1")" in
+    standalone)
+      cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" >"$2" || return 1
+      if ! jq -e '[.partition_table.partitions[] | select(.type == "data" and .subtype == "spiffs")
+          | .label] == ["spiffs"]' "$2" >/dev/null 2>&1; then
+        echo "the image is not a standalone layout (exactly one SPIFFS partition, named spiffs)" >&2
+        return 1
+      fi
+      ;;
+    launcher)
+      cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" \
+        --resident "$(jq -r .resident "$1")" --resident-size "$(jq -r .resident_size "$1")" \
+        --guest "$(jq -r .guest "$1")" --guest-size "$(jq -r .guest_size "$1")" \
+        --guest-filesystem "$(jq -r .guest_filesystem "$1")" >"$2"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+_sha256_of() { shasum -a 256 <"$1" | awk '{ print $1 }'; }
+
+# _session_check GATE: copy $BK/recovery-session.json to $P/session-now.json (this run's
+# record), validate the copy, and require it to bind exactly this phase ($RPHASE), backup
+# dir ($B), image ($IMG, with its recorded SHA-256) and device ($B/mac.txt). B and IMG are
+# compared by file identity (-ef), not spelling: GNU realpath keeps the case as typed, so
+# two spellings of one folder on a case-insensitive volume differ as strings. Offline: it
+# runs before the gate touches the device.
+_session_check() {
+  local gate="$1" session="$BK/recovery-session.json" copy="$P/session-now.json" bound
+  if [ -L "$session" ] || [ ! -f "$session" ]; then
+    echo "$gate: no recovery session ($session); bind the intended rollback image with rbind" >&2
+    return 1
+  fi
+  if ! cp "$session" "$copy"; then
+    echo "$gate: cannot record the recovery session in $copy" >&2
+    return 1
+  fi
+  if ! _session_valid "$copy"; then
+    echo "$gate: the recovery session $session is invalid; bind the rollback image again with rbind" >&2
+    return 1
+  fi
+  bound="$(jq -r .phase "$copy")"
+  if [ "$bound" != "$RPHASE" ]; then
+    echo "$gate: the recovery session is for phase '$bound', not '$RPHASE' (stale, or the wrong phase)" >&2
+    return 1
+  fi
+  if [ ! -d "$B" ] || ! [ "$B" -ef "$(jq -r .backup_dir "$copy")" ]; then
+    echo "$gate: B is not the session's rollback source ($(jq -r .backup_dir "$copy")); another source needs its own approved rbind" >&2
+    return 1
+  fi
+  if [ ! -f "$IMG" ] || ! [ "$IMG" -ef "$(jq -r .image "$copy")" ]; then
+    echo "$gate: IMG is not the session's rollback image ($(jq -r .image "$copy"))" >&2
+    return 1
+  fi
+  if [ "$(cat "$B/mac.txt")" != "$(jq -r .device_mac "$copy")" ]; then
+    echo "$gate: the session binds another device than the backup's MAC record" >&2
+    return 1
+  fi
+  if [ "$(_sha256_of "$IMG")" != "$(jq -r .image_sha256 "$copy")" ]; then
+    echo "$gate: the image's SHA-256 differs from the one bound in the session" >&2
+    return 1
+  fi
+}
+
+# _in_git_work_tree DIR: succeed if DIR or a parent holds .git (as cardlab's extract checks).
+_in_git_work_tree() {
+  local dir
+  dir="$(realpath "$1" 2>/dev/null)" || return 0
+  while [ -n "$dir" ]; do
+    if [ -e "$dir/.git" ]; then
+      return 0
+    fi
+    [ "$dir" = / ] && return 1
+    dir="$(dirname "$dir")"
+  done
+  return 0
+}
+
+# rbind --phase PHASE [--replaces PHASE] (--standalone | --resident LABEL --resident-size SIZE
+#   --guest LABEL --guest-size SIZE --guest-filesystem KIND)
+# Bind the rollback image $IMG in backup dir $B (whose mac.txt names the device) as the only
+# source rgate accepts for PHASE, by writing $BK/recovery-session.json (0600). Offline; it
+# never touches the device. The layout flags describe the rollback image, which need not
+# match the device's current layout, and the image must pass cardlab image verify with them.
+# An existing session is replaced only with --replaces naming its phase; it is moved to
+# $BK/recovery-session-history/. Binding an older image while a newer one is authoritative
+# (a historical restore) is this same explicit step, approved on its own.
+rbind() {
+  : "${BK:?}" "${B:?}" "${IMG:?}"
+  local phase="" replaces="" layout="" resident="" resident_size="" guest="" guest_size=""
+  local guest_fs="" session="$BK/recovery-session.json" tmp="$BK/recovery-session.json.new"
+  local current="" previous="" history n=0 stamp
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --standalone ]; then
+      [ -z "$layout" ] || {
+        echo "rbind: --standalone given twice" >&2
+        return 1
+      }
+      layout=standalone
+      shift
+      continue
+    fi
+    if [ "$#" -lt 2 ]; then
+      echo "rbind: $1 needs a value (or is unknown)" >&2
+      return 1
+    fi
+    case "$1" in
+      --phase) [ -z "$phase" ] && phase="$2" ;;
+      --replaces) [ -z "$replaces" ] && replaces="$2" ;;
+      --resident) [ -z "$resident" ] && resident="$2" ;;
+      --resident-size) [ -z "$resident_size" ] && resident_size="$2" ;;
+      --guest) [ -z "$guest" ] && guest="$2" ;;
+      --guest-size) [ -z "$guest_size" ] && guest_size="$2" ;;
+      --guest-filesystem) [ -z "$guest_fs" ] && guest_fs="$2" ;;
+      *) false ;;
+    esac || {
+      echo "rbind: $1 is unknown or given twice" >&2
+      return 1
+    }
+    shift 2
+  done
+  if [ -n "$resident$resident_size$guest$guest_size$guest_fs" ]; then
+    if [ -n "$layout" ] || [ -z "$resident" ] || [ -z "$resident_size" ] || [ -z "$guest" ] ||
+      [ -z "$guest_size" ] || [ -z "$guest_fs" ]; then
+      echo "rbind: a Launcher layout needs all of --resident, --resident-size, --guest, --guest-size and --guest-filesystem, and not --standalone" >&2
+      return 1
+    fi
+    layout=launcher
+  fi
+  if [ -z "$phase" ] || [ -z "$layout" ]; then
+    echo "rbind: state the phase (--phase) and the rollback image's layout (--standalone, or the Launcher context)" >&2
+    return 1
+  fi
+  if [ ! -d "$BK" ] || _in_git_work_tree "$BK"; then
+    echo "rbind: BK must be an existing private folder outside any git work tree" >&2
+    return 1
+  fi
+  if [ ! -d "$B" ] || [ ! -f "$IMG" ] || [ "$(_file_size "$IMG")" != "$CARDPUTER_FLASH_SIZE" ]; then
+    echo "rbind: IMG must be a complete 8 MiB image and B its backup dir" >&2
+    return 1
+  fi
+  if [ "$(dirname "$(realpath "$IMG")")" != "$(realpath "$B")" ]; then
+    echo "rbind: IMG must be directly in B (the backup dir whose SHA256SUMS and mac.txt it uses)" >&2
+    return 1
+  fi
+  if [ "$(grep -c . "$B/mac.txt" 2>/dev/null)" != 1 ]; then
+    echo "rbind: the backup's MAC record ($B/mac.txt) must hold exactly one address" >&2
+    return 1
+  fi
+  if [ -e "$session" ] || [ -L "$session" ]; then
+    current="$(jq -r .phase "$session" 2>/dev/null)"
+    previous="$(jq -r .image "$session" 2>/dev/null)"
+    if [ -z "$replaces" ] || [ -L "$session" ] || ! _session_valid "$session" ||
+      [ "$current" != "$replaces" ]; then
+      echo "rbind: a recovery session is already bound (phase '$current', $(jq -r .image "$session" 2>/dev/null)); replacing it needs --replaces with that phase (an unreadable one must be moved aside by hand)" >&2
+      return 1
+    fi
+  elif [ -n "$replaces" ]; then
+    echo "rbind: --replaces given, but no recovery session is bound" >&2
+    return 1
+  fi
+  rm -f "$tmp" "$tmp.verify"
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
+  if ! (umask 077 && jq -n --arg kind "$_SESSION_KIND" --arg created "$stamp" \
+    --arg phase "$phase" --arg mac "$(cat "$B/mac.txt")" --arg dir "$(realpath "$B")" \
+    --arg img "$(realpath "$IMG")" --arg sha "$(_sha256_of "$IMG")" --arg layout "$layout" \
+    --arg res "$resident" --arg res_size "$resident_size" --arg guest "$guest" \
+    --arg guest_size "$guest_size" --arg guest_fs "$guest_fs" '
+      {version: 1, kind: $kind, created_utc: $created, phase: $phase, device_mac: $mac,
+        backup_dir: $dir, image: $img, image_sha256: $sha, layout: $layout}
+      + if $layout == "launcher" then {resident: $res, resident_size: $res_size,
+          guest: $guest, guest_size: $guest_size, guest_filesystem: $guest_fs} else {} end' \
+    >"$tmp") || ! _session_valid "$tmp"; then
+    rm -f "$tmp"
+    echo "rbind: invalid binding: check the phase (lower case, e.g. migration), labels, sizes (e.g. 0x70000), filesystem and the MAC record" >&2
+    return 1
+  fi
+  if ! _session_verify "$tmp" "$tmp.verify"; then
+    rm -f "$tmp" "$tmp.verify"
+    echo "rbind: the image does not verify with this layout context and $B/SHA256SUMS; nothing was bound" >&2
+    return 1
+  fi
+  rm -f "$tmp.verify"
+  if [ -n "$current" ]; then
+    history="$BK/recovery-session-history"
+    if [ ! -d "$history" ] && ! mkdir -m 700 "$history"; then
+      rm -f "$tmp"
+      echo "rbind: cannot create $history; nothing was bound" >&2
+      return 1
+    fi
+    while [ -e "$history/$stamp-$current-$n.json" ] || [ -L "$history/$stamp-$current-$n.json" ]; do
+      n=$((n + 1))
+    done
+    if ! mv "$session" "$history/$stamp-$current-$n.json"; then
+      rm -f "$tmp"
+      echo "rbind: cannot move the current session into $history; nothing was bound" >&2
+      return 1
+    fi
+  fi
+  if ! mv "$tmp" "$session"; then
+    echo "rbind: cannot put the new session in place; no session is bound now" >&2
+    return 1
+  fi
+  if [ -n "$current" ]; then
+    echo "rbind: replaced the binding for phase $current ($previous)"
+    if [ "$previous" = "$(realpath "$IMG")" ]; then
+      echo "rbind: the same image as before, now bound for phase $phase"
+    fi
+  fi
+  echo "RBIND-OK phase $phase: $layout rollback image $(realpath "$IMG")"
+}
+
+# rgate: the restore gate. Needs B (backup dir), P (pre-restore dir), IMG (backup image),
+# BK (where the recovery session is) and RPHASE (the phase this operation belongs to).
 rgate() {
-  : "${B:?}" "${P:?}" "${IMG:?}"
+  : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}"
   _keep_earlier rgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
-    backup-verify.json backup-verify.log || return 1
+    backup-verify.json backup-verify.log session-now.json || return 1
   if [ ! -s "$B/mac.txt" ]; then
     echo "rgate: the backup has no MAC record ($B/mac.txt)" >&2
     return 1
@@ -113,6 +375,7 @@ rgate() {
     echo "rgate: the safety read is missing or not a complete 8 MiB image" >&2
     return 1
   fi
+  _session_check rgate || return 1
   macrec "$P/mac-now.txt" || return 1
   if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
     echo "rgate: the connected device's MAC differs from the backup's" >&2
@@ -123,10 +386,11 @@ rgate() {
     echo "rgate: the safety read does not match the device's flash; take it again" >&2
     return 1
   fi
-  if ! cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" >"$P/backup-verify.json" 2>"$P/backup-verify.log"; then
-    echo "rgate: the backup image no longer verifies; see $P/backup-verify.log" >&2
+  if ! _session_verify "$P/session-now.json" "$P/backup-verify.json" 2>"$P/backup-verify.log"; then
+    echo "rgate: the backup image no longer verifies with the session's layout context; see $P/backup-verify.log" >&2
     return 1
   fi
+  echo "rgate: rollback image $IMG, bound for phase $RPHASE ($(jq -r .layout "$P/session-now.json") layout)"
   echo GATE-OK
 }
 
@@ -137,6 +401,10 @@ r2check() {
   : "${P:?}" "${IMG:?}"
   local rc=0
   _keep_earlier r2check compare.json compare.log || return 1
+  if ! jq -e '.layout == "standalone"' "$P/session-now.json" >/dev/null 2>&1; then
+    echo "r2check: R2 restores a standalone layout's spiffs; run rgate with a standalone session first" >&2
+    return 1
+  fi
   cardlab image compare "$IMG" "$P/flash-current.bin" >"$P/compare.json" 2>"$P/compare.log" || rc=$?
   if [ "$rc" -gt 1 ]; then
     echo "r2check: compare could not run; see $P/compare.log" >&2
