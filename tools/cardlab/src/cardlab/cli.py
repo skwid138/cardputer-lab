@@ -101,7 +101,8 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Check image size and checksum, bootloader, partition table, boot app, SPIFFS "
             "data partitions and, if present, the MeshCore identity (key-pair consistency "
-            "and a short public-key prefix)."
+            "and a short public-key prefix). With several SPIFFS partitions, which one holds "
+            "the identity is ambiguous, and fails, unless --resident names it."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -193,7 +194,8 @@ def _parser() -> argparse.ArgumentParser:
             "Report which regions differ. Passes only when both images pass verify on their "
             "own, are complete 8 MiB reads, have identical bootloader, partition table, apps "
             "and boot slot, and hold the same MeshCore identity. Messages, contacts and prefs "
-            "may differ.\n\n"
+            "may differ. The identity is compared in the --resident, or else in the only SPIFFS "
+            "partition: with several and no --resident, it fails as ambiguous.\n\n"
             "For two reads of a Launcher layout, give the layout with --resident (and "
             "--guest): both images are then verified with it, the guest is classified rather "
             "than read as SPIFFS, MeshCore's files are compared in the resident only, and the "

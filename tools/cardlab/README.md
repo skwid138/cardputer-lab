@@ -19,14 +19,16 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
   - the partition table (MD5, alignment, overlaps);
   - the app that otadata would boot (checksum, SHA-256, embedded description);
   - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages);
-  - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length).
+  - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length);
+  - that there is exactly one identity file in that volume (`identity_file_unique`, which appears only when it fails): which of two same-named files the firmware opens depends on its lookup order;
+  - **which partition holds that identity** ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one SPIFFS-subtype partition and no `--resident`, it is ambiguous, and `identity_partition_unambiguous` fails. Under Launcher a guest's data shares the subtype, and which partition MeshCore mounts depends on the layout and the build, so the first one found is never assumed.
 - **`image compare`** reports which regions of two reads differ.
   - It passes when:
     - both reads are complete 8 MiB images;
     - the bootloader, partition table and apps are identical;
     - otadata boots the same slot;
     - every SPIFFS partition readable in the first read is still mountable in the second;
-    - the MeshCore identity file is unchanged.
+    - the MeshCore identity file is unchanged, judged in exactly one partition: the `--resident`, or else the only SPIFFS-subtype partition in both reads ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one and no `--resident`, `identity_identical` is `null` and compare fails. An identity file absent from both reads is `null`, absent from one is `false`, and a volume holding two identity files is `null`.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
   - **Launcher layouts need context** ([#39](https://github.com/skwid138/cardputer-lab/issues/39)). Pass the same **`--resident LABEL`** (with optional **`--resident-size`**) and **`--guest LABEL`** (with optional **`--guest-size`** and **`--guest-filesystem`**) that the reads' checkpoint `verify` used. Then:
     - each read must pass `verify` with that context, including its layout checks; a context that doesn't fit a read (a missing label, a resident that isn't the first and lowest SPIFFS partition, a wrong size) fails that read;
@@ -35,7 +37,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - MeshCore's files and identity are compared in the resident only; every other SPIFFS partition must still be undamaged in both reads and usable in the second;
     - the pass/fail conditions are listed as named `checks` (`a_passes_verify`, `b_passes_verify`, `code_identical`, `same_size`, `boot_slot_identical`, `data_partitions_usable_in_b`, with `--guest` also `guest_filesystem_kept`, then `identity_identical`), and `boot_slot` names the app each read boots;
     - if the first read's partition table can't be read, the report has an `error` and its `checks` are `a_passes_verify`, `b_passes_verify` and a failed `a_partition_table_readable`, so `.checks[]` always works with context.
-  - **Without the context, a Launcher read whose guest holds LittleFS over residual SPIFFS block headers fails** (`data_partition_<guest>_magic`), as `verify` without `--guest` does. The region report is still correct. Without the new options, `compare`'s output is exactly as before.
+  - **Without the context, a Launcher read with a guest data partition fails** (#44): the guest's partition makes two SPIFFS-subtype partitions, so each read fails `identity_partition_unambiguous` and `identity_identical` is `null`. A guest holding LittleFS over residual SPIFFS block headers also fails `data_partition_<guest>_magic`, as `verify` without `--guest` does. The region report is still correct, and the report's fields are the same as before.
   - **A boot-slot change still fails, with or without context.** Under Launcher every app launch changes the boot slot, so two reads around a launch fail `boot_slot_identical`. With context that is its own named check, so it can be told apart from a verification failure:
 
     ```sh
@@ -71,7 +73,7 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
   - holds exactly the source partition's files and contents;
   - has an unchanged, self-consistent identity.
 - **`table show`** prints a partition table, with numeric offsets for scripts, from a raw dump of 0x8000–0x8FFF or from a full image.
-- **`image verify`** also accepts Launcher layouts. A guest's LittleFS (or an erased partition) in a SPIFFS-subtype partition is reported, not failed.
+- **`image verify`** also reads Launcher layouts. A guest's LittleFS (or an erased partition) in a SPIFFS-subtype partition is reported, not failed. Without `--resident`, though, such a layout fails `identity_partition_unambiguous` (#44).
   - On its own it cannot tell whether MeshCore's data is shared with a guest: a node whose identity sits in a partition labelled `spiffs` looks healthy.
   - **`--resident LABEL`** (with optional **`--resident-size`**) adds the migration's layout checks. They pass only when:
     - exactly one SPIFFS-subtype partition has that label;

@@ -83,6 +83,31 @@ def _spiffs_partitions(table: PartitionTable) -> list[Partition]:
     return [p for p in table.partitions if p.type == 0x01 and p.subtype == _SUBTYPE_SPIFFS]
 
 
+def _identity_copies(volume: SpiffsVolume) -> int:
+    return sum(1 for f in volume.files if f.name == meshcore.IDENTITY)
+
+
+def _identity_label(tables: list[PartitionTable | None], resident: str | None) -> str | None:
+    """The label of the one SPIFFS partition whose identity is MeshCore's in every table.
+
+    With a ``resident`` (the role context) it is exactly that partition. Without one, only a
+    table with a single SPIFFS-subtype partition says which it is: under Launcher a guest's
+    data shares the subtype, and which partition MeshCore mounts depends on the build. None
+    when any table is missing or has no, or more than one, candidate (#44).
+    """
+    labels: set[str] = set()
+    for table in tables:
+        if table is None:
+            return None
+        candidates = [
+            p for p in _spiffs_partitions(table) if resident is None or p.label == resident
+        ]
+        if len(candidates) != 1:
+            return None
+        labels.add(candidates[0].label)
+    return labels.pop() if len(labels) == 1 else None
+
+
 def verify(
     blob: bytes,
     *,
@@ -145,6 +170,12 @@ def verify(
 
     _verify_apps(blob, table, report, checks)
     _verify_data(blob, table, report, checks, expected_prefix, guest)
+    spiffs = _spiffs_partitions(table)
+    if resident is None and len(spiffs) > 1:
+        # Which of them holds MeshCore's identity is not established; never assume the first.
+        labels = ", ".join(p.label for p in spiffs)
+        detail = f"{len(spiffs)} SPIFFS partitions ({labels}) and no --resident"
+        checks.append(Check("identity_partition_unambiguous", False, detail))
     if resident is not None:
         _verify_resident(table, report, checks, resident, resident_size)
         registry = _launcher_registry(blob, table)
@@ -242,6 +273,11 @@ def _verify_data(
             summary["partition"] = partition.label
             report["meshcore"] = summary
             checks.extend(_meshcore_checks(summary, expected_prefix))
+            copies = _identity_copies(volume)
+            if copies > 1:
+                # Which same-named file the firmware opens depends on its lookup order.
+                detail = f"{copies} identity files in {partition.label}"
+                checks.append(Check("identity_file_unique", False, detail))
     if report["meshcore"] is None:
         checks.append(Check("meshcore_identity_present", False, "no MeshCore identity found"))
 
@@ -645,7 +681,9 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
 
     Passing requires positive evidence, never the absence of a finding: both images must
     pass ``verify`` on their own (so identically broken inputs fail), and the identity must
-    be present in both and identical. An identity comparison that could not be made is a
+    be present in both and identical. It is judged in exactly one partition: the context's
+    resident, or else the only SPIFFS-subtype partition of both reads (#44). An identity
+    comparison that could not be made, including one whose partition is ambiguous, is a
     failure, not a success.
 
     With a Launcher ``context``, each image is judged by ``verify`` with that resident and
@@ -700,7 +738,6 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
 
     files: list[dict[str, Any]] = []
     data_partitions: list[dict[str, Any]] = []
-    identity_identical: bool | None = None
     first_volumes = _volumes(first, table)
     second_volumes = _volumes(second, second_table) if second_table is not None else {}
     for label, a_volume in sorted(first_volumes.items()):
@@ -721,8 +758,11 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
             {"name": n, "equal": a.get(n) == b.get(n), "in_a": n in a, "in_b": n in b}
             for n in sorted(a.keys() | b.keys())
         ]
-        if meshcore.IDENTITY in a or meshcore.IDENTITY in b:
-            identity_identical = a.get(meshcore.IDENTITY) == b.get(meshcore.IDENTITY)
+    identity_identical = _identity_identical(
+        first_volumes,
+        second_volumes,
+        _identity_label([table, second_table], context.resident if context else None),
+    )
     report["data_partitions"] = data_partitions
     report["meshcore_files"] = files
     report["identity_identical"] = identity_identical
@@ -747,6 +787,26 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
         return _finish(report, conditions)
     report["passed"] = all(c.passed for c in conditions)  # standalone: no checks list, as before
     return report
+
+
+def _identity_identical(
+    first: dict[str, SpiffsVolume | None], second: dict[str, SpiffsVolume | None], label: str | None
+) -> bool | None:
+    """Whether the identity file in partition ``label`` is the same in both reads.
+
+    Judged in that one partition only, never accumulated or overwritten across partitions.
+    None (a failure) when no single partition was established or either volume is unreadable.
+    """
+    a_volume = first.get(label) if label is not None else None
+    b_volume = second.get(label) if label is not None else None
+    if a_volume is None or b_volume is None:
+        return None
+    if _identity_copies(a_volume) > 1 or _identity_copies(b_volume) > 1:
+        return None  # which copy counts is not established
+    a, b = meshcore.file_digests(a_volume), meshcore.file_digests(b_volume)
+    if meshcore.IDENTITY not in a and meshcore.IDENTITY not in b:
+        return None
+    return a.get(meshcore.IDENTITY) == b.get(meshcore.IDENTITY)
 
 
 # Guest contents that hold (or may hold) the guest's data. Once a read finds one of these,
