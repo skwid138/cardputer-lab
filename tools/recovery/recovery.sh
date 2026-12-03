@@ -564,6 +564,8 @@ r2extract() {
     echo "r2extract: the extracted partition is not $CARDPUTER_SPIFFS_SIZE bytes" >&2
     return 1
   fi
+  # The cut is taken after rgate's own recheck: IMG must still be the bound image now.
+  _session_recheck r2extract || return 1
 }
 
 # pgate: the partition-write gate for the M5Launcher migration (docs/guides/m5launcher-migration.md).
@@ -580,17 +582,19 @@ r2extract() {
 # Source binding (no identity from anywhere else can be written). The mode is chosen by
 # SRC's exact spelling, and any other spelling is refused:
 #   rehearsal  SRC is "$P/flash-current.bin": this device's current contents, proven by
-#              verify-flash below, so the identity written back is the one already on it.
-#              No recovery session is involved: the source is the device itself.
+#              verify-flash below, and SRCPART must be PART, so the identity written back
+#              is the one already in that partition. No recovery session is involved: the
+#              source is the device itself.
 #   migration  SRC is "$B/flash.bin", checksum-verified by "$B/SHA256SUMS", in the backup
 #              dir whose mac.txt matches the connected device, and (#47) the rollback image
 #              that the recovery session binds for this device and phase: also needs BK and
 #              RPHASE. The session is checked before the device is touched, and SRC is
 #              checked again after the device checks, as rgate checks IMG.
-# In both modes the safety read must be unchanged from before the device checks to the end.
+# In both modes the safety read and VOL must be unchanged from before the device checks to the
+# end (the write reopens VOL by path), and part-offset.txt is written only after every check.
 pgate() {
   : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}"
-  local size mode read_sha IMG
+  local size mode read_sha vol_sha offset IMG
   # Also moves an earlier run's part-offset.txt away, so only this run's can reach the write.
   # If setting aside fails (even partway), that offset is deleted instead: it must never
   # outlive a failing run, and it can be re-derived from that run's table-now.json.
@@ -611,6 +615,10 @@ pgate() {
   fi
   if [ "$SRC" = "$P/flash-current.bin" ]; then
     mode=rehearsal
+    if [ "$SRCPART" != "$PART" ]; then
+      echo "pgate: SRC is the device's own read (rehearsal): SRCPART must be PART, its own partition" >&2
+      return 1
+    fi
   elif [ "$SRC" = "$B/flash.bin" ]; then
     mode=migration
   else
@@ -630,6 +638,11 @@ pgate() {
     _session_check pgate SRC || return 1
   fi
   read_sha="$(_sha256_of "$P/flash-current.bin")"
+  vol_sha="$(_sha256_of "$VOL")"
+  if [ -z "$read_sha" ] || [ -z "$vol_sha" ]; then
+    echo "pgate: cannot hash $P/flash-current.bin or VOL ($VOL); nothing was written" >&2
+    return 1
+  fi
   macrec "$P/mac-now.txt" || return 1
   if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
     echo "pgate: the connected device's MAC differs from the backup's" >&2
@@ -653,31 +666,29 @@ pgate() {
   # order (ESP-IDF v4.4.7 esp_spiffs.c:163-166, partition.c load_partitions). Require PART to
   # be that entry, and also the lowest-offset one, so Launcher re-sorting the table by
   # offset (partition_table_model.cpp) cannot change which partition MeshCore mounts.
-  if ! jq -er --arg part "$PART" --argjson size "$size" '
+  if ! offset="$(jq -er --arg part "$PART" --argjson size "$size" '
       [.partitions[] | select(.type == "data" and .subtype == "spiffs")] as $sp
       | ($sp | map(select(.label == $part))) as $m
       | select(($m | length) == 1)
       | select($sp[0].label == $part)
       | select(($sp | min_by(.offset_bytes)).label == $part)
       | select($m[0].size_bytes == $size)
-      | $m[0].offset' "$P/table-now.json" >"$P/part-offset.txt"; then
-    rm -f "$P/part-offset.txt"
+      | $m[0].offset' "$P/table-now.json")"; then
     echo "pgate: '$PART' must be the first and lowest-offset SPIFFS partition, exactly $size bytes" >&2
     return 1
   fi
   if ! cardlab spiffs verify "$VOL" --against "$SRC" --partition "$SRCPART" --expect-size "$size" >"$P/volume-verify.json" 2>"$P/volume-verify.log"; then
-    rm -f "$P/part-offset.txt"
     echo "pgate: the volume does not hold exactly the source partition's files; see $P/volume-verify.json" >&2
     return 1
   fi
-  if [ -z "$read_sha" ] || [ "$(_sha256_of "$P/flash-current.bin")" != "$read_sha" ]; then
-    rm -f "$P/part-offset.txt"
-    echo "pgate: $P/flash-current.bin changed during the checks (or could not be hashed); nothing was written" >&2
+  if [ "$(_sha256_of "$P/flash-current.bin")" != "$read_sha" ] || [ "$(_sha256_of "$VOL")" != "$vol_sha" ]; then
+    echo "pgate: $P/flash-current.bin or VOL changed during the checks; nothing was written" >&2
     return 1
   fi
   if [ "$mode" = migration ] && ! _session_recheck pgate; then
-    rm -f "$P/part-offset.txt"
     return 1
   fi
-  echo "PGATE-OK $PART at $(cat "$P/part-offset.txt")"
+  # Written last, so an interrupted run never leaves an offset behind for a write.
+  printf '%s\n' "$offset" >"$P/part-offset.txt" || return 1
+  echo "PGATE-OK $PART at $offset"
 }
