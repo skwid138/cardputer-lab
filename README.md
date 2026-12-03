@@ -56,6 +56,8 @@ docs/
   ecosystem/    # third-party firmware research summaries
   research/     # promoted research findings (labelled; not approved designs)
   adr/          # decision records
+manifests/
+  firmware.toml # pinned firmware definitions and the resident layout (#6); binaries go in .cache/
 research/
   guest-environments/  # B8 host models, reproducible results and regression checks (stdlib Python)
   firmware-catalog/    # release-image inspector that replays Launcher installs; pinned results (stdlib Python)
@@ -65,7 +67,7 @@ tools/
 private/        # git-ignored: backups, exports, personal configs (README only is tracked)
 ```
 
-Planned: `manifests/` (pinned upstream firmware artifacts with provenance, #6) and, when firmware work is approved, `firmware/` (PlatformIO projects).
+Planned: when firmware work is approved, `firmware/` (PlatformIO projects).
 
 Local, untracked working notes live in `.project-plans/`: dated plans, the living roadmap, `research/` and `archive/`.
 
