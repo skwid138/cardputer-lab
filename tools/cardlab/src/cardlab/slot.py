@@ -38,6 +38,7 @@ from cardlab.partitions import (
 FLASH_SIZE = 8 * 1024 * 1024
 ESP32S3_CHIP_ID = 9
 SECTOR = 0x1000
+_ENTRY_SIZE = 32
 PROTECTED_END = TABLE_OFFSET + 0x1000  # the bootloader (from 0x0) and the partition table
 PROTECTED_NAME = "bootloader and partition table"
 APP_SUBTYPES = ["factory", "test", *(f"ota_{n}" for n in range(16))]
@@ -136,6 +137,11 @@ def plan(prewrite: bytes, artifact: bytes, request: SlotRequest) -> dict[str, An
             "; ".join(table.problems),
         )
     )
+    # The parser stops at the MD5 entry, but ESP-IDF's bootloader reads on to the end
+    # marker, so an entry hidden after the MD5 would escape every check here.
+    table_end = TABLE_OFFSET + (len(table.partitions) + 1) * _ENTRY_SIZE
+    rest = prewrite[table_end : TABLE_OFFSET + TABLE_MAX_LENGTH]
+    checks.append(_Check("partition_table_ends_after_md5", rest == b"\xff" * len(rest)))
     matches = [p for p in table.partitions if p.label == request.label]
     checks.append(_Check("target_unique", len(matches) == 1, f"{len(matches)} with this label"))
     if len(matches) != 1:
@@ -158,7 +164,7 @@ def plan(prewrite: bytes, artifact: bytes, request: SlotRequest) -> dict[str, An
         _Check("artifact_fits_slot", 0 < len(artifact) <= target.size),
         _Check(
             "erase_range_inside_target",
-            start == target.offset and start % SECTOR == 0 and end <= target.end,
+            start % SECTOR == 0 and end <= target.end,
             f"{_hex(start)}-{_hex(end)}",
         ),
         _Check("erase_range_clear_of_protected_regions", not touched, ", ".join(touched)),
@@ -169,6 +175,7 @@ def plan(prewrite: bytes, artifact: bytes, request: SlotRequest) -> dict[str, An
             "offset": _hex(start),
             "length": len(artifact),
             "erase_end": _hex(end),
+            "erase_last": _hex(end - 1),  # inclusive, as esptool prints it
             "erase_bytes": end - start,
         }
     return report

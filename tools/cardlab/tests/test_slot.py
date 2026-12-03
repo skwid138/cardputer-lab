@@ -7,17 +7,33 @@ images built to exact lengths, so the 4 KiB rounding of the erase range can be p
 """
 
 import hashlib
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_cli import SPIFFS_SIZE, assert_no_secrets, run
+from test_cli import SPIFFS_SIZE, assert_no_secrets, run, write_image
 from test_compare_context import launcher_read
 
 from cardlab import slot
 from cardlab.partitions import Partition
 
-from builders import ImageSpec, app_description, bootloader_image, esp_image
+from builders import (
+    Entry,
+    ImageSpec,
+    app_description,
+    app_image,
+    bootloader_image,
+    default_8mb_entries,
+    esp_image,
+    flash_image,
+    partition_entry,
+    partition_table,
+    place,
+)
 
 APP0, APP0_SIZE = 0x170000, 0x170000
 BITPIR, BITPIR_SIZE = 0x350000, 0x3E0000
@@ -93,6 +109,7 @@ def test_plan_passes_and_reports_the_exact_erase_range(prewrite: bytes) -> None:
         "offset": "0x170000",
         "length": 0x2010,
         "erase_end": "0x173000",
+        "erase_last": "0x172fff",
         "erase_bytes": 0x3000,
     }
     assert report["prewrite"]["sha256"] == sha(prewrite)
@@ -133,6 +150,82 @@ def test_the_other_slot_can_be_targeted_exactly(prewrite: bytes) -> None:
     report = slot.plan(prewrite, image, req)
     assert report["passed"], failed(report)
     assert report["write"]["offset"] == "0x350000"
+
+
+def test_a_multi_segment_app_image_is_accepted(prewrite: bytes) -> None:
+    image = app_image(project="two_segments")  # rodata and code segments, appended hash
+    report = slot.plan(prewrite, image, request(image))
+    assert report["passed"], failed(report)
+
+
+def test_a_slot_that_starts_right_after_another_partition_is_fine() -> None:
+    # arduino-esp32's default layout: otadata ends exactly where app0 begins.
+    flash = bytes(flash_image(entries=default_8mb_entries()))
+    image = artifact()
+    report = slot.plan(flash, image, request(image, offset=0x10000, size=0x330000))
+    assert report["passed"], failed(report)
+    assert report["write"]["offset"] == "0x10000"
+
+
+LAUNCHER_ENTRIES = [
+    Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+    Entry(1, 0x00, 0xE000, 0x2000, "otadata"),
+    Entry(0, 0x20, 0x10000, 0x150000, "launcher"),
+    Entry(0, 0x10, APP0, APP0_SIZE, "app0"),
+    Entry(1, 0x82, 0x2E0000, SPIFFS_SIZE, "mcdata"),
+    Entry(0, 0x11, BITPIR, BITPIR_SIZE, "bitpir"),
+    Entry(1, 0x82, 0x730000, SPIFFS_SIZE, "spiffs"),
+]
+
+
+def with_table(prewrite: bytes, entries: list[Entry]) -> bytes:
+    """The pre-write read with another partition table, its MD5 valid."""
+    flash = bytearray(prewrite)
+    place(flash, 0x8000, partition_table(entries))
+    return bytes(flash)
+
+
+def test_the_unchanged_launcher_table_is_the_fixture_table(prewrite: bytes) -> None:
+    # Guards the tests below: rewriting the same entries changes nothing.
+    image = artifact()
+    report = slot.plan(with_table(prewrite, LAUNCHER_ENTRIES), image, request(image))
+    assert report["passed"], failed(report)
+
+
+def test_a_data_partition_inside_the_slot_fails_even_with_a_valid_md5(prewrite: bytes) -> None:
+    intruder = Entry(1, 0x82, APP0 + SECTOR, SECTOR, "intruder")
+    flash = with_table(prewrite, sorted([*LAUNCHER_ENTRIES, intruder], key=lambda e: e.offset))
+    image = artifact(0x2010)
+    report = slot.plan(flash, image, request(image))
+    assert not report["passed"]
+    assert {"partition_table_valid", "erase_range_clear_of_protected_regions"} <= failed(report)
+    detail = {c["name"]: c["detail"] for c in report["checks"]}
+    assert detail["erase_range_clear_of_protected_regions"] == "intruder"
+
+
+def test_any_table_problem_fails_the_plan_even_with_a_valid_md5(prewrite: bytes) -> None:
+    # The only defect: Bit Pirate's slot is 4 KiB- but not 64 KiB-aligned (an app rule).
+    entries = [
+        Entry(e.type, e.subtype, BITPIR + SECTOR, BITPIR_SIZE - SECTOR, e.label)
+        if e.label == "bitpir"
+        else e
+        for e in LAUNCHER_ENTRIES
+    ]
+    image = artifact()
+    report = slot.plan(with_table(prewrite, entries), image, request(image))
+    assert failed(report) == {"partition_table_valid"}
+    assert "write" not in report
+
+
+def test_an_entry_hidden_after_the_md5_entry_fails(prewrite: bytes) -> None:
+    # ESP-IDF's bootloader reads past the MD5 entry; the parser does not.
+    flash = bytearray(with_table(prewrite, LAUNCHER_ENTRIES))
+    hidden_at = 0x8000 + (len(LAUNCHER_ENTRIES) + 1) * 32
+    place(flash, hidden_at, partition_entry(Entry(1, 0x82, APP0 + SECTOR, SECTOR, "hidden")))
+    image = artifact()
+    report = slot.plan(bytes(flash), image, request(image))
+    assert failed(report) == {"partition_table_ends_after_md5"}
+    assert "write" not in report
 
 
 @pytest.mark.parametrize(
@@ -267,6 +360,7 @@ def test_the_erase_range_rounds_up_to_sectors() -> None:
         ([], 0x10000, 0x20000, []),
         ([part("nvs", 0x9000, 0x5000, 0x01, 0x02)], 0x10000, 0x20000, []),
         ([part("next", 0x20000, 0x10000)], 0x10000, 0x20000, []),
+        ([part("otadata", 0xE000, 0x2000, 0x01, 0x00)], 0x10000, 0x20000, []),
         ([part("next", 0x1F000, 0x10000)], 0x10000, 0x20000, ["next"]),
         ([part("nvs", 0x9000, 0x8000, 0x01, 0x02)], 0x10000, 0x20000, ["nvs"]),
         ([part("inside", 0x12000, 0x1000, 0x01, 0x82)], 0x10000, 0x20000, ["inside"]),
@@ -277,6 +371,7 @@ def test_the_erase_range_rounds_up_to_sectors() -> None:
         "none",
         "below",
         "touching",
+        "touching-below",
         "overlapping",
         "nvs-reaching-in",
         "inside",
@@ -294,8 +389,10 @@ def test_conflicts_name_every_protected_region_the_range_touches(
 def test_the_target_itself_is_never_a_conflict_but_a_same_named_twin_is() -> None:
     target = part("app0", 0x10000, 0x10000)
     twin = part("app0", 0x10000, 0x10000, subtype=0x11)
+    identical = part("app0", 0x10000, 0x10000)  # equal fields, another table entry
     assert slot.conflicts(0x10000, 0x20000, target, [target]) == []
     assert slot.conflicts(0x10000, 0x20000, target, [target, twin]) == ["app0"]
+    assert slot.conflicts(0x10000, 0x20000, target, [target, identical]) == ["app0"]
 
 
 # --- verify-write ---
@@ -430,3 +527,115 @@ def test_the_fixture_layout_is_the_rehearsal_device_layout(prewrite: bytes) -> N
     assert SPIFFS_SIZE == 0x10000
     report = slot.plan(prewrite, artifact(), request(artifact()))
     assert report["target"]["offset"] == "0x170000"
+
+
+# --- the gate end to end: recovery.sh's fgate and fcheck with the real cardlab ---
+
+RECOVERY = Path(__file__).resolve().parents[2] / "recovery" / "recovery.sh"
+# Device commands are stubbed; the write is simulated by moving the planned post-write
+# read into place after fgate, newer than fgate's records (fcheck refuses stale reads).
+GATE = """
+source "$RECOVERY" || exit 9
+cardlab() { "$PYTHON" -m cardlab "$@"; }
+esp() {
+  case "$1" in
+    read-mac) echo "MAC:                02:00:00:00:00:01" ;;
+    get-security-info) printf 'Secure Boot: Disabled\\nFlash Encryption: Disabled\\n' ;;
+    verify-flash) return 0 ;;
+    *) return 99 ;;
+  esac
+}
+fgate || exit 1
+mv "$WRITTEN" "$POST" && touch -t 209901010000 "$POST" || exit 3
+fcheck "$POST" || exit 2
+"""
+
+
+def gate_run(tmp_path: Path, prewrite: bytes, post: bytes, image: bytes, **env: str) -> str:
+    """fgate on PREWRITE, then fcheck on POST, with real cardlab and stubbed device commands.
+    The recovery session binds a standalone rollback image of the same (fake) device."""
+    bk = tmp_path / "bk"
+    backup, work, read = bk / "p1", bk / "slot-write", bk / "postwrite"
+    for folder in (bk, backup, work, read):
+        folder.mkdir(mode=0o700)
+    rollback = write_image(backup)
+    (backup / "mac.txt").write_text("02:00:00:00:00:01\n")
+    (backup / "SHA256SUMS").write_text(f"{sha(rollback.read_bytes())}  flash.bin\n")
+    session = {
+        "version": 1,
+        "kind": "cardputer-lab recovery session",
+        "created_utc": "20261203T000000Z",
+        "phase": "migration",
+        "device_mac": "02:00:00:00:00:01",
+        "backup_dir": str(backup.resolve()),
+        "image": str(rollback.resolve()),
+        "image_sha256": sha(rollback.read_bytes()),
+        "layout": "standalone",
+    }
+    (bk / "recovery-session.json").write_text(json.dumps(session))
+    (work / "flash-current.bin").write_bytes(prewrite)
+    (tmp_path / "written.bin").write_bytes(post)
+    (tmp_path / "fw.bin").write_bytes(image)
+    variables = {
+        "RECOVERY": str(RECOVERY),
+        "PYTHON": sys.executable,
+        "BK": str(bk),
+        "B": str(backup),
+        "IMG": str(rollback),
+        "P": str(work),
+        "RPHASE": "migration",
+        "FW": str(tmp_path / "fw.bin"),
+        "FWSHA": sha(image),
+        "SLOT": "app0",
+        "SLOTSUB": "ota_0",
+        "SLOTOFF": "0x170000",
+        "SLOTSIZE": "0x170000",
+        "WRITTEN": str(tmp_path / "written.bin"),
+        "POST": str(read / "flash-current.bin"),
+    }
+    variables.update(env)
+    proc = subprocess.run(
+        ["bash", "-c", GATE],
+        env=dict(os.environ, **variables),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return f"exit {proc.returncode}\n{proc.stdout}{proc.stderr}"
+
+
+def test_fgate_and_fcheck_pass_for_exactly_the_planned_write(
+    tmp_path: Path, prewrite: bytes
+) -> None:
+    image = artifact(0x2010)
+    out = gate_run(tmp_path, prewrite, written(prewrite, image), image)
+    assert out.startswith("exit 0"), out
+    assert "8208 bytes at 0x170000, erasing 0x170000-0x172fff" in out
+    assert "FGATE-OK app0 at 0x170000" in out
+    assert "FCHECK-OK" in out
+    work = tmp_path / "bk" / "slot-write"
+    assert (work / "slot-offset.txt").read_text() == "0x170000\n"
+    assert (work / "slot-artifact.bin").read_bytes() == image
+
+
+def test_fcheck_refuses_a_post_write_read_with_one_changed_byte_elsewhere(
+    tmp_path: Path, prewrite: bytes
+) -> None:
+    image = artifact(0x2010)
+    post = bytearray(written(prewrite, image))
+    post[0x2E0000] ^= 0x01  # inside mcdata
+    out = gate_run(tmp_path, prewrite, bytes(post), image)
+    assert out.startswith("exit 2"), out
+    assert "FGATE-OK" in out
+    assert "FCHECK-OK" not in out
+
+
+def test_fgate_refuses_a_slot_size_that_differs_from_the_table(
+    tmp_path: Path, prewrite: bytes
+) -> None:
+    image = artifact()
+    out = gate_run(
+        tmp_path, prewrite, written(prewrite, image), image, SLOTSIZE=hex(APP0_SIZE - SECTOR)
+    )
+    assert out.startswith("exit 1"), out
+    assert not (tmp_path / "bk" / "slot-write" / "slot-offset.txt").exists()
