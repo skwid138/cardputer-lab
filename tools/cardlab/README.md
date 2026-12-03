@@ -173,6 +173,15 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 
 Updates are deliberate: a new version is a new `[[firmware]]` entry, and the previous known-working one stays. Where several versions of an id exist, name one as `id@version`. A new version or asset is unassessed until the catalog rates it.
 
+**The manifest must agree with the catalog.** `tests/test_manifest_catalog.py` (run in CI) finds each entry's catalog row by its SHA-256 prefix and checks:
+- each guest's class and validation level against the row's leading class and level;
+- a `compatible-with-conditions` guest's conditions, joined by `; `, against the row's text after the class, word for word;
+- that a guest without a row is `unassessed`;
+- that the resident's row says Resident, and the assessed layout names Launcher's asset;
+- each entry's size, asset name, format, app slot and data partitions against the inspector's `research/firmware-catalog/results/images.json`.
+
+The hardware-validation scope is prose, so it is cross-checked by hand. Change the catalog first (under its policy, with citations), then the manifest.
+
 The Launcher sizing and placement rules are ported from the firmware catalog's research inspector (`research/firmware-catalog/inspect_images.py`, PR #35), which mirrors Launcher 3.0.0 (`4b06de6`) source. On 2026-12-02 `fw inspect` matched the catalog's recorded results for all 33 of its release images, and placement matched all 66 of its first- and later-guest outcomes.
 
 ## Output contract
