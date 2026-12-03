@@ -119,8 +119,8 @@ A Launcher layout with the resident's data partition and a guest's own data part
 _Avoid_: Launcher image (unqualified)
 
 **Reclaimed region**:
-Flash that the standalone layout used for data and the migration's Launcher layout gives to a guest's new data partition or leaves unallocated, erased once during the migration so it keeps no stale node data.
-_Avoid_: sandbox, isolation (the erase confines nothing at run time)
+Flash that the standalone layout used for data and the migration's Launcher layout gives to a guest's new data partition or leaves unallocated.
+_Avoid_: sandbox, isolation (erasing it once confines nothing at run time)
 
 **Transplant**:
 Restoring a partition image into a different partition layout on the same device, for example into a Launcher-managed data partition.

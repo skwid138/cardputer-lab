@@ -536,6 +536,18 @@ fcheck() {
   echo "FCHECK-OK $SLOT holds the artifact; every other byte is unchanged"
 }
 
+# _egate_plan_holds: $P/erase-plan.json passed, is for the session's image and for the
+# pre-erase read as it is now, and is exactly one range: ERASEOFF, ERASELEN.
+_egate_plan_holds() {
+  jq -e --arg off "$ERASEOFF" --arg len "$ERASELEN" \
+    --arg sha "$(jq -r .image_sha256 "$P/session-now.json")" \
+    --arg pre "$(_sha256_of "$P/flash-current.bin")" '
+      .passed == true and .source.sha256 == $sha and .preerase.sha256 == $pre
+      and (.erase.ranges | length) == 1
+      and .erase.ranges[0].offset == $off and .erase.ranges[0].length == $len' \
+    "$P/erase-plan.json" >/dev/null 2>&1
+}
+
 # egate: the one-time erase gate for reclaimed flash (#50, owner decision B6). Erases the
 # flash the migration's new layout reclaims (the guest's new data partition and newly free
 # space that the standalone layout used for data), once, so it doesn't keep stale bytes of
@@ -548,10 +560,13 @@ fcheck() {
 #   ERASEOFF ERASELEN      the one range the owner expects to erase, as cardlab writes it
 #                          (e.g. 0x730000 and 0xd0000)
 # cardlab region plan computes the reclaimed ranges on files only (IMG and the pre-erase
-# read): 4 KiB aligned, clear of the bootloader, the table and every retained partition, and
-# the guest holds no filesystem yet. The plan must be exactly one range, equal to ERASEOFF
-# and ERASELEN. After the device checks, the pre-erase read must still be the planned one.
-# Only then are $P/erase-offset.txt and $P/erase-length.txt written. The erase is:
+# read): 4 KiB aligned, clear of the bootloader, the table and every retained partition, still
+# holding nothing but the source's bytes (or those bytes partly erased), and the guest holds
+# no filesystem yet. The plan must be exactly one range, equal to ERASEOFF and ERASELEN, and
+# for the bound image and this pre-erase read. After the device checks the whole plan is
+# proven again against the files as they are then, and ERASEOFF and ERASELEN themselves are
+# recorded.
+# Nothing is in $P/erase-offset.txt or $P/erase-length.txt before that. The erase is:
 #   egate && esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")"
 # Never erase-flash, never --force. Then, before any boot and without resetting the device:
 # a new full read confirmed by verify-flash, and echeck on it. This removes stale data once;
@@ -573,20 +588,19 @@ egate() {
     echo "egate: the layouts, the guest or the reclaimed ranges are not as required; see $P/erase-plan.log" >&2
     return 1
   fi
-  if ! jq -e --arg off "$ERASEOFF" --arg len "$ERASELEN" --arg sha "$(jq -r .image_sha256 "$P/session-now.json")" '
-      .passed == true and .source.sha256 == $sha and (.erase.ranges | length) == 1
-      and .erase.ranges[0].offset == $off and .erase.ranges[0].length == $len' \
-    "$P/erase-plan.json" >/dev/null 2>&1; then
+  if ! _egate_plan_holds; then
     echo "egate: the plan is not exactly one range at ERASEOFF of ERASELEN bytes (write them as cardlab does, e.g. 0x730000 and 0xd0000); see $P/erase-plan.json" >&2
     return 1
   fi
   _rollback_device egate || return 1
-  if [ "$(_sha256_of "$P/flash-current.bin")" != "$(jq -r .preerase.sha256 "$P/erase-plan.json")" ]; then
-    echo "egate: the pre-erase read changed after the plan; nothing was written" >&2
+  # The plan file is read again, minutes later: prove all of it again against the files as
+  # they are now, then record ERASEOFF and ERASELEN, which it has just been proven to hold.
+  if ! _egate_plan_holds; then
+    echo "egate: the pre-erase read or the plan changed after the plan; nothing was written" >&2
     return 1
   fi
-  if ! jq -r '.erase.ranges[0].offset' "$P/erase-plan.json" >"$P/erase-offset.txt" ||
-    ! jq -r '.erase.ranges[0].length' "$P/erase-plan.json" >"$P/erase-length.txt"; then
+  if ! printf '%s\n' "$ERASEOFF" >"$P/erase-offset.txt" ||
+    ! printf '%s\n' "$ERASELEN" >"$P/erase-length.txt"; then
     rm -f "$P/erase-offset.txt" "$P/erase-length.txt"
     return 1
   fi
@@ -623,7 +637,7 @@ echeck() {
     return 1
   fi
   if ! jq -e -s --arg off "$(cat "$P/erase-offset.txt")" --arg len "$(cat "$P/erase-length.txt")" '
-      .[0].erase == .[1].erase and .[0].source.sha256 == .[1].source.sha256
+      .[1].passed == true and .[0].erase == .[1].erase and .[0].source.sha256 == .[1].source.sha256
       and .[0].preerase.sha256 == .[1].preerase.sha256
       and .[1].erase.ranges[0].offset == $off and .[1].erase.ranges[0].length == $len' \
     "$P/erase-plan.json" "$P/erase-check.json" >/dev/null 2>&1; then

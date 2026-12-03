@@ -16,15 +16,29 @@ source left there; in the rehearsal, block headers of MeshCore's old SPIFFS volu
 - both images are complete 8 MiB reads with valid partition tables (MD5 valid, Launcher's
   layout rules, nothing hidden after the MD5 entry);
 - the source is a standalone layout: exactly one SPIFFS-subtype partition;
-- the destination holds exactly one resident (data/spiffs, the stated label and size) and
-  one guest (data/spiffs, the stated label and size, above the resident), and otherwise only
-  app partitions and the system data partitions ``nvs``, ``otadata``, ``phy`` and
-  ``coredump``. Anything else is a layout this plan was not made for (fails closed);
+- the destination holds exactly one resident (data/spiffs, the stated label and size, the
+  first and lowest-offset SPIFFS entry, as MeshCore mounts it) and one guest (data/spiffs,
+  the stated label and size, above the resident), and otherwise only app partitions and the
+  system data partitions ``nvs``, ``otadata``, ``phy`` and ``coredump``. Anything else is a
+  layout this plan was not made for (fails closed);
 - the guest holds no filesystem yet (``erased`` or ``unformatted``, by signature): an erase
   after the guest's first storage use would destroy the guest's data;
 - there is at least one reclaimed range, and every range is 4 KiB aligned and touches neither
   the bootloader and partition-table area nor any destination partition other than the guest
-  (``slot.conflicts``, the same rule as an app-slot write).
+  (``slot.conflicts``, the same rule as an app-slot write);
+- every sector in the ranges still holds the source's bytes, or the source's bytes partly or
+  wholly erased (every bit set in the source is still set: an erase only sets bits). So
+  nothing has been written there since the source was read, and the erase can only remove
+  bytes the source image keeps. Anything else, such as a guest that stored data in a way
+  the signatures miss, fails.
+
+Stretches of the source's SPIFFS partition that the destination gives to partitions other
+than the guest are never erased here (they are app slots or retained data). The report lists
+their block roles too (``retained_residual``), and the plan fails if any of them still holds
+the source volume's data, index or deleted pages: Launcher 3.0.0 erases only the sectors an
+install writes (``writeRawFlashBytes``, ``src/idf/idf_update.cpp`` at ``4b06de6``), so an app
+smaller than its slot would leave the old node data in the slot's tail. Blocks with nothing
+but SPIFFS headers are reported, not refused.
 
 ``verify_erase`` recomputes that plan and compares a post-erase read with the pre-erase read:
 every planned range is 0xFF, and every byte outside the ranges is unchanged.
@@ -54,7 +68,7 @@ from cardlab.partitions import (
 FLASH_SIZE = slot.FLASH_SIZE
 SECTOR = slot.SECTOR
 _ENTRY_SIZE = 32
-_DATA, _SPIFFS = 0x01, 0x82
+_APP, _DATA, _SPIFFS = 0x00, 0x01, 0x82
 # Data partitions a Launcher layout keeps besides the resident and the guest: nvs, otadata
 # (ota), phy and coredump. They hold retained data and are never reclaimed.
 _SYSTEM_DATA_SUBTYPES = {0x00, 0x01, 0x02, 0x03}
@@ -157,6 +171,35 @@ def _pieces(
     return sorted(pieces, key=lambda piece: piece["start"])
 
 
+def _retained_stretches(
+    volume: Partition, guest: Partition, destination: PartitionTable
+) -> list[tuple[int, int, str]]:
+    """The stretches of the source's SPIFFS partition that destination partitions other than
+    the guest keep (and that are therefore never erased here)."""
+    stretches = []
+    for p in sorted(destination.partitions, key=lambda p: p.offset):
+        low, high = max(p.offset, volume.offset), min(p.end, volume.end)
+        if p is not guest and low < high:
+            stretches.append((low, high, p.label))
+    return stretches
+
+
+def _written_since_source(
+    source: bytes, preerase: bytes, ranges: list[tuple[int, int]]
+) -> list[int]:
+    """Sectors in RANGES whose pre-erase bytes are not the source's bytes, partly or wholly
+    erased. Flash writes only clear bits and an erase only sets them, so a sector where every
+    bit set in the source is still set holds nothing written since the source was read."""
+    written = []
+    for start, end in ranges:
+        for address in range(start, end, SECTOR):
+            src = int.from_bytes(source[address : address + SECTOR], "little")
+            pre = int.from_bytes(preerase[address : address + SECTOR], "little")
+            if pre & src != src:
+                written.append(address)
+    return written
+
+
 def _merge(pieces: list[dict[str, Any]]) -> list[tuple[int, int]]:
     ranges: list[tuple[int, int]] = []
     for piece in pieces:
@@ -254,11 +297,17 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
     unexpected = [
         p.label
         for p in destination.partitions
-        if p.type == _DATA
-        and p is not resident
-        and p is not guest
-        and p.subtype not in _SYSTEM_DATA_SUBTYPES
+        if p.type not in (_APP, _DATA)
+        or (
+            p.type == _DATA
+            and p is not resident
+            and p is not guest
+            and p.subtype not in _SYSTEM_DATA_SUBTYPES
+        )
     ]
+    spiffs_entries = [p for p in destination.partitions if (p.type, p.subtype) == (_DATA, _SPIFFS)]
+    first_spiffs = bool(spiffs_entries) and spiffs_entries[0] is resident
+    lowest_spiffs = bool(spiffs_entries) and min(spiffs_entries, key=lambda p: p.offset) is resident
     checks += [
         _Check(
             "resident_is_spiffs_data",
@@ -266,6 +315,11 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
             f"{resident.type_name}/{resident.subtype_name}",
         ),
         _Check("resident_size", resident.size == request.resident_size, _hex(resident.size)),
+        _Check(
+            "resident_first_and_lowest_spiffs",
+            first_spiffs and lowest_spiffs,
+            "" if first_spiffs and lowest_spiffs else ", ".join(p.label for p in spiffs_entries),
+        ),
         _Check(
             "guest_is_spiffs_data",
             (guest.type, guest.subtype) == (_DATA, _SPIFFS),
@@ -295,8 +349,16 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
     touched = sorted(
         {name for s, e in ranges for name in slot.conflicts(s, e, guest, destination.partitions)}
     )
+    written = _written_since_source(source, preerase, ranges)
     checks += [
         _Check("reclaimed_ranges_found", bool(ranges)),
+        _Check(
+            "reclaimed_bytes_unchanged_since_source",
+            not written,
+            f"{len(written)} sectors written since the source, first at {_hex(written[0])}"
+            if written
+            else "",
+        ),
         _Check("reclaimed_ranges_sector_aligned", not misaligned, ", ".join(misaligned)),
         _Check("reclaimed_ranges_clear_of_retained_regions", not touched, ", ".join(touched)),
     ]
@@ -304,6 +366,29 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
         {"offset": _hex(s), "length": _hex(e - s), "blocks": _roles(preerase, s, e, volumes[0])}
         for s, e in ranges
     ]
+    report["retained_residual"] = [
+        {
+            "offset": _hex(s),
+            "length": _hex(e - s),
+            "destination": label,
+            "blocks": _roles(preerase, s, e, volumes[0]),
+        }
+        for s, e, label in _retained_stretches(volumes[0], guest, destination)
+    ]
+    node_pages = [
+        f"{stretch['destination']} at {run['offset']}"
+        for stretch in report["retained_residual"]
+        for run in stretch["blocks"]
+        if run["role"] == "source-spiffs"
+        and run["pages"]["free"] < run["blocks"] * (_PAGES_PER_BLOCK - 1)
+    ]
+    checks.append(
+        _Check(
+            "retained_partitions_hold_no_source_node_pages",
+            not node_pages,
+            ", ".join(node_pages),
+        )
+    )
     report = _finish(report, checks)
     if report["passed"]:
         report["erase"] = {
@@ -322,6 +407,8 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
 
 
 def _first_difference(a: bytes, b: bytes, base: int) -> str:
+    if a == b:
+        return ""
     for index, (x, y) in enumerate(zip(a, b, strict=True)):
         if x != y:
             return f"first difference at {_hex(base + index)}"
