@@ -1,0 +1,6 @@
+R-THRESH byte faults F1+dedup 1txn | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=byte/rec_erase=weak1,weak2,weak3,partial,zero,preprog,overerase/reads=thresh/rec_chunk=128/mut=f1_dedup | depth=3 nodes=119279 | 73s
+   safety: clean
+   outcomes: STUCK:wait:no-blank-record-slot=31746, converged=276391, safe-stop:wait:no-blank-record-slot=777
+R-THRESH byte faults F1 1txn (reference) | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=byte/rec_erase=weak1,weak2,weak3,partial,zero,preprog,overerase/reads=thresh/rec_chunk=128 | depth=3 nodes=120169 | 79s
+   safety: clean
+   outcomes: STUCK:wait:no-blank-record-slot=31746, converged=278027, safe-stop:wait:no-blank-record-slot=777

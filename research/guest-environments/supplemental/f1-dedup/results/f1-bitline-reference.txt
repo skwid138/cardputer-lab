@@ -1,0 +1,8 @@
+contiguous F1 | depth=2 nodes=4096 | 3s
+   outcomes: INV2:A-ran-while-record-none=36, INV2:B-ran-while-record-none=36, INV2m:A-ran-while-its-record-misread=131, INV2m:B-ran-while-its-record-misread=168, STUCK:recovery:no-record=2726, STUCK:wait:no-blank-record-slot=120, converged=10773
+contiguous F1+dedup | depth=2 nodes=3996 | 3s
+   outcomes: INV2:A-ran-while-record-none=34, INV2:B-ran-while-record-none=34, INV2m:A-ran-while-its-record-misread=131, INV2m:B-ran-while-its-record-misread=168, STUCK:recovery:no-record=2606, STUCK:wait:no-blank-record-slot=120, converged=10637
+256K apart F1 | depth=2 nodes=3960 | 2s
+   outcomes: STUCK:wait:no-blank-record-slot=120, converged=9818
+256K apart F1+dedup | depth=2 nodes=3868 | 2s
+   outcomes: STUCK:wait:no-blank-record-slot=120, converged=9686

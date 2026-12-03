@@ -1,0 +1,16 @@
+== recorded storm seed=9 runs=20000 mitigation=refuse_torn: 25s
+   INV3:writes-of-B-only-in-an-unlisted-file=2, ok=14716, stop:recovery:outgoing-copy-unreadable-and-live-torn=177, stop:recovery:target-copy-unreadable-and-live-torn=174, stop:refused:no-sd=2361, stop:refused:target-unavailable=2570
+run 8214: INV3:writes-of-B-only-in-an-unlisted-file replay=ok faults 6->4 steps 9->6 {'faults': 4, 'leak_read': False, 'overerase': 0, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       A used, res={}
+       reset=L res={} intent=B -> session completes
+       reset=O res={} intent=B -> cut erase-lra4 crash-before
+       reset=L res={} intent=B -> cut erase-lra5 crash-before +rot ('g', 'B0')
+       reset=O res={} intent=B -> cut gc-lra5 crash-before +sd-revert-last
+       reset=O res={} intent=B -> cut gc-lra0 crash-before
+run 15922: INV3:writes-of-B-only-in-an-unlisted-file replay=ok faults 4->3 steps 5->4 {'faults': 3, 'leak_read': False, 'overerase': 0, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut s0:=B(magic FF) torn-prim0:prefix
+       reset=O res={} intent=B -> cut erase-lra4 torn-prim0:preprog +rot ('g', 'B0')
+       reset=O res={} intent=B -> cut gc-lra4 crash-before +sd-revert-last
+       reset=O res={} intent=B -> session completes
+   classes (verdict, leak-read, overerase, rot, sd-revert, sd-absent): count
+   ('INV3:writes-of-B-only-in-an-unlisted-file', False, False, 1, 1, 0): 2
