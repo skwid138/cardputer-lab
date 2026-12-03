@@ -1,6 +1,6 @@
 # cardlab
 
-Offline tools for the cardputer-lab Cardputer. They check full flash images before any firmware change ([#3](https://github.com/skwid138/cardputer-lab/issues/3)) and move MeshCore node data during the M5Launcher migration ([#5](https://github.com/skwid138/cardputer-lab/issues/5)). Nothing here writes to a device or SD card.
+Offline tools for the cardputer-lab Cardputer. They check full flash images before any firmware change ([#3](https://github.com/skwid138/cardputer-lab/issues/3)) move MeshCore node data during the M5Launcher migration ([#5](https://github.com/skwid138/cardputer-lab/issues/5)), and manage the firmware library ([#6](https://github.com/skwid138/cardputer-lab/issues/6)). Nothing here writes to a device or SD card.
 
 ## Run
 
@@ -91,13 +91,58 @@ uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --de
     - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
   - **`--deleted APP`** checks, after a delete, that no partition carries APP's label and that the established registry holds none of its keys.
 
+### Firmware library commands (#6)
+
+The firmware manifest, [`manifests/firmware.toml`](../../manifests/firmware.toml), is the declarative part of the firmware library. Three kinds of state stay apart:
+- **Declarations, in Git:** each firmware's pinned release binary (repository, tag, commit, asset, URL, size, SHA-256 and the upstream digest), license, chip and format, its SD destination, what Launcher 3.0.0 creates when it installs it, and what it mounts at runtime. Also the resident layout guests are assessed against.
+- **Reproducible artifacts, in a git-ignored cache:** `.cache/firmware/<id>/<version>/<asset>`, accepted only when size and SHA-256 match.
+- **Mutable state** (identities, configs, app data): never read or written here. The manifest is not a backup.
+
+```sh
+uv run cardlab fw list
+uv run cardlab fw fetch bit-pirate
+uv run cardlab fw inspect /path/to/firmware.bin
+uv run cardlab fw check bit-pirate
+uv run cardlab fw check bruce --resident-label spiffs
+```
+
+- **`fw list`** prints every entry with its role (launcher, resident or guest), SD path, source assessment, hardware validation records, and cache state (`missing`, `verified`, `mismatch`). It fails if a cached file is not the pinned one.
+- **`fw fetch [ID[@VERSION] ...]`** downloads into the cache (default: every entry).
+  - A download goes to a temporary file and is kept only if its size and SHA-256 match. Anything else is deleted and fails (exit 1). A failed download exits 5.
+  - A cached file is verified, never overwritten; a mismatched one is left for you to inspect. `--dry-run` downloads nothing.
+- **`fw inspect FILE...`** reads bytes only and reports:
+  - merged or app-only, the embedded partition table, chip and app description;
+  - what Launcher 3.0.0 would install: app size and slot, data partitions with their sizes, payload copies, and apps a multi-app image would drop;
+  - the manifest entry with the same SHA-256, if any.
+  - It fails for a file that isn't an installable ESP32-S3 image.
+- **`fw check ID[@VERSION] ...`** assesses installing those guests, in order, beside the resident layout. It fails unless:
+  - Launcher 3.0.0 would place each guest without its layout menu;
+  - the resident still mounts its own data partition (`mcdata`, the first SPIFFS-subtype partition);
+  - no partition is mounted by two firmwares (a **storage collision**). A guest that mounts the first SPIFFS partition (no label) collides with the resident; two guests on `spiffs` collide with each other. Each collision is reported as `formats` (different filesystems with format-on-fail) or `shares`;
+  - each guest's source assessment is `safe` or `conditional` (conditions are printed as notes), not `unsafe` or `unassessed`;
+  - a cached artifact matches the declared install requirements (format, chip, app slot, data partitions). An uncached one is noted, not assumed.
+  - **`--resident-label LABEL`** is a what-if: the resident's data partition carries that label instead. `spiffs` reproduces rehearsal attempt 1, where the rename was never written and Bit Pirate shared MeshCore's partition.
+- **`fw check` is not hardware validation.** Its result is a source assessment plus an emulation of Launcher's install code (the report's `basis`). Hardware validation records come from the manifest, with their layout, scope, date and open issues, and are reported beside it. They are never inferred.
+
+Manifest rules, enforced on every load (an invalid manifest exits 2, listing every problem):
+- unknown or missing fields, malformed digests, commits, sizes or dates;
+- an `upstream_digest` that disagrees with the pinned `sha256`;
+- a URL that isn't https (http only to a loopback host), or doesn't end in the asset name;
+- ids, versions and assets that aren't safe path components;
+- duplicate `id@version` entries or digests;
+- a resident layout with overlaps or misalignment, or whose `resident_data` isn't one data/spiffs partition.
+
+Updates are deliberate: a new version is a new `[[firmware]]` entry, and the previous known-working one stays. Where several versions of an id exist, name one as `id@version`.
+
+The Launcher sizing and placement rules are ported from the firmware catalog's research inspector (`research/firmware-catalog/inspect_images.py`, PR #35), which mirrors Launcher 3.0.0 (`4b06de6`) source. On 2026-12-02 `fw inspect` matched the catalog's recorded results for all 33 of its release images, and placement matched all 66 of its first- and later-guest outcomes.
+
 ## Output contract
 
 This follows the owner's script conventions:
 - `-h/--help` prints to stdout.
 - The report is JSON on stdout with `"version": 1`.
 - A PASS/FAIL summary goes to stderr.
-- Exit codes: `0` all checks passed, `1` a check failed (or an internal error, reported in one line without a traceback), `2` usage error or unreadable input.
+- Exit codes: `0` all checks passed, `1` a check failed (or an internal error, reported in one line without a traceback), `2` usage error, unreadable input or an invalid manifest, `5` a failed download (`fw fetch` only).
 
 **Redaction is by construction.** Reports contain only derived facts:
 - sizes, counts and verdicts;
@@ -115,6 +160,7 @@ Per-file digests are computed for `compare` but never printed: a digest of a low
 |---|---|
 | Partition table, ESP image header, `esp_app_desc_t`, otadata | ESP-IDF documentation and source (`gen_esp32part.py`, `esp_image_format.h`, `otatool.py`) |
 | SPIFFS | SPIFFS 0.3.7 (`0dbb3f71`) as configured by ESP-IDF v4.4.7 / arduino-esp32 2.0.17: 256 B pages, 4 KiB blocks, 32 B names, 4 B metadata, magic with length, unaligned index tables |
+| Launcher installs from SD | M5Launcher 3.0.0 (`4b06de6`): `sd_functions.cpp` (merged vs app-only, app sizing, data partition sizing), `partition_table_model.cpp` and `partition_install_layout.cpp` (first-fit placement, label reuse), via the firmware catalog's inspector |
 | MeshCore node data | zbruceli/meshcore_cardputer v0.5.0 on MeshCore 1.18.0: `/identity/_main.id` (public 32 B + expanded private 64 B), `/contacts3` (152 B records), `/channels2` (68 B records) |
 
 Not parsed yet: LittleFS, FAT, NVS. A SPIFFS build with a different configuration would be reported as unreadable rather than misread.
