@@ -98,15 +98,18 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
   - `cardlab` runs this repository's read-only inspector ([tools/cardlab](../../tools/cardlab/README.md)).
   - `macrec FILE` records the device's MAC. It fails, leaving no file, unless esptool succeeds and prints exactly one valid address. esptool prints the MAC twice (connect banner and `read-mac`); duplicates are collapsed.
   - `security_ok FILE` succeeds only if secure boot and flash encryption are both disabled.
+  - `rbind` writes the **recovery session**, `$BK/recovery-session.json` (0600, never in the repository). It binds the one rollback image that `rgate` will accept: this device (the backup's `mac.txt`), the backup folder and image with its SHA-256, the phase (`--phase`, e.g. `restore` or `migration`), and the image's layout (`--standalone`, or a Launcher layout's `--resident … --guest … --guest-filesystem …`). It runs offline and binds nothing unless the image passes `cardlab image verify` with that layout. An existing session is replaced only with `--replaces` naming its phase; the old one moves to `$BK/recovery-session-history/`.
   - `rgate` is the **restore gate**. Every restore write below starts with `rgate &&`, so nothing is written unless all of these hold:
     - the backup has a MAC record;
     - the safety read is a complete 8 MiB image;
+    - **the recovery session is valid and binds exactly this phase (`RPHASE`), backup folder (`B`), image (`IMG`, unchanged since binding) and device.** Checked before the device is touched;
     - the connected device's MAC, read again just before the write, equals the backup's;
     - secure boot and flash encryption are disabled;
     - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's);
-    - the backup still passes `cardlab image verify`.
+    - the backup still passes `cardlab image verify` with the session's layout. A standalone image must also have exactly one SPIFFS partition, named `spiffs`.
+  - The session guards against operator mistakes, such as selecting an older backup while a newer one is authoritative, a binding left from an earlier phase, or the wrong layout. **It is not an authorization mechanism or a security boundary:** anyone who can run these helpers can rebind.
   - `r2check` and `r2extract` add the SPIFFS-only restore's own preconditions (see R2).
-  - Unset `B`, `P` or `IMG` stop the command.
+  - Unset `B`, `P`, `IMG`, `BK` or `RPHASE` stop the command.
 - **Pinning:** esptool, Python 3.12 and their dependencies (resolved as of 2026-11-30) are pinned and run through `uvx`/`uv` with no global install [V].
 
 ## One-time preparation (host only)
@@ -271,13 +274,27 @@ So it can rebuild channels and contacts on a *new* identity, but it cannot resto
 ```sh
 B="$BK/BACKUP_DIR_NAME"
 IMG="$B/IMAGE_FILE_NAME.bin"
+RPHASE=restore
 P="$BK/pre-restore-$(date +%Y%m%d-%H%M%S)"
 mkdir -m 700 "$P"
 (cd "${B:?}" && shasum -a 256 -c SHA256SUMS)
 cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" > "$P/backup-verify.json"
+jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 ```
 
 The checksum line must say `OK`, and the summary must end with `passed`.
+
+The last line shows the current recovery session. Its `phase`, `backup_dir` and `image` must be the restore you mean. If there is none, bind this backup (offline; ends with `RBIND-OK`):
+
+```sh
+rbind --phase restore --standalone
+```
+
+- **A session for another phase or backup** is replaced only deliberately, with `rbind --phase restore --replaces OLD_PHASE --standalone`. `rbind` then names the binding it replaced.
+  - **This backup, bound for another phase:** rebinding it is enough.
+  - **Another backup:** find out why it is bound first. It may be the authoritative one (for example `P1` during the migration). Restoring an older backup while a newer one is authoritative (a historical restore) is this same step, **with its own approval**.
+  - No gate option skips the session.
+- `rbind` refuses a backup that doesn't verify, an image that isn't a complete 8 MiB image in `B`, a `mac.txt` without exactly one line, and a `BK` inside a git work tree.
 
 Then enter download mode (L1 step 1) and take a **safety read of the current flash** before writing anything. That preserves anything newer than the backup:
 
@@ -290,16 +307,21 @@ rgate
 
 - *Expect:* `GATE-OK` on the last line.
 - **No `GATE-OK`** means one of:
+  - a missing or invalid recovery session, or one that binds another backup, image, device or phase (`rgate` stopped before contacting the device);
   - a different device;
   - a backup without a MAC record;
   - secure boot or flash encryption enabled (another firmware may have turned it on, and esptool would write plaintext that cannot boot);
   - an incomplete safety read, or one that no longer matches the device;
-  - a backup that no longer verifies.
+  - a backup that no longer verifies with the session's layout.
   
   The line above `GATE-OK` names the reason. The writes below would then do nothing.
 - **The `compare` summary lists what the restore will change.**
   - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
   - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
+- **Each gate run's records stay separate.**
+  - `rgate`, `r2check` and `pgate` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, reports and `part-offset.txt`. Those names always hold the latest run.
+  - Before a run writes anything, the files an earlier run left are moved into a new folder, `$P/gate-history/<UTC time>-before-<gate>/`. A `-N` suffix is added when two runs land in the same second. That includes the `backup-verify.json` and `compare.json` written above. Re-running a gate therefore never overwrites earlier evidence.
+  - If those files can't be moved, the gate stops before it touches the device. `pgate` then also deletes an earlier `part-offset.txt`, so no stale offset is left for a write.
 
 **R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds.
 

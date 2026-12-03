@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import image, library_cli, spiffsgen, transplant
+from cardlab import image, library_cli, slot, spiffsgen, transplant
 from cardlab.partitions import PartitionTableError
 
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
@@ -101,7 +101,8 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Check image size and checksum, bootloader, partition table, boot app, SPIFFS "
             "data partitions and, if present, the MeshCore identity (key-pair consistency "
-            "and a short public-key prefix)."
+            "and a short public-key prefix). With several SPIFFS partitions, which one holds "
+            "the identity is ambiguous, and fails, unless --resident names it."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -185,6 +186,25 @@ def _parser() -> argparse.ArgumentParser:
             "the fully established registry holds no key for it (needs --resident)"
         ),
     )
+    verify.add_argument(
+        "--identity-source",
+        type=Path,
+        metavar="SOURCE",
+        help=(
+            "the authoritative full flash image (e.g. P1's): fails unless the complete identity "
+            "file in this image's --resident (or its only SPIFFS partition) equals SOURCE's, "
+            "byte for byte; reports only equal or not, labels, sizes and presence"
+        ),
+    )
+    verify.add_argument(
+        "--identity-source-partition",
+        type=_label,
+        metavar="LABEL",
+        help=(
+            "SOURCE's SPIFFS partition holding the identity, e.g. spiffs; without it SOURCE "
+            "must have exactly one SPIFFS partition (needs --identity-source)"
+        ),
+    )
 
     compare = commands.add_parser(
         "compare",
@@ -193,12 +213,14 @@ def _parser() -> argparse.ArgumentParser:
             "Report which regions differ. Passes only when both images pass verify on their "
             "own, are complete 8 MiB reads, have identical bootloader, partition table, apps "
             "and boot slot, and hold the same MeshCore identity. Messages, contacts and prefs "
-            "may differ.\n\n"
+            "may differ. The identity is compared in the --resident, or else in the only SPIFFS "
+            "partition: with several and no --resident, it fails as ambiguous.\n\n"
             "For two reads of a Launcher layout, give the layout with --resident (and "
             "--guest): both images are then verified with it, the guest is classified rather "
             "than read as SPIFFS, MeshCore's files are compared in the resident only, and the "
             "pass/fail conditions are listed as named checks. A boot-slot change still fails, "
-            "as its own check (boot_slot_identical)."
+            "as its own check (boot_slot_identical), unless --expect-boot-b names the app the "
+            "second read's otadata must select."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -233,6 +255,16 @@ def _parser() -> argparse.ArgumentParser:
         "--guest-filesystem",
         choices=["erased", "littlefs", "spiffs", "unformatted"],
         help="what the guest partition must hold in both reads (needs --guest)",
+    )
+    compare.add_argument(
+        "--expect-boot-b",
+        type=_label,
+        metavar="APP",
+        help=(
+            "the OTA app partition (e.g. bitpir) that the second read's otadata must select, "
+            "for reads around a launch in Launcher; replaces boot_slot_identical with "
+            "b_boots_expected_app, and every other check stays (needs --resident)"
+        ),
     )
 
     extract = _command(
@@ -285,6 +317,38 @@ def _parser() -> argparse.ArgumentParser:
     )
     show.add_argument("file", type=Path)
     library_cli.register(groups)
+
+    # Single app-slot writes (#48): fgate's host-side checks. Read-only; files only.
+    slot_group = groups.add_parser("slot", help="check one application-slot write")
+    slot_commands = slot_group.add_subparsers(dest="command", required=True)
+    slot_plan = _command(
+        slot_commands,
+        "plan",
+        "check the target slot, the artifact and the erase range before a write",
+        "Passes only when PREWRITE (a full read) has a valid table with exactly one partition "
+        "of this label, an app of exactly this subtype, offset and size; the artifact has "
+        "this SHA-256 and is one valid ESP32-S3 app image; and the 4 KiB sectors the write "
+        "erases stay inside the slot, clear of the bootloader, the table and every other "
+        "partition.",
+    )
+    slot_plan.add_argument("prewrite", type=Path, help="full read taken just before the write")
+    slot_verify = _command(
+        slot_commands,
+        "verify-write",
+        "check a post-write read against the pre-write read",
+        "Recomputes the plan, then passes only when POSTWRITE holds exactly the artifact at "
+        "the slot, 0xFF for the rest of the erased sectors, and PREWRITE's bytes everywhere "
+        "else.",
+    )
+    slot_verify.add_argument("prewrite", type=Path, help="full read taken just before the write")
+    slot_verify.add_argument("postwrite", type=Path, help="full read taken after the write")
+    for command in (slot_plan, slot_verify):
+        command.add_argument("--label", type=_label, required=True, help="target partition")
+        command.add_argument("--subtype", choices=slot.APP_SUBTYPES, required=True)
+        command.add_argument("--offset", type=_size, required=True, help="e.g. 0x170000")
+        command.add_argument("--size", type=_size, required=True, help="e.g. 0x170000")
+        command.add_argument("--artifact", type=Path, required=True, help="the app image")
+        command.add_argument("--artifact-sha256", type=_sha256, required=True, metavar="DIGEST")
     return parser
 
 
@@ -304,6 +368,13 @@ def _read(path: Path) -> bytes:
 
 class _UsageError(Exception):
     pass
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        return first.samefile(second)
+    except OSError:
+        return False
 
 
 def _summarize(report: dict[str, Any]) -> None:
@@ -373,6 +444,16 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 raise _UsageError("--deleting-spiffs-link needs --deleting")
             if args.guest is not None and args.guest == args.resident:
                 raise _UsageError("--guest and --resident must name different partitions")
+            if args.identity_source_partition is not None and args.identity_source is None:
+                raise _UsageError("--identity-source-partition needs --identity-source")
+            identity_source = None
+            if args.identity_source is not None:
+                identity_source = image.IdentitySource(
+                    _read(args.identity_source), args.identity_source_partition
+                )
+                if _same_file(args.identity_source, args.image):
+                    # Comparing an image with itself always passes, so it proves nothing.
+                    raise _UsageError("--identity-source must be another file than the image")
             sums = _read_text(args.sha256sums) if args.sha256sums else None
             return image.verify(
                 _read(args.image),
@@ -388,12 +469,14 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 deleting=args.deleting,
                 deleting_spiffs_link=getattr(args, "deleting_spiffs_link", None),
                 deleted=args.deleted,
+                identity_source=identity_source,
             )
         case ("image", "compare"):
             if args.resident is None:
                 for flag, value in (
                     ("--resident-size", args.resident_size),
                     ("--guest", args.guest),
+                    ("--expect-boot-b", args.expect_boot_b),
                 ):
                     if value is not None:
                         raise _UsageError(f"{flag} needs --resident")
@@ -414,7 +497,9 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                     guest_size=args.guest_size,
                     guest_filesystem=args.guest_filesystem,
                 )
-            return image.compare(_read(args.first), _read(args.second), context)
+            return image.compare(
+                _read(args.first), _read(args.second), context, expect_boot_b=args.expect_boot_b
+            )
         case ("image", "extract-spiffs"):
             try:
                 report = transplant.extract(_read(args.image), args.partition, args.output)
@@ -442,6 +527,14 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             return report | {"passed": True}
         case ("table", "show"):
             return _table_report(_read(args.file))
+        case ("slot", "plan" | "verify-write"):
+            request = slot.SlotRequest(
+                args.label, args.subtype, args.offset, args.size, args.artifact_sha256
+            )
+            artifact = _read(args.artifact)
+            if args.command == "plan":
+                return slot.plan(_read(args.prewrite), artifact, request)
+            return slot.verify_write(_read(args.prewrite), _read(args.postwrite), artifact, request)
     raise _UsageError(f"unknown command {args.group} {args.command}")
 
 

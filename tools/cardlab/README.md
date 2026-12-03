@@ -19,14 +19,16 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
   - the partition table (MD5, alignment, overlaps);
   - the app that otadata would boot (checksum, SHA-256, embedded description);
   - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages);
-  - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length).
+  - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length);
+  - that there is exactly one identity file in that volume (`identity_file_unique`, which appears only when it fails): which of two same-named files the firmware opens depends on its lookup order;
+  - **which partition holds that identity** ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one SPIFFS-subtype partition and no `--resident`, it is ambiguous, and `identity_partition_unambiguous` fails. Under Launcher a guest's data shares the subtype, and which partition MeshCore mounts depends on the layout and the build, so the first one found is never assumed.
 - **`image compare`** reports which regions of two reads differ.
   - It passes when:
     - both reads are complete 8 MiB images;
     - the bootloader, partition table and apps are identical;
-    - otadata boots the same slot;
+    - otadata boots the same slot (or, with `--expect-boot-b`, the second read's otadata selects exactly that app);
     - every SPIFFS partition readable in the first read is still mountable in the second;
-    - the MeshCore identity file is unchanged.
+    - the MeshCore identity file is unchanged, judged in exactly one partition: the `--resident`, or else the only SPIFFS-subtype partition in both reads ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one and no `--resident`, `identity_identical` is `null` and compare fails. An identity file absent from both reads is `null`, absent from one is `false`, and a volume holding two identity files is `null`.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
   - **Launcher layouts need context** ([#39](https://github.com/skwid138/cardputer-lab/issues/39)). Pass the same **`--resident LABEL`** (with optional **`--resident-size`**) and **`--guest LABEL`** (with optional **`--guest-size`** and **`--guest-filesystem`**) that the reads' checkpoint `verify` used. Then:
     - each read must pass `verify` with that context, including its layout checks; a context that doesn't fit a read (a missing label, a resident that isn't the first and lowest SPIFFS partition, a wrong size) fails that read;
@@ -35,14 +37,25 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - MeshCore's files and identity are compared in the resident only; every other SPIFFS partition must still be undamaged in both reads and usable in the second;
     - the pass/fail conditions are listed as named `checks` (`a_passes_verify`, `b_passes_verify`, `code_identical`, `same_size`, `boot_slot_identical`, `data_partitions_usable_in_b`, with `--guest` also `guest_filesystem_kept`, then `identity_identical`), and `boot_slot` names the app each read boots;
     - if the first read's partition table can't be read, the report has an `error` and its `checks` are `a_passes_verify`, `b_passes_verify` and a failed `a_partition_table_readable`, so `.checks[]` always works with context.
-  - **Without the context, a Launcher read whose guest holds LittleFS over residual SPIFFS block headers fails** (`data_partition_<guest>_magic`), as `verify` without `--guest` does. The region report is still correct. Without the new options, `compare`'s output is exactly as before.
-  - **A boot-slot change still fails, with or without context.** Under Launcher every app launch changes the boot slot, so two reads around a launch fail `boot_slot_identical`. With context that is its own named check, so it can be told apart from a verification failure:
+  - **Without the context, a Launcher read with a guest data partition fails** (#44): the guest's partition makes two SPIFFS-subtype partitions, so each read fails `identity_partition_unambiguous` and `identity_identical` is `null`. A guest holding LittleFS over residual SPIFFS block headers also fails `data_partition_<guest>_magic`, as `verify` without `--guest` does. The region report is still correct, and the report's fields are the same as before.
+  - **A boot-slot change fails by default, with or without context.** Under Launcher every app launch changes the boot slot, so two reads around a launch fail `boot_slot_identical`. With context that is its own named check, so it can be told apart from a verification failure:
 
     ```sh
     jq -r '.checks[] | select(.passed == false) | .name' compare.json
     ```
 
-    Whether a Launcher context should accept a boot-slot change is an open owner decision ([#39](https://github.com/skwid138/cardputer-lab/issues/39)).
+  - **`--expect-boot-b APP`** (needs `--resident`) is for two reads around an expected launch (owner decision A3, [#39](https://github.com/skwid138/cardputer-lab/issues/39)). It replaces `boot_slot_identical` with **`b_boots_expected_app`**: the second read's otadata must select exactly the OTA app partition `APP`. Every other check stays, including that the selected app verifies. `boot_slot` gains `expected_b`, and `boot_slot_identical` is still reported. Following ESP-IDF v4.4.7's bootloader, the check **fails closed** when:
+    - the second read's table is unreadable;
+    - it has no otadata partition, or more than one (cardlab's reading and the bootloader's could differ), or one smaller than two 4 KiB sectors (the bootloader refuses it and resets);
+    - its OTA app subtypes aren't exactly `ota_0`…`ota_N`, with no gaps or duplicates (the bootloader indexes slots by subtype);
+    - no partition, or more than one, is labelled `APP`, or `APP` isn't an OTA app partition;
+    - otadata has no valid entry: erased, bad CRC, or `INVALID`/`ABORTED` states. The bootloader would then fall back to factory or `ota_0`, and a fallback is not a selection, even when it happens to land on `APP`;
+    - the selected entry is `PENDING_VERIFY`, which a bootloader built with app rollback aborts instead of booting.
+    - Otherwise it passes only if the selected slot is `APP`.
+
+    ```sh
+    uv run cardlab image compare BEFORE_LAUNCH AFTER_LAUNCH --resident mcdata --guest spiffs --expect-boot-b bitpir
+    ```
 
 ### Migration commands
 
@@ -58,6 +71,7 @@ uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --gu
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-filesystem littlefs --guest-sha256 DIGEST
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleting bitpir --deleting-spiffs-link spiffs
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleted bitpir
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --identity-source P1_IMAGE --identity-source-partition spiffs
 uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs
 ```
 
@@ -71,7 +85,7 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
   - holds exactly the source partition's files and contents;
   - has an unchanged, self-consistent identity.
 - **`table show`** prints a partition table, with numeric offsets for scripts, from a raw dump of 0x8000–0x8FFF or from a full image.
-- **`image verify`** also accepts Launcher layouts. A guest's LittleFS (or an erased partition) in a SPIFFS-subtype partition is reported, not failed.
+- **`image verify`** also reads Launcher layouts. A guest's LittleFS (or an erased partition) in a SPIFFS-subtype partition is reported, not failed. Without `--resident`, though, such a layout fails `identity_partition_unambiguous` (#44).
   - On its own it cannot tell whether MeshCore's data is shared with a guest: a node whose identity sits in a partition labelled `spiffs` looks healthy.
   - **`--resident LABEL`** (with optional **`--resident-size`**) adds the migration's layout checks. They pass only when:
     - exactly one SPIFFS-subtype partition has that label;
@@ -98,6 +112,7 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
       - `ambiguous` (both a LittleFS superblock and valid SPIFFS magic).
     - Residual SPIFFS headers never mask a LittleFS superblock (#37).
     - **`--guest-filesystem KIND`** requires those contents, e.g. `littlefs` once the guest has saved data. `ambiguous` matches no KIND, so the check fails closed.
+    - **Ambiguity is reported, never resolved** (owner decision A4). `ambiguous` appears in `guest.filesystem` (and in `compare`'s `a/b.guest_filesystem`). It fails wherever a filesystem is required (`--guest-filesystem`, in `verify` and `compare`; the library treats `ambiguous` as a requirement that matches nothing). cardlab never formats, erases or writes anything to resolve it.
     - **Recognition is not integrity:** `littlefs` means the superblock signature is there. It doesn't mean the filesystem is intact or would mount, and nothing else in it is parsed. Byte-level persistence is `--guest-sha256`'s job, and whether the guest can still load its data is a hardware check.
     - Data partitions other than the named guest are still read as SPIFFS. A guest's LittleFS over residual SPIFFS headers therefore fails `data_partition_<label>_magic` when `--guest` isn't given (fails closed).
     - **`--guest-sha256 DIGEST`** requires the guest's bytes to equal an earlier report's `guest.sha256`. This is how a final read proves the guest's data persisted, rather than merely that a filesystem is there.
@@ -106,6 +121,34 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
     - It replays Launcher 3.0.0's delete: the app, its FAT links, and its data link unless that is `spiffs`.
     - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
   - **`--deleted APP`** checks, after a delete, that no partition carries APP's label and that the established registry holds none of its keys.
+  - **`--identity-source SOURCE`** (with optional **`--identity-source-partition LABEL`**) compares the 96-byte identity file `/identity/_main.id` in this image with the one in SOURCE, the authoritative image (`P1`), byte for byte ([#49](https://github.com/skwid138/cardputer-lab/issues/49)). It adds the check `identity_matches_source`.
+    - **In this image** the file is read from the `--resident`, or else from the image's only SPIFFS partition. **In SOURCE** it is read from `--identity-source-partition`, or else from SOURCE's only SPIFFS partition. A layout with several SPIFFS partitions and no label is ambiguous and fails.
+    - **It fails closed** unless every step is established on both sides:
+      - SOURCE's partition table parses and is valid;
+      - exactly one SPIFFS-subtype partition is selected;
+      - it is a readable SPIFFS volume with valid magic, no volume problems, and no block that SPIFFS would erase at mount (the one wrong-magic block it tolerates);
+      - it holds exactly one identity file, undamaged and exactly 96 bytes.
+      - Anything else fails with a detail naming the step, and `equal` is `null`.
+    - **It reports only allow-listed metadata** in `identity_source`: `partition`, `present`, `size`, the same three with `source_` for SOURCE, and `equal` (`true`, `false`, or `null` when it couldn't be compared). It never prints, logs or writes the identity's bytes or any digest or encoding of them. Its tests scan stdout, stderr and the JSON (also re-serialised compactly) for every 8-byte window of each test identity as hex, Python bytes repr and integer lists, for base64 runs at every alignment, and for SHA-256/SHA-512/SHA-1/MD5/BLAKE2b digests of the file and of its parts. They also check that the internal records' reprs hold no bytes, and that nothing is written.
+    - It is read-only, like every `verify` option. An unreadable SOURCE file, or SOURCE being the very file being verified (which would always pass), is a usage error (exit 2). A different file with the same contents is compared normally, e.g. a full restore read against `P1`.
+
+### Single app-slot writes
+
+These are the host-side, read-only checks behind `fgate` and `fcheck` in [`tools/recovery`](../recovery/recovery.sh) ([#48](https://github.com/skwid138/cardputer-lab/issues/48)). They work on files only.
+
+```sh
+uv run cardlab slot plan PREWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+uv run cardlab slot verify-write PREWRITE POSTWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+```
+
+- **`slot plan`** passes only when:
+  - `PREWRITE` is a complete 8 MiB read with a valid partition table;
+  - exactly one partition has the label, and it is an app partition with exactly that subtype, offset and size;
+  - the artifact has that SHA-256 and is exactly one valid ESP32-S3 app image: checksum and appended SHA-256 valid, an app description, no trailing bytes. So a bootloader, a merged full-flash image or a truncated download fails;
+  - the range the write really erases (the artifact rounded up to whole 4 KiB sectors, as esptool erases) starts at the slot, ends inside it, and touches neither the bootloader and partition-table area nor any other partition.
+  - Its report gives the write's `offset`, `length` and `erase_end`, and the pre-write read's SHA-256.
+- **`slot verify-write`** recomputes the plan, then passes only when `POSTWRITE` holds exactly the artifact at the slot, `0xFF` for the rest of the erased sectors, and `PREWRITE`'s bytes everywhere else. A failing region names its first differing address, never the bytes.
+- These protect the flashing operation, not what the installed firmware does when it runs.
 
 ### Firmware library commands (#6)
 
@@ -202,7 +245,7 @@ This follows the owner's script conventions:
 
 Reports never contain key material, channel names or secrets, contact data, message contents, or the names of unrecognised files. Tests assert that the fake secrets in the fixtures never appear in any output, as hex or base64.
 
-Per-file digests are computed for `compare` but never printed: a digest of a low-entropy file, such as prefs holding a PIN, could confirm a guess.
+Per-file digests are computed for `compare` but never printed: a digest of a low-entropy file, such as prefs holding a PIN, could confirm a guess. `verify --identity-source` compares the identity file's bytes in memory and computes no digest at all.
 
 ## What it understands
 

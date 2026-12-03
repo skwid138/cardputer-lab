@@ -6,7 +6,9 @@ LIB="$BATS_TEST_DIRNAME/../recovery.sh"
 FAKE_MAC="02:00:00:00:00:01"
 OTHER_MAC="02:00:00:00:00:02"
 SECURITY_DISABLED=$'Secure Boot: Disabled\nFlash Encryption: Disabled'
-GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{"label": "spiffs", "offset": "0x670000", "size": "0x180000"}]}}'
+GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs", "offset": "0x670000", "size": "0x180000"}]}}'
+# What the zsh stubs print: the standalone table rgate's standalone context requires (#47).
+ZSH_VERIFY='{"partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs"}]}}'
 GOOD_COMPARE='{"version": 1, "passed": false, "code_identical": true, "same_size": true, "boot_slot_identical": true}'
 
 setup() {
@@ -24,7 +26,18 @@ setup() {
   cp "$IMG" "$P/flash-current.bin"
   : >"$B/SHA256SUMS"
   ESP_READ_MAC_OUT=$(printf 'MAC:                %s\nMAC:                %s\n' "$FAKE_MAC" "$FAKE_MAC")
-  export B P IMG PORT
+  # The recovery session (#47) binds this backup for this phase; rgate needs it. Written
+  # literally here, independent of rbind (tested in rgate-session.bats).
+  BK="$BATS_TEST_TMPDIR/bk"
+  RPHASE=rehearsal
+  mkdir -m 700 "$BK"
+  cat >"$BK/recovery-session.json" <<JSON
+{"version": 1, "kind": "cardputer-lab recovery session", "created_utc": "20261203T000000Z",
+ "phase": "rehearsal", "device_mac": "$FAKE_MAC", "backup_dir": "$(realpath "$B")",
+ "image": "$(realpath "$IMG")", "image_sha256": "$(shasum -a 256 <"$IMG" | cut -d' ' -f1)",
+ "layout": "standalone"}
+JSON
+  export B P IMG PORT BK RPHASE
 
   esp() {
     echo "esp $*" >>"$CALLS"
@@ -201,9 +214,10 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 }
 
 @test "r2: a backup whose data partition is not spiffs at 0x670000 blocks the write" {
-  CARDLAB_VERIFY_JSON='{"partition_table": {"partitions": [{"label": "spiffs", "offset": "0x200000", "size": "0x180000"}]}}'
+  CARDLAB_VERIFY_JSON='{"partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs", "offset": "0x200000", "size": "0x180000"}]}}'
   run r2
   [ "$status" -ne 0 ]
+  [[ "$output" == *GATE-OK* ]]
   refute_written
 }
 
@@ -212,6 +226,97 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
   IMG="$B/short.bin"
   run r2extract
   [ "$status" -ne 0 ]
+}
+
+# --- Evidence of earlier runs (#42): set aside, never overwritten ---
+
+RGATE_FILES="mac-now.txt mac-now.txt.log security-now.txt verify-current.log backup-verify.json backup-verify.log session-now.json"
+
+history_dirs() { ls "$P/gate-history" 2>/dev/null; }
+
+@test "rgate: a second run keeps the first run's evidence byte for byte, and R1 still writes" {
+  run rgate
+  [ "$status" -eq 0 ]
+  mkdir "$BATS_TEST_TMPDIR/first"
+  for f in $RGATE_FILES; do cp "$P/$f" "$BATS_TEST_TMPDIR/first/$f"; done
+  CARDLAB_VERIFY_JSON='{"version": 1, "passed": true, "run": 2, "partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs"}]}}'
+  : >"$CALLS"
+  run r1
+  [ "$status" -eq 0 ]
+  grep -q 'write-flash' "$CALLS"
+  [ "$(history_dirs | wc -l | tr -d ' ')" = 1 ]
+  kept="$P/gate-history/$(history_dirs)"
+  [[ "$kept" == *-before-rgate ]]
+  [ "$(ls -ld "$kept" | cut -c1-10)" = "drwx------" ]
+  for f in $RGATE_FILES; do
+    cmp -s "$BATS_TEST_TMPDIR/first/$f" "$kept/$f"
+    [ -e "$P/$f" ]
+  done
+  [ "$(ls "$kept" | wc -l | tr -d ' ')" = 7 ]
+  grep -q '"run": 2' "$P/backup-verify.json"
+}
+
+@test "rgate and r2check: the runbook preamble's reports are kept, and R2 still writes" {
+  echo '{"preamble": "verify"}' >"$P/backup-verify.json"
+  echo '{"preamble": "compare"}' >"$P/compare.json"
+  run r2
+  [ "$status" -eq 0 ]
+  grep -q 'write-flash 0x670000' "$CALLS"
+  [ "$(history_dirs | sed 's/^.*-before-//' | sort | tr '\n' ' ')" = "r2check rgate " ]
+  grep -q preamble "$P/gate-history/"*-before-rgate/backup-verify.json
+  grep -q preamble "$P/gate-history/"*-before-r2check/compare.json
+  [ "$(grep -c preamble "$P/backup-verify.json" "$P/compare.json" | grep -c ':0$')" = 2 ]
+}
+
+@test "r2: the extracted partition and its dd log are never set aside, however often R2 runs" {
+  run r2
+  [ "$status" -eq 0 ]
+  run r2
+  [ "$status" -eq 0 ]
+  [ "$(ls -ld "$P/gate-history" | cut -c1-10)" = "drwx------" ]
+  [ "$(history_dirs | sed 's/^.*-before-//' | sort | tr '\n' ' ')" = "r2check rgate " ]
+  [ "$(find "$P/gate-history" -name backup-spiffs.bin -o -name dd.log | wc -l | tr -d ' ')" = 0 ]
+  [ -s "$P/backup-spiffs.bin" ]
+}
+
+@test "rgate: evidence that cannot be set aside blocks the write and stays in place" {
+  run rgate
+  [ "$status" -eq 0 ]
+  cp "$P/backup-verify.json" "$BATS_TEST_TMPDIR/verify-before"
+  touch "$P/gate-history"
+  mv() { echo "mv $*" >>"$CALLS"; return 1; } # nothing may be moved without a history folder
+  : >"$CALLS"
+  run r1
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing was written"* ]]
+  [ ! -s "$CALLS" ]
+  cmp -s "$BATS_TEST_TMPDIR/verify-before" "$P/backup-verify.json"
+}
+
+@test "rgate: a failed move blocks the write before the device is touched" {
+  run rgate
+  [ "$status" -eq 0 ]
+  mv() { return 1; }
+  : >"$CALLS"
+  run r1
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [ ! -s "$CALLS" ]
+}
+
+@test "r2check: compare evidence that cannot be set aside blocks the write" {
+  echo '{"preamble": "compare"}' >"$P/compare.json"
+  run rgate
+  [ "$status" -eq 0 ]
+  touch "$P/gate-history"
+  mv() { echo "mv $*" >>"$CALLS"; return 1; } # nothing may be moved without a history folder
+  : >"$CALLS"
+  run r2check
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [ ! -s "$CALLS" ]
+  grep -q preamble "$P/compare.json"
 }
 
 # --- zsh, the owner's interactive shell ---
@@ -223,7 +328,7 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
   fi
   cat >"$BATS_TEST_TMPDIR/run.zsh" <<EOF
 source "$LIB"
-B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null; BK="$BK"; RPHASE="$RPHASE"
 esp() {
   case "\$1" in
     read-mac) print "MAC:                \$ZSH_MAC"; print "MAC:                \$ZSH_MAC" ;;
@@ -232,7 +337,7 @@ esp() {
     write-flash) print WROTE ;;
   esac
 }
-cardlab() { print '{}'; return 0; }
+cardlab() { print '$ZSH_VERIFY'; return 0; }
 rgate && esp write-flash 0x0 "\$IMG"
 EOF
   run env ZSH_MAC="$FAKE_MAC" zsh -f "$BATS_TEST_TMPDIR/run.zsh"
@@ -241,4 +346,62 @@ EOF
   run env ZSH_MAC="$OTHER_MAC" zsh -f "$BATS_TEST_TMPDIR/run.zsh"
   [ "$status" -ne 0 ]
   [[ "$output" != *WROTE* ]]
+}
+
+@test "zsh: a second gate run keeps the first run's evidence and still writes" {
+  if ! command -v zsh >/dev/null; then
+    [ -z "${REQUIRE_ZSH-}" ] || { echo "zsh is required in CI" >&2; return 1; }
+    skip "zsh not installed"
+  fi
+  cat >"$BATS_TEST_TMPDIR/twice.zsh" <<EOF
+source "$LIB"
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null; BK="$BK"; RPHASE="$RPHASE"
+esp() {
+  case "\$1" in
+    read-mac) print "MAC:                $FAKE_MAC" ;;
+    get-security-info) print 'Secure Boot: Disabled'; print 'Flash Encryption: Disabled' ;;
+    verify-flash) return 0 ;;
+    write-flash) print WROTE ;;
+  esac
+}
+cardlab() { print "{\"run\": \$RUN, \"partition_table\": {\"partitions\": [{\"label\": \"spiffs\", \"type\": \"data\", \"subtype\": \"spiffs\"}]}}"; return 0; }
+RUN=1
+rgate || exit 1
+RUN=2
+rgate && esp write-flash 0x0 "\$IMG"
+EOF
+  run zsh -f "$BATS_TEST_TMPDIR/twice.zsh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *WROTE* ]]
+  [ "$(history_dirs | wc -l | tr -d ' ')" = 1 ]
+  grep -q '"run": 1' "$P/gate-history/$(history_dirs)/backup-verify.json"
+  grep -q '"run": 2' "$P/backup-verify.json"
+}
+
+@test "zsh: evidence that cannot be set aside blocks the write" {
+  if ! command -v zsh >/dev/null; then
+    [ -z "${REQUIRE_ZSH-}" ] || { echo "zsh is required in CI" >&2; return 1; }
+    skip "zsh not installed"
+  fi
+  cat >"$BATS_TEST_TMPDIR/blocked.zsh" <<EOF
+source "$LIB"
+B="$B"; P="$P"; IMG="$IMG"; PORT=/dev/null; BK="$BK"; RPHASE="$RPHASE"
+esp() {
+  case "\$1" in
+    read-mac) print "MAC:                $FAKE_MAC" ;;
+    get-security-info) print 'Secure Boot: Disabled'; print 'Flash Encryption: Disabled' ;;
+    verify-flash) return 0 ;;
+    write-flash) print WROTE ;;
+  esac
+}
+cardlab() { print '$ZSH_VERIFY'; return 0; }
+rgate || exit 1
+touch "\$P/gate-history"
+rgate && esp write-flash 0x0 "\$IMG"
+EOF
+  run zsh -f "$BATS_TEST_TMPDIR/blocked.zsh"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *WROTE* ]]
+  [[ "$output" == *"nothing was written"* ]]
+  [ -s "$P/backup-verify.json" ]
 }
