@@ -300,6 +300,10 @@ rgate
 - **The `compare` summary lists what the restore will change.**
   - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
   - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
+- **Each gate run's records stay separate.**
+  - `rgate`, `r2check` and `pgate` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, reports and `part-offset.txt`. Those names always hold the latest run.
+  - Before a run writes anything, the files an earlier run left are moved into a new folder, `$P/gate-history/<UTC time>-before-<gate>/`. That includes the `backup-verify.json` and `compare.json` written above. Re-running a gate therefore never overwrites earlier evidence.
+  - If those files can't be moved, the gate stops before it touches the device.
 
 **R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds.
 
