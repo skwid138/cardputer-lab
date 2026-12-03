@@ -1,0 +1,100 @@
+[
+ {
+  "seed": 11,
+  "run": 2975,
+  "verdict": "INV3:writes-of-B-only-in-unreadable-generation",
+  "extra": {
+   "erase_first": true
+  },
+  "mitigation": "erase_first",
+  "mechanism": {
+   "faults": 3,
+   "leak_read": false,
+   "overerase": 0,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 0
+  },
+  "minimized": [
+   "('crash', 'L', {}, 'B', False, False, 'erase-lra3', 22, 'torn-prim0:preprog', ('g', 'B0'), None)",
+   "('crash', 'O', {}, 'B', False, False, 'gc-lra3', 16, 'torn-prim0:preprog', None, 'all')",
+   "('crash', 'O', {}, 'B', False, False, 'prog-lra7:ACTIVEA->', 21, 'torn-prim0:weak2', None, None)"
+  ]
+ },
+ {
+  "seed": 11,
+  "run": 3501,
+  "verdict": "INV3:writes-of-B-only-in-unreadable-generation",
+  "extra": {
+   "erase_first": true
+  },
+  "mitigation": "erase_first",
+  "mechanism": {
+   "faults": 2,
+   "leak_read": false,
+   "overerase": 1,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 0
+  },
+  "minimized": [
+   "('crash', 'L', {}, 'B', False, False, 'erase-lra3', 22, 'crash-before', ('g', 'B0'), None)",
+   "('crash', 'L', {}, 'B', False, False, 'gc-lra3', 16, 'torn-prim0:overerase', None, 'all')",
+   "('session', 'O', {}, 'B', False, False)"
+  ]
+ },
+ {
+  "seed": 11,
+  "run": 8076,
+  "verdict": "INV3:writes-of-A-only-in-unreadable-generation",
+  "extra": {
+   "erase_first": true
+  },
+  "mitigation": "erase_first",
+  "mechanism": {
+   "faults": 4,
+   "leak_read": false,
+   "overerase": 1,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 0
+  },
+  "minimized": [
+   "('use', 'A', {})",
+   "('crash', 'L', {}, 'B', False, False, 'magic:=00', 11, 'torn-prim0:bits', None, None)",
+   "('crash', 'O', {}, 'B', False, False, 'prog-lra3:STAGINGA->B', 16, 'torn-prim0:prefix', None, None)",
+   "('session', 'O', {}, 'B', False, False)",
+   "('use', 'B', {})",
+   "('session', 'L', {}, 'A', False, False)",
+   "('crash', 'L', {}, 'A', False, False, 'erase-lra1', 17, 'torn-prim0:overerase', ('g', 2), None)",
+   "('crash', 'O', {}, 'A', False, False, 'gc-lra1', 16, 'crash-before', None, 'all')",
+   "('session', 'L', {}, 'A', False, False)"
+  ]
+ },
+ {
+  "seed": 11,
+  "run": 18116,
+  "verdict": "INV3:writes-of-B-only-in-an-unlisted-file",
+  "extra": {
+   "erase_first": true
+  },
+  "mitigation": "erase_first",
+  "mechanism": {
+   "faults": 3,
+   "leak_read": false,
+   "overerase": 0,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 1
+  },
+  "minimized": [
+   "('use', 'A', {})",
+   "('session', 'L', {}, 'B', False, False)",
+   "('crash', 'L', {}, 'B', False, False, 'body0:=B', 13, 'torn-prim0:weak2', None, None)",
+   "('session', 'L', {}, 'B', False, True)",
+   "('crash', 'L', {}, 'B', False, False, 'prog-lra6:ACTIVEB->', 18, 'cut-before-prim1', ('g', 'B0'), None)",
+   "('crash', 'O', {}, 'B', False, False, 'gc-lra6', 16, 'crash-before', None, 'last')",
+   "('session', 'O', {}, 'B', False, False)"
+  ]
+ }
+]

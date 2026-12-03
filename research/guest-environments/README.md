@@ -20,7 +20,13 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `models/deep_runs.py` | The slower runs behind the findings' results table (about two minutes) |
 | `models/premise_r_runs.py` | The slower runs behind [designing out premise R](#designing-out-premise-r-g1c) (about seven minutes) |
 | `models/slot_study.py` | The runs behind the [G1c slot study](#g1c-slot-study-owner-adopted-baseline-8-slots) (about fourteen minutes) |
-| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 7 s), run in CI |
+| `models/preferred_config.py` | The runs behind the [preferred research configuration](#preferred-research-configuration-8--1-reserve-rotation-historical-baseline) (about fifteen minutes) |
+| `models/endurance_model.py` | Full-system flash endurance: per-sector erase rates by workload and staging policy (about 1 s). Findings, provenance and limitations: [`docs/research/flash-endurance.md`](../../docs/research/flash-endurance.md); tests `tests/test_endurance_model.py`; output `results/endurance.txt`. `models/endurance_candidates.py` (2026-12-02) reruns it with the premise-B record-store candidates from `results/record-patterns.json` (measured on PR #36's byte harness); tests `tests/test_endurance_candidates.py`; output `results/endurance-candidates.txt` |
+| `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 8 s), run in CI |
+| `harness/` | [Byte-level fault harness](#byte-level-fault-harness-track-c-2026-12-02): synthetic NOR flash and SD store, a byte-level rendering of P with G1c, differential checks against `txn_model.py`, and `searches.py` (about twelve minutes) |
+| `tests/test_byte_harness.py` | The harness's counterexample witnesses and mitigations as fast regression checks (about 2 s), run in CI |
+| `supplemental/` | [2026-12-02 supplemental research](supplemental/README.md) on the harness: premise-B variants, finding-8 mitigations, F1 + dedup, observability checks. Variant harnesses kept as patches, rebuilt by `materialize.py` |
+| `tests/test_supplemental.py` | Rebuilds each supplemental track and replays its decisive counterexamples and costs (about 2 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
 ## Provenance
@@ -29,20 +35,21 @@ These are the host-side models behind the guest-environment research for M5Launc
 |---|---|
 | Research date | 2026-12-01 (B8 v3 review, issue #9) |
 | Written by | The lab's agent, for the owner. The docstring's `.project-plans/research/…` path is the local, git-ignored research note; its durable findings are in `docs/research/` |
-| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). G1c runs and the byte-identity checks: CPython 3.12.15 (`uv run --no-project --python 3.12`). Slot study and its byte-identity checks: CPython 3.15.2. Standard library only |
-| Determinism | The exhaustive search order doesn't depend on hash order. Random runs use fixed seeds (`random_runs(seed=1)` in the CLI). Repeated runs and both Python versions gave identical output |
+| Python | Originally run with CPython 3.15.2. Re-run 2026-12-01 with CPython 3.12.12: byte-identical output (`--suite baseline --depth 3`, and `crypto_model.py`). G1c runs and the byte-identity checks: CPython 3.12.15 (`uv run --no-project --python 3.12`). Slot study and its byte-identity checks: CPython 3.15.2. Preferred configuration (2026-12-01) and its byte-identity checks: CPython 3.15.2; regression tests also under CPython 3.12.15 via uv 0.13.10 (`--offline`), as in CI. Standard library only |
+| Determinism | The exhaustive search order doesn't depend on hash order. Random runs use fixed seeds (`random_runs(seed=1)` in the CLI; `seed=7` in `deep_runs.py`, `premise_r_runs.py`, `slot_study.py` and `preferred_config.py`). Repeated runs and both Python versions gave identical output |
 
 ### Original files and hashes
 
-| File | Original SHA-256 (research cache) | Tracked baseline | After hardening (#27) | After G1c (#30) | Tracked now (after the slot study) |
-|---|---|---|---|---|---|
-| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` | `7fc1431e693f56dbd1e8b5f4bfc9f73110f86955971823dfc15706f8b75efcfd` | `bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf` |
-| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) | unchanged | unchanged |
-| `premise_r_runs.py` | — (new) | — | — | `ccc9da21f6b0cfcff8bff3e8beffa47f0354b0bdd3fa73b30efa3b03226ef9dc` | unchanged |
-| `slot_study.py` | — (new) | — | — | — | `2b0f9fa95098b95f3fbbb9c84a7b4a4d502adb3a3f6369acb46f43ca48130914` |
+| File | Original SHA-256 (research cache) | Tracked baseline | After hardening (#27) | After G1c (#30) | After the slot study (#31) | Tracked now (after the preferred configuration) |
+|---|---|---|---|---|---|---|
+| `txn_model.py` | `716032a53d3f0931900b29f1e8576e8a4380b03fcb8cb4558d955843bd157da2` | identical | `c727e49e945b0b708e1f3bdd8b40a6ddcfee2583d6295e3b6e2a4c369bc6cf44` | `7fc1431e693f56dbd1e8b5f4bfc9f73110f86955971823dfc15706f8b75efcfd` | `bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf` | `1247d29971801f984550afafd4adb78f2fb9a43b908f7ffab7ad70f600a55a84` |
+| `crypto_model.py` | `9ced170a0c2366539414184779643feb6b1c991f00bf244a41b5355b1f4dfc13` | identical | `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0` (docstring only) | unchanged | unchanged | unchanged |
+| `premise_r_runs.py` | — (new) | — | — | `ccc9da21f6b0cfcff8bff3e8beffa47f0354b0bdd3fa73b30efa3b03226ef9dc` | unchanged | unchanged |
+| `slot_study.py` | — (new) | — | — | — | `2b0f9fa95098b95f3fbbb9c84a7b4a4d502adb3a3f6369acb46f43ca48130914` | unchanged |
+| `preferred_config.py` | — (new) | — | — | — | — | `334e79a19b94661b20b5867090ed4aa7c125143fd8e7fbe248820d99c73f6cd2` |
 
 - **Privacy review before committing:** no keys, MACs, device data, image digests, private folder names or absolute paths. The only path is the repo-relative reference to the local note. **No sanitization was needed.**
-- **Later commits** change `txn_model.py` (hardening, then G1c); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get any earlier revision back: the baseline is the commit that added this README. G1c's defaults keep every earlier result reproducible from the current model.
+- **Later commits** change `txn_model.py` (hardening, G1c, the slot study, then the preferred configuration); see [Changes since the baseline](#changes-since-the-baseline). Use git history to get any earlier revision back: the baseline is the commit that added this README. G1c's defaults keep every earlier result reproducible from the current model.
 
 ### Upstream revisions the models abstract
 
@@ -69,7 +76,9 @@ python3 -I crypto_model.py
   - `python3 -I deep_runs.py > ../results/deep-runs.txt` (about two minutes; timings go to stderr);
   - `python3 -I premise_r_runs.py > ../results/premise-r-runs.txt` (about seven minutes; timings go to stderr);
   - `python3 -I slot_study.py > ../results/slot-study.txt` (about fourteen minutes; timings go to stderr);
-  - `python3 -I crypto_model.py > ../results/crypto.txt`.
+  - `python3 -I preferred_config.py > ../results/preferred-config.txt` (about fifteen minutes; timings go to stderr);
+  - `python3 -I crypto_model.py > ../results/crypto.txt`;
+  - from `harness/`: `python3 -I searches.py > ../results/byte-harness.txt` (about twelve minutes; timings go to stderr).
 - Suites are `baseline`, `keyboot`, `mutants`, `hardening`, `livelock` and `random`.
 - **Regression checks,** from the repository root: `python3 -m unittest discover -s research/guest-environments/tests -v`.
 - `--depth` is the number of injected faults for the exhaustive searches.
@@ -88,7 +97,7 @@ python3 -I crypto_model.py
    - partition-table writes and class changes;
    - full-image restore (covered only by the crypto model);
    - Launcher's own `nvs` writes;
-   - marginal cells in data blocks;
+   - marginal cells in data blocks (now covered by the [byte-level harness](#byte-level-fault-harness-track-c-2026-12-02));
    - concurrency.
 2. **The physics is assumed, not measured.** "Marginal" programs (cells that read differently from boot to boot) are an adversarial assumption [I].
 3. **The 2026-12-01 independent review raised four items:**
@@ -247,6 +256,8 @@ The magic byte was already modelled without premise R: its torn outcomes are adv
 3. a torn record reads invalid or as its intended content (CRC), never as other valid content;
 4. each slot is its own erase unit.
 
+*Implicit, identified 2026-12-02:* a slot that reads blank holds no record (**premise B**). `scrub_others()`, `collect()` and `blank_slot()` test `s.lra[i] is not None`, the true contents, so every G1c result in this README assumes it. It fails in the byte-level model; see [premise B](../../docs/research/guest-environments.md#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02) in the findings.
+
 **Results** (`results/premise-r-runs.txt`):
 
 | Configuration | Faults | Safety (INV1–4, INVR) | Stops |
@@ -341,6 +352,7 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
   - erasing the oldest record to make room (mutant `reclaim_valid`, killed);
   - writing back an old copy of the record store.
 - **If the reserve is used up,** the device stays in the checked stopped state. The only remaining path is outside the protocol: a host full-image restore, an explicit owner decision that can lose writes made since that image.
+- The combination with rotation, interrupted reserve writes, re-arming and the no-reserve state are modelled in the [preferred configuration](#preferred-research-configuration-8--1-reserve-rotation-historical-baseline) section below.
 
 **Log-structured packing** (`per_sector=E`: K sectors of E record entries; ordered by log position):
 - **Correlated faults are modelled explicitly:**
@@ -390,7 +402,8 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
 3. A torn record reads invalid, or as its intended content; never as different valid content (CRC acceptance).
 4. Each slot is its own erase unit and its own failure domain.
 5. With packing: log order survives torn entries.
-6. P's other assumptions still apply: faults happen only between Launcher's flash operations; SD durability; the symbolic crypto model.
+6. *Implicit, identified 2026-12-02:* a slot (or, with packing, an entry) that reads blank holds no record (premise B, above).
+7. P's other assumptions still apply: faults happen only between Launcher's flash operations; SD durability; the symbolic crypto model.
 
 **What these model results do not establish:**
 - physical flash-write durability (premise 1 is assumed, not measured);
@@ -420,6 +433,83 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
 - no owner branch in `explore()`, or the owner session not marked as one;
 - `random_runs()` never confirming;
 - no `reread` choice in `resolutions()`.
+
+### Preferred research configuration (8 + 1 reserve, rotation): historical baseline
+
+**Owner decision, 2026-12-01:** protocol G1c (firm by copy, never re-program a record); **8** independently erasable automatic record slots; **1** owner-confirmed reserve slot; **rotating** allocation across the 8; sector packing kept as a non-default alternative. That is 36 KiB at one 4 KiB erase sector per slot. It is a research baseline, not a production flash layout; a production implementation needs a separate design and implementation authorization.
+
+**Status (2026-12-02): historical baseline.** This was an approved research baseline, never a production architecture, and no production record-store configuration has been chosen. Every result in this section rests on **premise B**: `scrub_others()`, `collect()` and `blank_slot()` decide on a slot's true contents (`s.lra[i] is not None`), so the model assumes that a slot that reads blank holds no record. In the byte-level model a blank-reading slot can later read valid, and G1c with a rule that decides from reads loses writes at 4 faults. The model, `preferred_config.py` and `results/preferred-config.txt` are unchanged and remain reproducible; read them as results under that original fault model. Counterexample, consequences and candidate mitigations: [premise B](../../docs/research/guest-environments.md#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02) in the findings.
+
+**Why a separate study.** The slot study ran rotation and the reserve separately: `pick='next'` at 3 and 4 slots, and `reserve` with `pick='first'` at 2 + 2, 3 + 1, and in random runs at 8 + 1. It reached owner checkpoints only with 2–3 automatic slots. Nothing ran `Cfg(slots=8, reserve=1, pick='next')`, and the reserve's behaviour after an interrupted reserve write, after a successful recovery, and with no reserve left was described in prose rather than checked. `models/preferred_config.py` checks it; output in `results/preferred-config.txt`.
+
+**Model changes** (defaults unchanged):
+- **`blank_slot()`:** an owner-confirmed session appends into a reserve slot **only when no ordinary slot is blank**. Found by combining the two variants: under rotation, "the next blank slot after the authoritative one" could be the reserve even after the session's own scrub had freed an ordinary slot. Safety was unaffected, but it spent the reserve needlessly. With `pick='first'` the order was already ordinary-first, so no earlier result changes.
+- **`explore(s0=, mode=)`:** start the exhaustive search from a given state, booted by Launcher (`'L'`) or by any reset (`'O'`, as after a fault). It searches out of a full store without first spending the 7 faults that fill it, which is beyond exhaustive reach at 8 slots.
+- **Earlier results reproduce byte-for-byte** with the changed model (CPython 3.15.2): `--suite all --depth 4`, `deep_runs.py`, `premise_r_runs.py` and `slot_study.py`. All four were first re-run with the unchanged model too, to check PR #31's outputs: identical.
+
+**Provenance:**
+- Run 2026-12-01 with CPython 3.15.2, standard library only, from `models/`: `python3 -I preferred_config.py > ../results/preferred-config.txt`. Deterministic: exhaustive DFS plus random runs with `seed=7`. Wall time 942 s on the author's machine, alongside other model runs; per-section timings go to stderr.
+- SHA-256: `preferred_config.py` `334e79a19b94661b20b5867090ed4aa7c125143fd8e7fbe248820d99c73f6cd2`; `txn_model.py` `1247d29971801f984550afafd4adb78f2fb9a43b908f7ffab7ad70f600a55a84`; output `results/preferred-config.txt` `3b5b0a9bfeb3d0c8ebaa1aa977685f138f14f93ecd8f275a0c69cb0a91130614`.
+- Upstream revisions and datasheet: as for the rest of the models (tables above; GD25Q64C Rev 3.0 for the endurance and timing figures).
+
+**Results** [model; premise R dropped throughout; "conservative" adds torn record erases and one unreadable generation]:
+
+| Check | Result |
+|---|---|
+| Exhaustive from a fresh store, marginal programs, to 6 faults | 270,446 nodes; **no safety violations**; no stop |
+| Exhaustive, conservative, to 5 faults | 571,791 nodes; **no safety violations**; no stop |
+| 100k random storms, ≤ 12 faults, 4 intents, seed 7, conservative | 80,563 ok; 10,067 and 9,370 safe refusals (SD absent, target unreadable); **0 not converged, 0 owner confirmations** |
+| 2 + 1 and 3 + 1, rotation, conservative, exhaustive to 4 faults | 332,314 / 218,677 nodes; **no safety violations**; owner checkpoints reached; first unresolved stop at **2 / 3 faults = S + V − 1** |
+| Out of a full 8 + 1 store (7 torn copies), any reset: to 2 more faults; conservative, to 1 | 181,936 / 31,734 nodes; **no safety violations**; an unresolved stop after 1 more fault |
+| Out of a full 2 + 1 / 3 + 1 store, conservative, any reset, to 3 more faults | 124,748 / 211,034 nodes; **no safety violations** |
+| Constructive witness at 8 + 1 | 7 torn copies stop the automatic protocol; a torn reserve copy that reads valid leaves both sessions stopped: **8 = S + V − 1 faults** |
+| Livelock (power cut every k operations) | k ≥ 6, unchanged |
+
+- **The exact bound 8 at this size is inferred** [I]: exhaustive search excludes any stop below 7 faults (to 6), witnesses reach 7 (a checkpoint) and 8 (unresolved), and the small analogues match S + V − 1 exhaustively.
+- **Modelled erase frequency** (48 uninterrupted switches): 0.75 erases per switch on each of the 8 ordinary sectors, **0** on the reserve (8 + 1 first blank: 3.00 on two sectors). An owner recovery adds 2 reserve erases (before its program, and the cleanup that re-arms it). In the same model each switch also issues, outside the record store: 1 erase of the guest slot's sector 0 and 1 program of it, 1 rewrite of each image unit, of `data` and of `nvs`, 2 magic-byte programs and 0.98 SD captures. These are counts of modelled operations, not endurance.
+- **Recovery cost, the same as in the slot study:** after one interruption anywhere in a switch (conservative), 1 session, ≤ 7 record erases, 3 programs, 18 flash operations; the worst cleanup before a stop (after S − 2 torn copies) erases 8 record sectors, none of them the reserve.
+
+**The reserve, question by question** [model]:
+
+1. **Initiation.** A full store (7 torn copies that read valid, enable pending) stops the automatic session with no flash operation and the state unchanged; every later boot (all resets, all reads) is checked safe. Over all 256 reads of that state, the next session stops in only 1; it continues after scrubbing a copy that reads invalid in 127 and finds the device stable in 128. The owner-confirmed session then runs `erase-lra8 prog-lra8 gc-lra0 … gc-lra7 magic:=E9` and leaves only the reserve holding a record.
+2. **Interrupted reserve write** (torn erases modelled; next boot with every torn record reading valid):
+
+   | Interrupted at | Next boot |
+   |---|---|
+   | `erase-lra8` (crash or torn); `prog-lra8` crash before, or torn so the copy reads invalid | automatic stop; the owner may confirm again |
+   | `prog-lra8` torn so the copy reads valid | unresolved: both sessions stop, writing nothing |
+   | `gc-lra0` (crash before, or torn): copy complete, no cleanup erase finished | unresolved |
+   | `gc-lra1` onwards, `magic:=E9` | automatic sessions continue |
+
+   Every boot from every one of these states is safe.
+3. **Re-arming.** No separate step: the next completed record program's cleanup erases the reserve. On the next switch: `erase-lra0 prog-lra0:LEAVINGB->A gc-lra8`. Until then a storm that fills all 8 ordinary slots (8 torn records) leaves both sessions stopped with no reserve left: still 8 faults, but with no usable checkpoint before the last. From the recovered state of the small analogues, the first unresolved stop is at S faults (2 + 1: 2; 3 + 1: 3). Re-arming inside the owner session is not modelled.
+4. **No usable reserve.** Both sessions stop with no flash operation, and every boot is checked safe. Over all 512 reads of the consumed store, the next session continues in 510; in 1 the reserve's torn copy reads invalid, is scrubbed, and the owner may confirm again; in 1 it stays stopped. Beyond that only a host full-image restore remains, outside the protocol and not modelled.
+
+**Regression tests** (`PreferredConfiguration`, 8 tests, about 1.3 s; the suite goes from 50 to 58):
+- rotation spreads erases evenly over the 8 ordinary slots (6 each over 8 switches) and never erases the reserve;
+- initiation: a full store stops with no write, every boot is safe, only the owner-confirmed session uses the reserve, with the exact operations above;
+- an owner session takes an ordinary slot its own scrub freed and keeps the reserve (the fix);
+- every crash point and torn outcome of the reserve write, classified as in the table, every boot safe, and a stopped owner session writes nothing;
+- re-arming by the next switch's cleanup;
+- no usable reserve, reached both ways (consumed reserve; a storm before re-arming): both sessions stop with no write, every boot is safe, and the stop clears when a torn copy later reads invalid, including the reserve's own;
+- 2 + 1 and 3 + 1 with rotation and torn erases, exhaustive to S faults: owner checkpoints reached, no safety violations, first unresolved stop at exactly S + V − 1;
+- out of a full 3 + 1 store, conservative, any reset: with no further fault the owner resolves every stop; one more fault can leave an unresolved stop; no safety violations; starting with any reset explores more than starting in Launcher.
+
+**Targeted mutation checks** (scratch copies, full suite): **8 of 8 killed**:
+- the pre-fix owner rule (reserve first under rotation);
+- automatic sessions allowed into the reserve;
+- the owner session never falling back to the reserve;
+- `explore()` ignoring `s0`; ignoring `mode`;
+- cleanup never erasing the reserve (no re-arm);
+- scrub never touching the reserve;
+- rotation off.
+
+**Limits:**
+- G1c's premises still apply unchanged (see [What G1c still requires](#g1c-slot-study-owner-adopted-baseline-8-slots)); none is established by these runs.
+- **Premise B** (identified 2026-12-02) is assumed throughout: cleanup decides on true slot contents. Without it, G1c with a read-only rule loses writes at 4 faults, and the candidate fixes change the wear figures above (F1 at 8 + 1: 1.625 on the hottest ordinary slot and 1.0 on the reserve). Neither the reserve questions nor the 8-fault worst case have been re-checked with any fix. See the status note at the top of this section.
+- The owner's investigation, the confirmation UI and its authentication are not modelled. Owner-confirmed sessions are interrupted like any other, so no result depends on the investigation succeeding, and none shows recovery from a hardware fault outside the premises.
+- After a stop that a Launcher session reached by scrubbing, a guest boot is checked (`check_stopped()`) but the sessions after it are not explored; the searches that start out of a full store with any reset cover the main case.
+- Faults still land only between Launcher's flash operations.
 
 ### Review item 3: SD durability (assumption kept, not modelled)
 
@@ -468,3 +558,141 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
   It also lists what a real design needs. The model's output is unchanged.
 - **Tracked SHA-256 after this change:** `27ec01ee83563aff118c1fec09f42298188d7bab9ad3d5772ec2d1439600f2e0`. The original was `9ced170a…fc13`; the only difference is the docstring.
 
+## Byte-level fault harness (track C, 2026-12-02)
+
+A host-side, stdlib-only research prototype under [`harness/`](harness/). It is **not** product code, not a mandated implementation, and never a `cardlab` dependency. Every result below is **[model]**: a statement about the protocol as rendered at byte level under the named fault assumptions, not about silicon, an SD card, or this board's flash.
+
+### Why it adds value
+
+`txn_model.py` makes some decisions from state an implementation cannot observe:
+- `scrub_others()`, `collect()` and `blank_slot()` test `s.lra[i] is not None`, the slot's true contents, while code can only read it;
+- `leave_P()` re-disables only if `ctx.s.magic != '00'` (true state, including a marginal magic);
+- `stage_P()` skips sector 0 or a unit on true identity;
+- marginal cells are all-or-nothing and exist only in records and the magic byte; data units are never marginal ([Limitations](#limitations) item 1); SD commits are atomic.
+
+The harness renders the same protocol so that **every decision reads bytes**. Each place where the abstract model peeks becomes a named `Policy` choice: `'oracle'` reproduces the abstract model (for differential testing), the others are implementable rules. The protocol is ported from `txn_model.py` with the same op names; the reserve rule follows PR #33 (an owner session uses the reserve only when no ordinary slot is blank; identical to `main` for the first-blank configurations compared here).
+
+### What is modelled (each fault an explicit, named assumption)
+
+| Layer | Model | Labels |
+|---|---|---|
+| Flash (`nor.py`) | Sparse 8 MiB NOR, 4 KiB erase sectors, AND-only programs in transactions of at most 64 B that never cross a 256 B page (ESP-IDF, see [review item 1](#review-item-1-in-place-re-programming-and-record-slot-erases)); cells carry charge 0–4, so interrupted operations leave weak cells; optional 8 MiB backing file in a temporary directory | [I] semantics |
+| Interrupted program | `prefix`, `bits` (a torn byte), `weak1`–`weak3` (cells part-charged) | [I] |
+| Interrupted erase | `weak1`–`weak3` (looks erased at one threshold, old content at another), `partial`, `zero`, and from Renesas AN500 §6.2: `preprog` (pre-program cut: "some cells programmed, some erased") and `overerase` (may "appear fully erased") | [I]; AN500 is [V vendor, generic NOR] |
+| BITLINE (optional) | While a sector holds over-erased cells, a programmed 0 elsewhere in its physical block may read as 1, until that sector is erased to completion (AN500 §6.2, "very low probability"; physical blocks "typically 1 to 8 Mbit", usually not in datasheets) | [V vendor statement]; no data for the GD25Q64-class part [HW] |
+| Reads | R-CORR: one threshold per sector per boot, lowest or highest (the abstract "marginal" lifted to bytes); R-THRESH: any threshold (nested, physical); R-BIT: the per-bit pattern "the magic reads 0xE9, the rest reads old" | [I], increasingly adversarial |
+| SD (`sdcard.py`) | SD-ABSENT; SD-TORN (truncated file); SD-REVERT (synced, read-back writes of the interrupted session revert at the power cut); SD-ROT (`gen_rot`) | SD-REVERT is [S by analogy, SSD/MLC sources] |
+| Process | Power cut before any operation, between an erase and its program, between program transactions, or inside one primitive under each fault model; then every reset class and read resolution | — |
+
+AN500 Rev.A1 (2024-02-13), <https://www.renesas.com/en/document/apn/nor-flash-memory-erase-operation>, PDF SHA-256 `2a85a4ef710efbf15e9467f4dfb5dae27eb67547725b2d1d6ee508fabbf48102`, read 2026-12-02 (text extracted locally; same file as the track-F note). The relevant statements: §1 three phases (pre-program, erase, recovery); §6.1 an asynchronous interruption leaves bits "Programmed, Erased, or Over-erased"; §6.2 cases a–c, "may appear fully erased, BUT … may not have a sufficient erase margin or be over-erased", over-erased bits leak on the shared bitline, "very low probability that certain cells in the surrounding physical block may be read incorrectly", a stored "0" can be "read / detected as '1'"; §6.3 flag the start of an erase, remember its address, restart it after reset.
+
+### Differential check against `txn_model.py`
+
+With `'oracle'` decisions, the abstract fault profile, and records programmed in one transaction (so a torn record is the abstract all-or-nothing marginal record):
+- **Uninterrupted traces are identical** to `txn_model.py` (op names and statuses, six switches; 3 slots, 8 rotating, 8 + 1);
+- **Exhaustive verdicts agree**: the same outcome kinds at depth 3 (3 slots), depth 2 (conservative profile; 4 rotating slots), and identical `STUCK:wait:no-blank-record-slot` counts. Node and `converged` counts differ by design: the byte model has more crash points per operation;
+- **Erase costs reproduce the slot study** (6 record erases per switch; hottest sector 0.75 rotating, 3.00 first-blank, 8 slots).
+
+### Findings
+
+| # | Class | Faults | Assumption it needs | Witness test (`tests/test_byte_harness.py`) | Mitigation, and its result [model] |
+|---|---|---|---|---|---|
+| 1 | **Premise B: a record slot that reads blank can later read valid.** Under the README's stated rule "erase every non-blank slot that fails its CRC", a marginal copy that reads 0xFF escapes scrub and cleanup; its seq later exceeds the commit, a later boot regresses to a stale STAGING, and Launcher re-stages over B's writes (`INV3:lost-writes-of-B`) | 4 (3 and 4 slots, 4 and 8 rotating) | R-CORR marginal record (the abstract model's own), one-transaction records | `PremiseB.test_witness_a_blank_reading_copy_outranks_the_commit` | **F1** (track A: before the first append, erase every non-authoritative slot that does not read valid, *including blank-looking ones*) and **gc-all** (cleanup erases every other slot): clean to 4 faults (F1 also with 8 rotating slots, and to 3 faults under the AN500 erase faults); `PremiseB.test_f1_gc_all_and_the_oracle_rule_erase_the_hidden_copy`. Cost: 14 / 13 record erases per switch instead of 6; hottest rotating sector 1.62 / 1.50 erases per switch instead of 0.75 (about 62k / 67k switches to 100k cycles instead of 133k; 0.7 s typical, 4.2 s worst record-store time). *2026-12-02:* these are 8 + 1 figures; F1 also erases the idle reserve every session; F1 + dedup needs 11 ([qualifications](#supplemental-research-2026-12-02-assumptions-qualifications-and-remaining-counterexamples)) |
+| 1a | Records written as **two transactions with the check word last** remove the torn-*program* source (no torn program state reads both blank and valid; `codec.torn_study`), but **not** the torn-*erase* source (weak and over-erased erases read blank or old) | — | — | `PremiseB.test_two_transaction_records_remove_the_torn_program_source_but_not_torn_erases` | With the natural rule, 3 slots: clean to **5 faults** in the abstract profile (961,434 nodes, 632 s), and to 4 under R-THRESH with 1–3-level erase faults (276,087 nodes, 180 s); `searches.py --suite deep`. A bound, not a proof: torn erases still produce blank-then-valid slots. *Qualified 2026-12-02:* with an erase cut after one charge level a **5-fault counterexample** exists, so two-transaction records alone are not a premise-B fix ([qualifications](#supplemental-research-2026-12-02-assumptions-qualifications-and-remaining-counterexamples)) |
+| 2 | **P3's "read back, re-program until stable" skips the disable** when a marginal magic reads 0x00; on a later boot it reads 0xE9 and the outgoing guest boots under STAGING (`INV2`, then INV3) | 2 | R-CORR marginal magic (the abstract model's own) | `DisableReadBack.test_witness_read_check_lets_the_guest_run_under_staging` | Program 0x00 unconditionally (what `txn_model.py` effectively does by peeking): clean to 3 faults; `DisableReadBack.test_programming_0x00_unconditionally_firms_the_magic` |
+| 3 | **Verified-skip (G4) on marginal units.** A torn unit program that reads complete on one boot is skipped, the switch commits, and the guest runs on cells that read otherwise on another boot (`INV1w`, and hard `INV1` under the other read; random runs also reach `recovery:active-image-damaged`) | 1 | Marginal cells in data units (not modelled by `txn_model.py`) | `VerifiedSkipOnMarginalUnits.test_witness_content_skip_commits_over_a_marginal_unit` | Rewrite every unit on resume (`skip='never'`): clean to 2 faults, at the cost of a full re-stage per resumed session (worse livelock). **But it conflicts with G5′:** with one unreadable generation, the live units are the target's only readable copy, and a torn rewrite destroys them (INV3 at 2 faults; `RewriteOnResumeVersusG5Prime`). `txn_model.py` sidesteps this only by disabling G5′ under `noskip`, which is its killed `strict_source` mutant. **`g5_recapture`** (capture the live units as a new target generation and re-point STAGING before rewriting, the G3c pattern) is clean to 3 faults. A progress log written after each unit completes would keep the skip sound instead [I, not modelled] |
+| 4 | **AN500 BITLINE with all slots in one physical block.** One interrupted, over-erasing cleanup erase makes the solid authoritative record misread: the store reads empty (`STUCK:recovery:no-record`, owner needed), and the active guest boots while its own record misreads (`INV2m`, no protocol action) | 1 | AN500 §6.2 cross-block leakage | `An500Bitline.test_witness_one_fault_empties_the_store_for_that_boot` | **No INV1/INV3 found to depth 3** with G1c as specified. At 2 faults the **scrub erases the solid authoritative record** because it misreads as torn; in the witness the session re-writes the same decision and the active guest then boots with no readable record (`INV2 … record-none`). F1 does not change this. Slots one physical block apart: identical to no-BITLINE (`test_slots_in_separate_physical_blocks_are_not_victims`). Re-erasing blank-looking slots when the store reads abnormal (AN500 §6.3 without an intent flag): clears the leak in the witness and cuts `recovery:no-record` stops (`test_re_erasing_blank_looking_slots_clears_the_leak`); it cannot help when the over-erased slot reads non-blank |
+| 5 | **R-BIT sector-0 resurrection.** A torn erase of the outgoing image's sector 0 can read as that image intact with the magic as 0xE9 ("magic erased first"), so it boots under STAGING. Also with G1c's oracle decisions: it is a property of P's single-byte bootability switch, not of an implementation choice | 1 | Per-bit adversarial reads (R-BIT); never under R-CORR or R-THRESH | `BitwiseMagicResurrection.test_witness_the_outgoing_image_boots_under_staging` | **kill_hash**: at P3, also clear the first byte of the appended SHA-256, which lives in another sector: clean to 2 faults under R-BIT, and no new outcome kinds to 3 faults under the abstract profile (`test_a_second_kill_byte_in_the_hash_sector_keeps_it_invalid`) |
+| 6 | **SD-REVERT.** If the card reverts the interrupted session's synced, read-back writes, one power cut after staging began loses the outgoing environment's latest writes. A barrier alone is not enough: the revert also removes g′ from the manifest, and G3c only re-captures a listed generation | 1 | SD-REVERT [S by analogy] | `SdRevert.test_witness_one_power_cut_loses_the_outgoing_writes` | **sd_barrier** (never overwrite outgoing data in the session that captured it) **plus g3c_absent** (G3c also re-captures when g′ is missing and the live data is still wholly the outgoing environment's): clean to 3 faults; each alone fails at 1–2. `SdRevert.test_barrier_and_g3c_absent_recapture_before_any_overwrite`. Cost: one extra Launcher boot per switch that captures. *Qualified 2026-12-02:* the barrier is clean by construction (`SD.settle()` makes every SD write durable at the next session), and `g3c_absent` reads unit tags that real partitions do not have ([assumptions](#supplemental-research-2026-12-02-assumptions-qualifications-and-remaining-counterexamples)) |
+| 7 | **Negative result: premise 3 (CRC acceptance).** No modelled tear, and none of 20,000 seeded random tears, read as a *different* valid record with CRC32 (either init), or with a 16-bit sum; magic-only checking fails on every sample. An all-0x00 slot (pre-program fault) is rejected by the magic | — | — | `TornRecordAcceptance` | Keep magic + CRC32 |
+| 8 | **BITLINE fools the live-data checks (open).** With one unreadable generation, an interrupted, over-erasing *image-unit* erase leaks onto the outgoing environment's still-live `nvs` in the same physical block. G3c reads it as "already overwritten" and stages over the only readable copy (INV3). Found by the candidate rule set's random storms | 1 + one unreadable generation | AN500 BITLINE on the guest slot's block | `BitlineFoolsLiveDataChecks.test_witness_a_leak_makes_g3c_stage_over_the_only_copy` | **g3c_late** (G3c just before the first data unit, after the image erases have completed, as the hardening note already advised) closes this window (`test_g3c_after_the_image_units_recaptures_first`), but at 2 faults the same leak fools G5′ and a rollback overwrites the target's only copy (`byte-harness.txt`, suite `bitline-units`). **Unresolved [model]:** AN500 §6.3's remedy (an erase-intent flag kept outside the block, and re-erasing that sector first) or a fail-closed rule (never overwrite live data that reads garbage while no readable copy exists) are candidates, not modelled. *2026-12-02:* in a variant, `erase_first` closes both minimized witnesses and is clean to depth 3; not reviewed, not ported here ([qualifications](#supplemental-research-2026-12-02-assumptions-qualifications-and-remaining-counterexamples)) |
+
+**Agreement with track A** (independent: their scripts were not read or reused). The byte model reproduces the premise-B class from reads alone, at the same 4-fault bound for 3, 4 and 8 slots, and confirms that F1 removes it: clean to 4 faults with 3 slots and with 8 rotating slots, and to 3 faults under the AN500 erase faults. It adds two things track A's model cannot show: F1 does not help against BITLINE leakage (finding 4), and two-transaction records alone already remove the torn-*program* source of premise B, clean to 5 faults with the natural rule at no erase cost, but not the torn-*erase* source (finding 1a; qualified below).
+
+**Disagreements with the abstract model**, all from decisions it makes on ground truth:
+- G1c as researched relies on premise B. The README sentence "a real implementation erases every non-blank slot that fails its CRC" is not sufficient (finding 1);
+- the slot study's wear and time figures assume cleanup knows which slots hold something; an implementable sound rule roughly doubles record-store erases and halves rotating endurance (finding 1);
+- P3 must not be conditional on a read (finding 2); verified-skip is unsound once data cells can be marginal (finding 3);
+- the abstract SD model cannot express a generation that vanishes from the manifest (finding 6).
+
+### Candidate rule set (research only, not an approved design)
+
+Tested together in seeded random storms: 8 + 1 rotating slots, two-transaction records, F1, unconditional disable, `skip='never'` with `g5_recapture`, kill_hash, sd_barrier, g3c_absent, the `byte` fault set, one unreadable generation and one SD revert; 20,000 runs of at most 8 faults for each of R-CORR (seed 7), R-THRESH (seed 8) and AN500 + BITLINE with slots one physical block apart (seed 9). **Result: not clean.** INV3 ends 4 of 20,000 runs under R-CORR, 4 under R-THRESH, and 35 under AN500 + BITLINE. Re-running the same seeds with one SD fault class at a time:
+- **R-CORR is clean with SD-ROT alone and with SD-REVERT alone.** Its runs need both in one run: a revert undoes the re-capture made after a rot. That is a double SD media fault. Whether it counts as an accepted single-store loss, like `gen_rot=2` in the abstract model, is unresolved [?]; the harness's accounting forgets writes only for rot, not for revert.
+- **The AN500 runs need only one unreadable generation plus BITLINE on the guest slot's block** (finding 8, open).
+- *Corrected 2026-12-02:* **34** of the 35 AN500 runs are finding 8; **one** (run 8201) needs no BITLINE, only power cuts, an unreadable generation and an SD revert ([remaining counterexamples](#supplemental-research-2026-12-02-assumptions-qualifications-and-remaining-counterexamples)).
+
+- An earlier candidate without `g5_recapture` was **not** clean: those storms found the rewrite/G5′ conflict (finding 3), which the exhaustive search then reproduced at 2 faults.
+- Random runs found the 1- and 2-fault classes above when their mitigations were removed, but not the 4-fault premise-B witness. The targeted exhaustive searches carry the weight.
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-02 (track C of the overnight research session, issue #9) |
+| Python | CPython 3.15.2 for `results/byte-harness.txt`; the regression tests also pass under CPython 3.12.15 (CI). Standard library only |
+| Determinism | Exhaustive DFS in a fixed order; the visited set holds 64-bit hashes of states (a collision, probability about n²/2⁶⁴, would prune one node); random runs use fixed seeds (7, 8, 9; codec study seed 1) |
+| Commands | `cd research/guest-environments/harness && python3 -I searches.py > ../results/byte-harness.txt`; tests: `python3 -I -m unittest discover -s research/guest-environments/tests -v` |
+| Runtimes | `searches.py` about twelve minutes (741 s) on one core; `--suite deep` about fourteen minutes; regression tests about 2 s; exhaustive depth-4 runs 35–90 s each. Peak resident memory about 2 GB (the depth-5 run, before the visited set was hashed); lower since |
+| Abstract model compared | `txn_model.py` SHA-256 `bc07754dd7d7c00136f23c833d35d2d0f305fcd73c8ee869f66b103d0a897faf` (unchanged by this work) |
+
+| File | SHA-256 |
+|---|---|
+| `harness/nor.py` | `0c6558e7aae53f45c9ef075dedb07bb72887e19faf6f399a206cf335326dd69d` |
+| `harness/codec.py` | `7dc7ad58a060f7585c7a8b1668289639a6338c2139b5257a4be7f6a1d7eeff8a` |
+| `harness/sdcard.py` | `6b3b7cf69dd998a1b3008837ad1f769ad72ea988417fd324498694df2f35678e` |
+| `harness/system.py` | `3b3470f16a341dce52894da9669803fcf13c00e25e539e1d075f2cc63322aec0` |
+| `harness/differential.py` | `4091500cb442137b99bdcb9516707b079bbd7f29c75044e4842bd6572a2ef8ea` |
+| `harness/searches.py` | `6a496ba74844c7854764474dae305a9391916fa4ba30ab2a9352c40a5af1f382` |
+| `tests/test_byte_harness.py` | `317a7a3ff2ee128c793c9234c2e53ab3c903a13f18867872f670114bef5ea6f4` |
+| `results/byte-harness.txt` | `17769abddbddfbab823b88ecd6005b6292dd6644f94dc8ff856a7ce52632bb88` |
+
+**Targeted mutation checks of the harness** (scratch copies, `test_byte_harness.py`): 19 of 19 killed, after one test was added for the only survivor of the first round ("INV3 counts a marginal live copy"). Mutants: torn programs leave no weak cells; torn erases do nothing; a completed erase keeps the leak; the leak crosses physical blocks; F1 trusts blank-looking slots; gc-all trusts blank-looking slots; `disable='always'` reads back first; kill_hash dropped; g3c_absent ignored; recover_blank does not re-read; verified-skip never compares; INV1w dropped; INV3 counts a marginal live copy; the barrier never pauses; crash variants omit faults inside primitives; g5_recapture ignored; `source()` never reports G5′; g3c_late never re-verifies; no CRC check.
+
+### Limitations
+
+- **A second model, not a measurement.** Charge levels, thresholds, BITLINE and SD-REVERT are adversarial abstractions; their plausibility on this board is [HW] (track F's E2, E3 and E7).
+- **Bounds.** Exhaustive results hold to the stated depth only, mostly with 3 slots; 8-slot results come from depth-4 searches and random storms.
+- **Reductions.** Only the first 256 bytes of each sector are stored (the code never reads beyond them); one data unit and one `nvs` unit; two body blocks; leak reads use one fixed pattern (the first byte of every 16-byte line reads 0xFF); R-BIT explores one targeted pattern, not every per-bit read.
+- **Not covered:** residents and B1/B1′, weak validation, design D, packing, re-read scrub, FAT internals, partition-table writes, guest-side crash consistency, the progress-log idea in finding 3, and an erase-intent flag (AN500 §6.3) stored outside the record block.
+
+### Supplemental research (2026-12-02): assumptions, qualifications and remaining counterexamples
+
+A same-day review re-examined this harness after premise B was found. Its scripts, variant patches and representative outputs are in [`supplemental/`](supplemental/README.md), and `tests/test_supplemental.py` replays the decisive cases in CI. **Nothing here validates an architecture, chooses a record-store configuration, or replaces a finding above**: the findings table keeps its original results, with dated notes pointing here. Every statement is [model] unless labelled otherwise. A targeted independent review (2026-12-03) checked these statements against the tracked outputs; the scoping below follows it, and its open items are listed in [`supplemental/README.md`](supplemental/README.md#open-items-from-the-2026-12-03-review).
+
+**Terms** (paraphrased from local, git-ignored notes):
+- **Fault levels.** L1–L3 are what the record protocol was designed for: atomic operations, torn operations that read consistently, and torn operations whose cells read differently from boot to boot while completed operations stay solid. **L4:** an interrupted operation also disturbs other sectors of its physical block (AN500's bit-line leak, program disturb). **L5:** an erase or program that reported completion left weak cells, for example under low supply, so "completed" no longer means "reads stably". **L6:** flash faults combined with SD faults (absent, torn, unreadable or reverted writes), up to a card that reverts acknowledged writes after an unbounded time. **L7:** every authoritative copy (record store and SD manifest) is lost.
+- **Hardware questions** are track F's planned experiments on real parts: **E2** interrupted erases (cells that look erased but are weak), **E3** the collateral damage of an interrupted erase and the size of the physical failure domain, **E7** SD durability (which event, if any, makes an acknowledged SD write durable). The docstring of `supplemental/finding-8/witness_genrot2.py` uses "E7" for something else, an experiment label from that session's notes (does the backup witness only move finding 8 to two media faults?); the script was left unchanged.
+
+**Assumptions the harness grants by construction** [V code; I]:
+1. **SD writes become durable at every session start.** `SD.settle()` (`sdcard.py:62-64`) runs at the top of every `run_session()` (`system.py:804`) and makes every earlier SD write durable. The SD barrier (finding 6) works because it forces a session boundary, so "barrier + `g3c_absent`: clean to 3" assumes that crossing one session, after any kind of reset, makes SD writes durable. A software reset neither power-cycles nor flushes a real card. That is hardware question E7, not a result. A re-run with `settle()` delayed by N sessions, or tied to power cycles, has not been done.
+2. **Data units describe themselves.** Each synthetic data or `nvs` unit carries an environment tag, a version and a CRC (`system.py:168-179`). Two protocol rules read them: `leave()` stops with `recovery:outgoing-data-unreadable` (`system.py:702-704`), and `g3c_absent` checks the tag (`system.py:725-729`). A real SPIFFS or LittleFS partition does not say whose data it holds, so neither rule can be built as modelled. Under an AN500 leak the model also detects a misread that a device would capture silently. A candidate replacement [I]: store the outgoing capture's content hash in the STAGING record, so that "the live data is still g′" can be checked from flash alone.
+3. **Abstract layouts.** The storm layout puts the record slots at 0x580000 + i × 256 KiB, inside ota_1 of the partition table read from the device ([rehearsal attempt 1](../../docs/research/m5launcher-rehearsal-attempt-1.md)), and puts `nvs` in the guest slot's physical block, which that table does not.
+4. **An SD-absent session still reads the manifest.** `ctx.manifest()` reads the card's files whether or not the card is present (`system.py:426-428`), and `write_record` stamps `store_seq` from it (`system.py:527-529`). A hidden record can therefore carry a `store_seq` that no device could have read. No stated result is known to change [I; 2026-12-03 review]. This is a known limitation; the harness is unchanged.
+
+**Observability and oracles.** The harness keeps four kinds of decision input apart:
+- **declared oracles**, the `Policy` value `'oracle'`: for example `holds()` via `flash.pristine()` (`system.py:451-455`), and `need_disable()`'s default branch, which reads at two thresholds (`system.py:612-615`). They are ground truth, for differential testing against `txn_model.py` only;
+- **completion knowledge** (`ctx.known`, "this session completed that erase or program"). An implementation can observe it by polling the flash's busy flag, **but only if a completed operation is solid**. Under weak completions after a brown-out (fault level L5) it is an oracle as well;
+- **simulator premises** that the protocol silently relies on (`settle()`, the unit tags above). No "protocol reads ground truth" lint can see them;
+- everything else reads bytes. Protocol code never branches on the fault profile or the read model.
+
+The runtime noninterference check (sessions that read the same bytes must act the same; `supplemental/observability/`) is the stronger audit. It would have found premise B at depth 2 in `txn_model.py`. It has not been ported to this harness. Neither tool reaches the supplemental variant code: the lint visits only the byte harness's protocol functions named in its spec, not the variants' helpers (`tomb_op`, `erase_unit`, `intent_parse`) or `pbm.py`'s epoch monkeypatches, and the runtime check runs on `txn_model.py` only. The 2026-12-03 review read the patched code by hand and found no oracle reads in it; that is a review finding, not a tool result.
+
+**Correlated flash failures** [model; I]:
+- BITLINE uses one fixed leak pattern (byte 0 of every 16-byte line reads 0xFF) while a sector holds over-erased cells. The unit CRCs make every leaked misread detectable, so a misread that passes a CRC is not modelled.
+- The physical block size (1–8 Mbit per AN500) is a parameter. On the device's partition table, 8 + 1 record slots cannot each get their own physical block of 128 KiB or more without repartitioning [I, arithmetic].
+- Not exercised by the supplemental premise-B searches: SD reverts and unreadable generations (all ran with `sd_revert=0`, `gen_rot=0`). Not modelled at all: reordered SD writes (a revert undoes the newest pending write or all of them, `sdcard.py:66-74`) and program disturb, which matters for tomb's in-place re-programming of 0x00 (14 program transactions per switch at 8 + 1).
+- Not modelled: neighbouring-sector effects outside the protocol. In the first 64 KiB, the bootloader, partition table, `nvs` and `otadata` share a block, and stock Launcher rewrites `otadata` on every app launch [I; HW].
+- Fault levels beyond L4 have no record-level fix [I]. Weak "completed" operations under low supply (L5), an SD card that reverts writes over an unbounded time (L6) and the loss of every copy (L7) each need something outside the record store: a supply gate, a durability bound or an independent witness.
+
+**Qualifications of the findings above:**
+- **Finding 1, costs.** "14 / 13 instead of 6" are 8 + 1 figures (13 / 12 without the reserve). F1 also erases the idle reserve slot in every writing session (1.0 per switch). **F1 + dedup** skips re-erasing a slot that the same session already erased to completion: 11 erases per switch and hottest 1.25 at 8 + 1. Its safety searches used 3 + 0 and 8 + 0 slots, not 8 + 1 (`f1_dedup_check.py`, output header `S=8+0`): clean to 4 faults, and to 3 under AN500 and under R-THRESH. Dedup decides from `ctx.known`, which is an oracle under fault level L5 (above). Under F1, 4 + 1 has a hotter sector than 8 + 1 (2.25 against 1.625).
+- **Finding 1a.** The 5-fault bound used the abstract profile, whose torn erases are 2-level only. With an erase cut after one charge level, a **5-fault counterexample** exists: a torn second transaction, then a barely started scrub erase, leaves a newer record that reads blank on one boot and valid on another. The witness also differs from the bound's configuration in two other ways: 4 slots with `pick='next'` (`test_premise_b_variants.py`, `pol2`) against 3 slots with the default `pick='first'` (`searches.py --suite deep`). Which of the three differences it needs was not isolated. Two-transaction records raise the bar from 4 faults to 5, but they are not a premise-B fix on their own, and they protect only if the write path really issues two program transactions per record.
+- **Other premise-B candidates** (firming without a seq bump, tomb, epoch ordering) are compared in [`supplemental/`](supplemental/README.md). Their clean results are under the `abstract` profile (2-level tears), where two-transaction records were also clean; gc-all, firm and tomb alone were never searched with an erase cut after one charge level. `firm-inpl` re-programs the authoritative record in place and is clean only because the model's torn programs can only add charge (premise R, `nor.py:198-212`); `firm-same` copies to a blank slot and does not need premise R. "G1c+premB: clean" means "safe if record programs and erases never tear": its filter drops every effective record-store tear, not just premise-B states. Tomb's 3 erases per switch at 8 + 1 come with 14 program transactions (G1c: 3), re-programming tombs in place. None of these has been run under AN500 or BITLINE.
+- **Finding 6.** Clean to 3 *given* assumption 1, with `g3c_absent` relying on assumption 2.
+- **Finding 8** stays open in this harness. In a variant, **`erase_first`** erases every image unit to completion before G3c or G5′ read live data, so the STAGING record serves as AN500 §6.3's erase-intent flag. It closes both minimized witnesses and is clean to depth 3 (exhaustive, 3 slots, no SD revert). That it adds no erase to an uninterrupted switch is a review check (2026-12-03: identical image and record erases with and without it), not a tracked output. It relies on images being re-copyable from SD and on record slots not sharing the live data's physical block. An erase-intent file on SD is defeated by its own failure domain (an SD revert of the intent write). Fail-closed refusal (`refuse_torn`) is clean only in the depth-2 exhaustive search (3 slots, no SD revert) and adds many owner stops; in the 20,000-run storms it still leaves INV3 runs: 2 at seed 9 (both the two-SD-fault class, `classify-seed9-refuse_torn.txt`) and 6 at seed 11 (not classified).
+
+**Remaining combined-profile counterexamples** (the candidate rule set in 20,000-run storms):
+- **AN500 + BITLINE, seed 9: 35 runs.** Correction: **34** need an over-erase, a leaked read and one unreadable generation (finding 8). **One** (run 8201) needs no BITLINE: at most four plain power cuts, an unreadable generation and an SD revert. (The minimizer drops whole steps but never turns a cut into an uninterrupted session, so the fault counts in `classify-*.txt` are upper bounds.) The shortest finding-8 case needs one cut and one unreadable generation, at the very first switch.
+- **With `erase_first`** (variant): seed 9 drops from 35 to 4 and a new seed 11 from 27 to 7; R-CORR and R-THRESH (seeds 7 and 8) drop from 4 to 1 each. **Every classified remaining case** (seeds 9 and 11: 4 and 7 runs) **needs an unreadable generation and an SD revert in the same run**, and none needs a leaked read. For R-CORR and R-THRESH only the counts are tracked (`regression-storms.txt`); their remaining run was not classified.
+- So, where classified, the two-SD-fault class is the remaining counterexample. Whether it counts as an accepted single-store loss is unresolved [?]. A second, independent copy of each generation (the `witness` variant) had no INV3 runs in the AN500 storms (seeds 9 and 11) and is clean in the depth-2 exhaustive search (3 slots, no SD revert), but it was never run under R-CORR or R-THRESH. It helps only because the current fault budget cannot destroy both copies: with two unreadable generations allowed, the witness alone fails at depth 2 (`witness-genrot2.txt`).

@@ -1,0 +1,70 @@
+# Whole-system wear with the premise-B record-store candidates (research only; counts erases)
+
+Record-store patterns: txn-model-8 from txn_model.py (the endurance model's default); the
+others measured on the byte harness (PR #36), see results/record-patterns.json for provenance.
+Layouts: endurance_model.py's, with a ninth record sector taken from lnvs [I]. Family spec
+(100k cycles) unless stated; "10k" = derated sensitivity [A]. All rates are [model].
+
+## 1. Record store alone (uninterrupted switches) [model]
+| candidate | record erases/switch | hottest ordinary slot | reserve slot | switches to 100k (hottest) |
+|---|---|---|---|---|
+| G1c 8 rotating, as published (txn_model.py; premise B) | 6.00 | 0.750 | - | 133,333 |
+| G1c 8 + 1 as published (cleanup on true slot contents; premise B) | 6.00 | 0.750 | 0.00 | 133,333 |
+| G1c 8 + 1 + F1 (scrub-all) | 14.00 | 1.625 | 1.00 | 61,538 |
+| G1c 8 + 1 + F1 + dedup | 11.00 | 1.250 | 1.00 | 80,000 |
+| G1c 4 + 1 + F1 (scrub-all) | 10.00 | 2.250 | 1.00 | 44,444 |
+| G1c 4 + 1 + F1 + dedup | 7.00 | 1.500 | 1.00 | 66,667 |
+
+## two guests: L <-> M through the shared slot (P's 64 KiB verified skip); sequence L->M; policy unit
+| candidate | hottest region: sector (erases/switch) | records: ordinary / reserve | gdata | guest | nvs | total erases/switch | erase s typ/max | years @5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|
+| G1c 8 rotating, as published (txn_model.py; premise B) | gdata: 0x794000 (1.07) | 0.75 / - | 1.07 | 1.00 | 1.00 | 636.7 | 12.4/123 | 51/13/2.6 | 1.3 |
+| G1c 8 + 1 as published (cleanup on true slot contents; premise B) | gdata: 0x794000 (1.07) | 0.75 / 0.00 | 1.07 | 1.00 | 1.00 | 636.7 | 12.4/123 | 51/13/2.6 | 1.3 |
+| G1c 8 + 1 + F1 (scrub-all) | records: 0x7e0000 (1.62) | 1.62 / 1.00 | 1.07 | 1.00 | 1.00 | 644.7 | 13.0/127 | 34/8.4/1.7 | 0.8 |
+| G1c 8 + 1 + F1 + dedup | records: 0x7e0000 (1.25) | 1.25 / 1.00 | 1.07 | 1.00 | 1.00 | 641.7 | 12.8/126 | 44/11/2.2 | 1.1 |
+| G1c 4 + 1 + F1 (scrub-all) | records: 0x7e0000 (2.25) | 2.25 / 1.00 | 1.07 | 1.00 | 1.00 | 640.7 | 12.7/125 | 24/6.1/1.2 | 0.6 |
+| G1c 4 + 1 + F1 + dedup | records: 0x7e0000 (1.50) | 1.50 / 1.00 | 1.07 | 1.00 | 1.00 | 637.7 | 12.5/124 | 37/9.1/1.8 | 0.9 |
+
+## two guests, no skip: as above with Launcher 3.0.0 primitives; approximates dropping the verified skip (PR #36 finding 3); sequence L->M; policy naive
+| candidate | hottest region: sector (erases/switch) | records: ordinary / reserve | gdata | guest | nvs | total erases/switch | erase s typ/max | years @5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|
+| G1c 8 rotating, as published (txn_model.py; premise B) | gdata: 0x794000 (1.07) | 0.75 / - | 1.07 | 1.00 | 1.00 | 885.5 | 17.3/216 | 51/13/2.6 | 1.3 |
+| G1c 8 + 1 as published (cleanup on true slot contents; premise B) | gdata: 0x794000 (1.07) | 0.75 / 0.00 | 1.07 | 1.00 | 1.00 | 885.5 | 17.3/216 | 51/13/2.6 | 1.3 |
+| G1c 8 + 1 + F1 (scrub-all) | records: 0x7e0000 (1.62) | 1.62 / 1.00 | 1.07 | 1.00 | 1.00 | 893.5 | 17.8/220 | 34/8.4/1.7 | 0.8 |
+| G1c 8 + 1 + F1 + dedup | records: 0x7e0000 (1.25) | 1.25 / 1.00 | 1.07 | 1.00 | 1.00 | 890.5 | 17.6/219 | 44/11/2.2 | 1.1 |
+| G1c 4 + 1 + F1 (scrub-all) | records: 0x7e0000 (2.25) | 2.25 / 1.00 | 1.07 | 1.00 | 1.00 | 889.5 | 17.6/218 | 24/6.1/1.2 | 0.6 |
+| G1c 4 + 1 + F1 + dedup | records: 0x7e0000 (1.50) | 1.50 / 1.00 | 1.07 | 1.00 | 1.00 | 886.5 | 17.4/217 | 37/9.1/1.8 | 0.9 |
+
+## mixed: L, resident, M, resident, ...; sequence L->R->M->R; policy unit
+| candidate | hottest region: sector (erases/switch) | records: ordinary / reserve | gdata | guest | nvs | total erases/switch | erase s typ/max | years @5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|
+| G1c 8 rotating, as published (txn_model.py; premise B) | gdata: 0x780000 (0.53) | 0.38 / - | 0.53 | 0.50 | 0.50 | 316.2 | 6.2/123 | 103/26/5.1 | 2.6 |
+| G1c 8 + 1 as published (cleanup on true slot contents; premise B) | gdata: 0x780000 (0.53) | 0.38 / 0.00 | 0.53 | 0.50 | 0.50 | 316.2 | 6.2/123 | 103/26/5.1 | 2.6 |
+| G1c 8 + 1 + F1 (scrub-all) | records: 0x7e6000 (0.82) | 0.82 / 0.50 | 0.53 | 0.50 | 0.50 | 320.2 | 6.5/127 | 66/17/3.3 | 1.7 |
+| G1c 8 + 1 + F1 + dedup | records: 0x7e6000 (0.63) | 0.63 / 0.50 | 0.53 | 0.50 | 0.50 | 318.7 | 6.4/126 | 86/22/4.3 | 2.2 |
+| G1c 4 + 1 + F1 (scrub-all) | records: 0x7e0000 (1.12) | 1.12 / 0.50 | 0.53 | 0.50 | 0.50 | 318.2 | 6.3/125 | 49/12/2.4 | 1.2 |
+| G1c 4 + 1 + F1 + dedup | records: 0x7e0000 (0.75) | 0.75 / 0.50 | 0.53 | 0.50 | 0.50 | 316.7 | 6.2/124 | 73/18/3.7 | 1.8 |
+
+## resident<->guest, nvs swapped: MeshCore resident <-> L already staged; each side keeps its own nvs; sequence L->R; policy unit
+| candidate | hottest region: sector (erases/switch) | records: ordinary / reserve | gdata | guest | nvs | total erases/switch | erase s typ/max | years @5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|
+| G1c 8 rotating, as published (txn_model.py; premise B) | nvs: 0x9000 (1.00) | 0.75 / - | 0.04 | 0.00 | 1.00 | 16.0 | 0.8/6.0 | 55/14/2.7 | 1.4 |
+| G1c 8 + 1 as published (cleanup on true slot contents; premise B) | nvs: 0x9000 (1.00) | 0.75 / 0.00 | 0.04 | 0.00 | 1.00 | 16.0 | 0.8/6.0 | 55/14/2.7 | 1.4 |
+| G1c 8 + 1 + F1 (scrub-all) | records: 0x7e0000 (1.62) | 1.62 / 1.00 | 0.04 | 0.00 | 1.00 | 24.0 | 1.4/10 | 34/8.4/1.7 | 0.8 |
+| G1c 8 + 1 + F1 + dedup | records: 0x7e0000 (1.25) | 1.25 / 1.00 | 0.04 | 0.00 | 1.00 | 21.0 | 1.2/8.5 | 44/11/2.2 | 1.1 |
+| G1c 4 + 1 + F1 (scrub-all) | records: 0x7e0000 (2.25) | 2.25 / 1.00 | 0.04 | 0.00 | 1.00 | 20.0 | 1.1/8.0 | 24/6.1/1.2 | 0.6 |
+| G1c 4 + 1 + F1 + dedup | records: 0x7e0000 (1.50) | 1.50 / 1.00 | 0.04 | 0.00 | 1.00 | 17.0 | 0.9/6.5 | 37/9.1/1.8 | 0.9 |
+
+## no resident: MC<->L: MeshCore and L both staged; sequence MC->L; policy unit
+| candidate | hottest region: sector (erases/switch) | records: ordinary / reserve | gdata | guest | nvs | total erases/switch | erase s typ/max | years @5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|
+| G1c 8 rotating, as published (txn_model.py; premise B) | gdata: 0x5ef000 (1.07) | 0.75 / - | 1.07 | 1.00 | 1.00 | 496.0 | 9.7/96 | 51/13/2.5 | 1.3 |
+| G1c 8 + 1 as published (cleanup on true slot contents; premise B) | gdata: 0x5ef000 (1.07) | 0.75 / 0.00 | 1.07 | 1.00 | 1.00 | 496.0 | 9.7/96 | 51/13/2.5 | 1.3 |
+| G1c 8 + 1 + F1 (scrub-all) | records: 0x7e0000 (1.62) | 1.62 / 1.00 | 1.07 | 1.00 | 1.00 | 504.0 | 10.3/100 | 34/8.4/1.7 | 0.8 |
+| G1c 8 + 1 + F1 + dedup | records: 0x7e0000 (1.25) | 1.25 / 1.00 | 1.07 | 1.00 | 1.00 | 501.0 | 10.1/98 | 44/11/2.2 | 1.1 |
+| G1c 4 + 1 + F1 (scrub-all) | records: 0x7e0000 (2.25) | 2.25 / 1.00 | 1.07 | 1.00 | 1.00 | 500.0 | 10.0/98 | 24/6.1/1.2 | 0.6 |
+| G1c 4 + 1 + F1 + dedup | records: 0x7e0000 (1.50) | 1.50 / 1.00 | 1.07 | 1.00 | 1.00 | 497.0 | 9.8/96 | 37/9.1/1.8 | 0.9 |
+
+Notes: uninterrupted switches only; recovery sessions after faults add record erases not
+counted here. "two guests, no skip" approximates staging without the verified skip by
+Launcher's erase-the-extent primitives; it is not the byte harness's exact rule [I].

@@ -1,0 +1,43 @@
+total 0s
+# python 3.15.2; argv: slot
+== single-slot study: can a NEW (higher-seq) record reach a state that reads blank at one
+   threshold and valid at another (R-THRESH, thresholds 1..4)?  [model]
+one-write       off=  0 chunk= 16 txns=8: 1 fault: -; 2 faults: prog txn7/8 weak2 + scrub-erase weak1; brownout: brownout: txns 0..6 completed weak1, txn7 torn weak2
+one-write       off=  0 chunk= 64 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+one-write       off=  0 chunk=128 txns=1: 1 fault: prog txn0/1 weak1; 2 faults: (1 suffices); brownout: brownout: txns 0..-1 completed weak1, txn0 torn weak2
+one-write       off=  0 chunk=256 txns=1: 1 fault: prog txn0/1 weak1; 2 faults: (1 suffices); brownout: brownout: txns 0..-1 completed weak1, txn0 torn weak2
+one-write       off=160 chunk= 16 txns=8: 1 fault: -; 2 faults: prog txn7/8 weak2 + scrub-erase weak1; brownout: brownout: txns 0..6 completed weak1, txn7 torn weak2
+one-write       off=160 chunk= 64 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+one-write       off=160 chunk=128 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+one-write       off=160 chunk=256 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+one-write       off=200 chunk= 16 txns=9: 1 fault: -; 2 faults: prog txn8/9 weak2 + scrub-erase weak1; brownout: brownout: txns 0..7 completed weak1, txn8 torn weak2
+one-write       off=200 chunk= 64 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+one-write       off=200 chunk=128 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+one-write       off=200 chunk=256 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+body-then-check off=  0 chunk= 16 txns=9: 1 fault: -; 2 faults: prog txn8/9 weak2 + scrub-erase weak1; brownout: brownout: txns 0..7 completed weak1, txn8 torn weak2
+body-then-check off=  0 chunk= 64 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+body-then-check off=  0 chunk=128 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+body-then-check off=  0 chunk=256 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+body-then-check off=160 chunk= 16 txns=9: 1 fault: -; 2 faults: prog txn8/9 weak2 + scrub-erase weak1; brownout: brownout: txns 0..7 completed weak1, txn8 torn weak2
+body-then-check off=160 chunk= 64 txns=4: 1 fault: -; 2 faults: prog txn3/4 weak2 + scrub-erase weak1; brownout: brownout: txns 0..2 completed weak1, txn3 torn weak2
+body-then-check off=160 chunk=128 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+body-then-check off=160 chunk=256 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+body-then-check off=200 chunk= 16 txns=10: 1 fault: -; 2 faults: prog txn9/10 weak2 + scrub-erase weak1; brownout: brownout: txns 0..8 completed weak1, txn9 torn weak2
+body-then-check off=200 chunk= 64 txns=4: 1 fault: -; 2 faults: prog txn3/4 weak2 + scrub-erase weak1; brownout: brownout: txns 0..2 completed weak1, txn3 torn weak2
+body-then-check off=200 chunk=128 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+body-then-check off=200 chunk=256 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+check-first     off=  0 chunk= 16 txns=8: 1 fault: -; 2 faults: prog txn7/8 weak2 + scrub-erase weak1; brownout: brownout: txns 0..6 completed weak1, txn7 torn weak2
+check-first     off=  0 chunk= 64 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+check-first     off=  0 chunk=128 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+check-first     off=  0 chunk=256 txns=2: 1 fault: -; 2 faults: prog txn1/2 weak2 + scrub-erase weak1; brownout: brownout: txns 0..0 completed weak1, txn1 torn weak2
+check-first     off=160 chunk= 16 txns=8: 1 fault: -; 2 faults: prog txn7/8 weak2 + scrub-erase weak1; brownout: brownout: txns 0..6 completed weak1, txn7 torn weak2
+check-first     off=160 chunk= 64 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+check-first     off=160 chunk=128 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+check-first     off=160 chunk=256 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+check-first     off=200 chunk= 16 txns=9: 1 fault: -; 2 faults: prog txn8/9 weak2 + scrub-erase weak1; brownout: brownout: txns 0..7 completed weak1, txn8 torn weak2
+check-first     off=200 chunk= 64 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+check-first     off=200 chunk=128 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+check-first     off=200 chunk=256 txns=3: 1 fault: -; 2 faults: prog txn2/3 weak2 + scrub-erase weak1; brownout: brownout: txns 0..1 completed weak1, txn2 torn weak2
+real 0.06
+user 0.05
+sys 0.00

@@ -36,7 +36,8 @@ G1c-only and off by default:
                 erase leaves every record in that sector marginal (correlated).
   disturb       a torn entry program may also leave every other record in the
                 same sector marginal (program disturb; correlated).
-  reserve=V     V extra slots that only an owner-confirmed session may append into.
+  reserve=V     V extra slots that only an owner-confirmed session may append into,
+                and only when no ordinary slot is blank.
   pick='next'   rotate appends through the blank slots (wear levelling).
   reread        a session may re-read the store; a record that reads differently
                 is torn, so a non-authoritative one is scrubbed.  Nondeterministic
@@ -487,9 +488,13 @@ def blank_slot(ctx):
     others = [i for i in range(n) if i != ctx.slot]
     if cfg.per_sector > 1:
         return blank_entry(ctx)
-    # reserve: automatic sessions never append into the last `reserve` slots.
-    usable = n if (ctx.owner and not cfg.mut('reserve_unused')) or cfg.mut('reserve_auto') else n - cfg.reserve
-    blanks = [i for i in others if ctx.s.lra[i] is None and i < usable]
+    # reserve: automatic sessions never append into the last `reserve` slots, and an
+    # owner-confirmed session uses one only when no ordinary slot is blank (its own
+    # scrub may have freed one).  With pick='first' that was already the order; with
+    # rotation, "next after the authoritative slot" could otherwise pick the reserve.
+    blanks = [i for i in others if ctx.s.lra[i] is None and i < n - cfg.reserve]
+    if not blanks and ((ctx.owner and not cfg.mut('reserve_unused')) or cfg.mut('reserve_auto')):
+        blanks = [i for i in others if ctx.s.lra[i] is None]
     if blanks:
         if cfg.pick == 'next':      # the next blank slot after the authoritative one
             return min(blanks, key=lambda i: (i - ctx.slot) % n)
@@ -984,10 +989,15 @@ def stable_for(s, cfg, env, res=None):
     return r is not None and r.state == 'ACTIVE' and r.env == env and valid_guest(s, cfg, res) == env
 
 
-def explore(cfg, intents=('B', 'A'), depth=2, max_nodes=3_000_000, stop_first=True):
-    """Exhaustive DFS over fault schedules with up to `depth` faults."""
-    s0 = initial_state(cfg)
-    stack = [(s0, 0, depth, 'L', ())]
+def explore(cfg, intents=('B', 'A'), depth=2, max_nodes=3_000_000, stop_first=True, s0=None, mode='L'):
+    """Exhaustive DFS over fault schedules with up to `depth` faults.
+
+    s0, mode: start from a given state instead of initial_state(cfg), booted by
+    Launcher ('L') or by any reset ('O', as after a fault).  Used to search out of a
+    stopped record store (owner-assisted recovery) without first spending the faults
+    that fill it."""
+    s0 = initial_state(cfg) if s0 is None else s0
+    stack = [(s0, 0, depth, mode, ())]
     seen = set()
     outcomes, obs = Counter(), Counter()
     first = {}

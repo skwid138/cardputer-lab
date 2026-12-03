@@ -1,0 +1,9 @@
+witness gen_rot=2: depth=2 nodes=2667 1.4s first safety: INV3:writes-of-B-only-in-unreadable-generation
+     reset=L -> Launcher => switched
+     B used; user asks for A
+     reset=L -> Launcher => pause:sd-durability-barrier
+     reset=L -> Launcher [SD absent]: ops[4] gc-lra1 torn-prim0:overerase +gen-2-unreadable
+     reset=O res={rec@0x740000:hi} -> Launcher: ops[8] body1:=A torn-prim0:overerase +gen-2-unreadable
+     reset=L res={nvs:leak,s0:lo,body0:lo,body1:lo} -> Launcher => switched
+     normal use
+witness+erase_first gen_rot=2: depth=2 nodes=40021 38.6s first safety: clean

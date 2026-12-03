@@ -1,0 +1,25 @@
+## costs (uninterrupted)
+8+1 F1       : 14.00 erases/switch, hottest 1.62
+8+1 F1 +dedup: 11.00 erases/switch, hottest 1.25
+8+0 F1       : 13.00 erases/switch, hottest 1.62
+8+0 F1 +dedup: 10.00 erases/switch, hottest 1.25
+4+1 F1       : 10.00 erases/switch, hottest 2.25
+4+1 F1 +dedup: 7.00 erases/switch, hottest 1.50
+3+0 F1       : 8.00 erases/switch, hottest 3.00
+3+0 F1 +dedup: 5.00 erases/switch, hottest 2.00
+## bounded exhaustive safety (stop at first safety finding)
+3 slots 1txn F1+dedup | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/mut=f1_dedup | depth=4 nodes=80350 | 36s
+   safety: clean
+3 slots 1txn F1 (reference) | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=80350 | 38s
+   safety: clean
+8 rotating 1txn F1+dedup | S=8+0/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/mut=f1_dedup | depth=4 nodes=52021 | 35s
+   safety: clean
+AN500 3 slots 1txn F1+dedup | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=128/mut=f1_dedup | depth=3 nodes=24362 | 11s
+   safety: clean
+AN500+BITLINE 256K contiguous F1+dedup (full outcomes) | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64/mut=f1_dedup/phys_block=256K | depth=2 nodes=3996 | 3s
+   safety: INV2:A-ran-while-record-none, INV2:B-ran-while-record-none, INV2m:A-ran-while-its-record-misread, INV2m:B-ran-while-its-record-misread
+   outcomes: INV2:A-ran-while-record-none=34, INV2:B-ran-while-record-none=34, INV2m:A-ran-while-its-record-misread=131, INV2m:B-ran-while-its-record-misread=168, STUCK:recovery:no-record=2606, STUCK:wait:no-blank-record-slot=120, converged=10637
+       reset=L -> Launcher: ops[3] gc-lra0 torn-prim0:overerase
+       reset=O res={rec@0x7f0000:hi,rec@0x7f1000:lo} -> guest A wrote
+       reset=L res={rec@0x7f0000:lo,rec@0x7f1000:leak} -> Launcher: ops[2] prog-lra1:LEAVINGA->B torn-prim1:weak2
+       reset=O res={rec@0x7f0000:hi,rec@0x7f1000:hi} -> guest A

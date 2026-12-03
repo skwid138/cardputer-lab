@@ -1,0 +1,66 @@
+== recorded storm seed=9 runs=20000 mitigation=intent_sd: 26s
+   INV3:writes-of-A-only-in-unreadable-generation=11, INV3:writes-of-B-only-in-an-unlisted-file=2, INV3:writes-of-B-only-in-unreadable-generation=1, ok=14801, stop:refused:no-sd=2426, stop:refused:target-unavailable=2759
+run 2028: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 2->1 steps 7->4 {'faults': 1, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       A used, res={}
+       reset=L res={} intent=B -> session completes
+       reset=L res={} intent=B -> cut erase-body1 torn-prim0:overerase +rot ('g', 2) +sd-revert-last
+       reset=O res={nvs:leak} intent=B -> session completes
+run 2782: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 4->2 steps 6->3 {'faults': 2, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-body1 torn-prim0:overerase +sd-revert-all
+       reset=L res={} intent=B -> cut body0:=B torn-prim0:prefix +rot ('g', 'A0')
+       reset=L res={nvs:leak} intent=B -> session completes
+run 4139: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 1->1 steps 3->2 {'faults': 1, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-body0 torn-prim0:overerase +rot ('g', 'A0') +sd-revert-last
+       reset=L res={nvs:leak} intent=B -> session completes
+run 5978: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 3->2 steps 5->3 {'faults': 2, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-body0 torn-prim0:overerase +sd-revert-all
+       reset=O res={} intent=B -> cut scrub-lra1 torn-prim0:preprog +rot ('g', 'A0')
+       reset=L res={nvs:leak} intent=B -> session completes
+run 6695: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 2->2 steps 2->2 {'faults': 2, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-body0 torn-prim0:overerase +rot ('g', 'A0') +sd-revert-last
+       reset=O res={nvs:leak} intent=B -> cut data:=('B', 0) torn-prim0:preprog
+run 7030: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 2->1 steps 4->2 {'faults': 1, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-body0 torn-prim0:overerase +rot ('g', 'A0') +sd-revert-last
+       reset=L res={nvs:leak} intent=B -> session completes
+run 11454: INV3:writes-of-B-only-in-unreadable-generation replay=ok faults 7->3 steps 8->4 {'faults': 3, 'leak_read': False, 'overerase': 0, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut prog-lra3:ACTIVEB-> torn-prim1:prefix
+       reset=O res={} intent=B -> cut body1:=B cut-before-prim1 +rot ('g', 'B0')
+       reset=L res={} intent=B -> cut gc-lra4 torn-prim0:preprog +sd-revert-all
+       reset=L res={} intent=B -> session completes
+run 11953: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 1->1 steps 4->2 {'faults': 1, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-body1 torn-prim0:overerase +rot ('g', 'A0') +sd-revert-last
+       reset=L res={nvs:leak} intent=B -> session completes
+run 14273: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 2->1 steps 4->2 {'faults': 1, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-s0 torn-prim0:overerase +rot ('g', 'A0') +sd-revert-last
+       reset=O res={nvs:leak} intent=B -> session completes
+run 15476: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 4->4 steps 4->4 {'faults': 4, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut intent:=none torn-prim0:trunc
+       reset=O res={} intent=B -> cut erase-body0 torn-prim0:overerase +sd-revert-last
+       reset=L res={} intent=B -> cut scrub-lra2 torn-prim0:preprog +rot ('g', 'A0')
+       reset=L res={nvs:leak} intent=B -> cut erase-lra5 torn-prim0:preprog
+run 15813: INV3:writes-of-B-only-in-an-unlisted-file replay=ok faults 7->3 steps 9->4 {'faults': 3, 'leak_read': False, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut prog-lra3:ACTIVEB-> torn-prim1:weak2 +rot ('g', 'B0')
+       reset=O res={rec@0x640000:hi} intent=B -> cut prog-lra3:STAGINGA->B cut-before-prim1
+       reset=L res={} intent=B -> cut gc-lra3 torn-prim0:overerase +sd-revert-last
+       reset=L res={} intent=B -> session completes
+run 16972: INV3:writes-of-B-only-in-an-unlisted-file replay=ok faults 6->4 steps 8->6 {'faults': 4, 'leak_read': False, 'overerase': 0, 'rot': 1, 'sd_revert': 1, 'sd_absent': 1}
+       reset=L res={} intent=B -> cut prog-lra3:ACTIVEB-> torn-prim1:prefix
+       reset=O res={} intent=B [SD absent] -> session completes
+       reset=L res={} intent=B -> cut intent:=none torn-prim0:trunc
+       reset=L res={} intent=B -> cut prog-lra6:ACTIVEB-> torn-prim1:weak2 +rot ('g', 'B0')
+       reset=L res={rec@0x700000:hi} intent=B -> cut gc-lra6 torn-prim0:preprog +sd-revert-last
+       reset=L res={} intent=B -> session completes
+run 19133: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 2->2 steps 2->2 {'faults': 2, 'leak_read': True, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> cut erase-body1 torn-prim0:overerase +rot ('g', 'A0') +sd-revert-last
+       reset=L res={nvs:leak} intent=B -> cut gc-lra3 crash-before
+run 19323: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 3->2 steps 7->5 {'faults': 2, 'leak_read': True, 'overerase': 2, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=O res={} -> guest
+       reset=L res={} intent=B -> session completes
+       reset=L res={} intent=B -> cut erase-body1 torn-prim0:overerase +sd-revert-last
+       reset=O res={} intent=B -> cut scrub-lra5 torn-prim0:overerase +rot ('g', 2)
+       reset=O res={nvs:leak} intent=B -> session completes
+   classes (verdict, leak-read, overerase, rot, sd-revert, sd-absent): count
+   ('INV3:writes-of-A-only-in-unreadable-generation', True, True, 1, 1, 0): 11
+   ('INV3:writes-of-B-only-in-an-unlisted-file', False, False, 1, 1, 1): 1
+   ('INV3:writes-of-B-only-in-an-unlisted-file', False, True, 1, 1, 0): 1
+   ('INV3:writes-of-B-only-in-unreadable-generation', False, False, 1, 1, 0): 1
