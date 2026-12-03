@@ -1,0 +1,124 @@
+# Full-system flash endurance model (research only; counts erases, not physics)
+
+## Spec classes
+- family [V family]: endurance 100,000 cycles/sector; 4 KiB erase 70/500 ms; 64 KiB erase 300/3000 ms. ESP32-S3 Series Datasheet v2.2 (2026-03-05) sec. 5.7 Table 5-11 Flash Specifications: program/erase cycles min 100,000; retention min 20 years; 4 KB sector erase 70/500 ms typ/max; 64 KB block erase 0.3/3 s; page program 0.8/5 ms. "Sourced from the memory vendor datasheet ... not fully tested in production." The die inside this board's ESP32-S3FN8 is not named.
+- gd25q64c [V datasheet; S this die]: endurance 100,000 cycles/sector; 4 KiB erase 50/300 ms; 64 KiB erase 200/1200 ms. GigaDevice GD25Q64C datasheet Rev 3.0: 100k cycles, 20-year retention. This board reads JEDEC C8 4017 (GD25Q64 class); the exact die and revision are unpublished [?].
+- derated [A]: endurance 10,000 cycles/sector; 4 KiB erase 70/500 ms; 64 KiB erase 300/3000 ms. Sensitivity only: a tenfold margin for temperature, retention after cycling, and an unknown die. Not a datasheet figure.
+
+## 1. Record store (from txn_model.py, uninterrupted switches) [model]
+- G1c, 8 slots, pick=next: 6.00 erases/switch, hottest slot 0.75/switch
+- G1c, 8 slots, pick=first: 6.00 erases/switch, hottest slot 3.00/switch
+- G1 (premise R), 2 slots, pick=first: 3.00 erases/switch, hottest slot 1.50/switch
+
+## 2. Per-region erase rates by workload and staging policy [model; workloads A]
+rates are erases per *switch* for the hottest sector of each region; "years" = years until that
+sector reaches the family spec (100k) at the stated switches/day; "10k" = derated sensitivity [A].
+staging erase time is per switch, family timings, typ mean / worst max; SD = MiB written per switch
+(full sparse generation / changed sectors only).
+
+### resident<->guest: MeshCore resident <-> one guest (L) already staged; sequence L->R
+| policy | hottest region: sector (erases/switch) | guest | gdata | nvs | records | otadata | total/switch (x content-aware) | erase s typ/max | SD MiB | years @1/5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| naive | otadata: 0xe000 (0.50) | 0.00 | 0.04 | 0.00 | 0.00 | 0.50 | 5.0 (1.00) | 0.1/0.5 | 0.00/0.00 | 548/110/27/5.5 | 2.7 |
+| unit | otadata: 0xe000 (0.50) | 0.00 | 0.04 | 0.00 | 0.00 | 0.50 | 5.0 (1.00) | 0.1/0.5 | 0.00/0.00 | 548/110/27/5.5 | 2.7 |
+| sector | otadata: 0xe000 (0.50) | 0.00 | 0.04 | 0.00 | 0.00 | 0.50 | 5.0 (1.00) | 0.1/0.5 | 0.00/0.00 | 548/110/27/5.5 | 2.7 |
+
+### resident<->guest, nvs swapped: as above, but each side keeps its own nvs; sequence L->R
+| policy | hottest region: sector (erases/switch) | guest | gdata | nvs | records | otadata | total/switch (x content-aware) | erase s typ/max | SD MiB | years @1/5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| naive | nvs: 0x9000 (1.00) | 0.00 | 0.04 | 1.00 | 0.75 | 0.50 | 16.0 (1.10) | 0.8/6.0 | 0.23/0.00 | 274/55/14/2.7 | 1.4 |
+| unit | nvs: 0x9000 (1.00) | 0.00 | 0.04 | 1.00 | 0.75 | 0.50 | 16.0 (1.10) | 0.8/6.0 | 0.23/0.00 | 274/55/14/2.7 | 1.4 |
+| sector | nvs: 0x9000 (1.00) | 0.00 | 0.04 | 1.00 | 0.75 | 0.50 | 14.5 (1.00) | 0.7/5.5 | 0.23/0.00 | 274/55/14/2.7 | 1.4 |
+
+### two guests: L <-> M through the shared slot; sequence L->M
+| policy | hottest region: sector (erases/switch) | guest | gdata | nvs | records | otadata | total/switch (x content-aware) | erase s typ/max | SD MiB | years @1/5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| naive | gdata: 0x794000 (1.07) | 1.00 | 1.07 | 1.00 | 0.75 | 0.50 | 885.5 (1.40) | 17.3/216 | 0.43/0.03 | 257/51/13/2.6 | 1.3 |
+| unit | gdata: 0x794000 (1.07) | 1.00 | 1.07 | 1.00 | 0.75 | 0.50 | 636.7 (1.00) | 12.4/123 | 0.43/0.03 | 257/51/13/2.6 | 1.3 |
+| sector | gdata: 0x780000 (1.06) | 1.00 | 1.06 | 1.00 | 0.75 | 0.50 | 634.2 (1.00) | 12.4/125 | 0.43/0.03 | 259/52/13/2.6 | 1.3 |
+
+### three guests: L -> M -> S -> L ...; sequence L->M->S
+| policy | hottest region: sector (erases/switch) | guest | gdata | nvs | records | otadata | total/switch (x content-aware) | erase s typ/max | SD MiB | years @1/5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| naive | gdata: 0x794000 (1.05) | 1.00 | 1.05 | 1.00 | 0.75 | 0.50 | 717.7 (1.36) | 14.1/216 | 0.35/0.02 | 261/52/13/2.6 | 1.3 |
+| unit | gdata: 0x77c000 (1.03) | 1.00 | 1.03 | 1.00 | 0.75 | 0.50 | 532.5 (1.01) | 10.5/123 | 0.35/0.02 | 265/53/13/2.6 | 1.3 |
+| sector | gdata: 0x770000 (1.02) | 1.00 | 1.02 | 1.00 | 0.75 | 0.50 | 527.3 (1.00) | 10.5/122 | 0.35/0.02 | 267/53/13/2.7 | 1.3 |
+
+### mixed: L, resident, M, resident, ...; sequence L->R->M->R
+| policy | hottest region: sector (erases/switch) | guest | gdata | nvs | records | otadata | total/switch (x content-aware) | erase s typ/max | SD MiB | years @1/5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| naive | gdata: 0x780000 (0.53) | 0.50 | 0.53 | 0.50 | 0.38 | 0.50 | 443.2 (1.41) | 8.7/216 | 0.20/0.01 | 513/103/26/5.1 | 2.6 |
+| unit | gdata: 0x780000 (0.53) | 0.50 | 0.53 | 0.50 | 0.38 | 0.50 | 316.2 (1.01) | 6.2/123 | 0.20/0.01 | 513/103/26/5.1 | 2.6 |
+| sector | gdata: 0x780000 (0.53) | 0.50 | 0.53 | 0.50 | 0.38 | 0.50 | 314.4 (1.00) | 6.2/125 | 0.20/0.01 | 513/103/26/5.1 | 2.6 |
+
+### profiles: same image (L), two data profiles; sequence L/a->L/b
+| policy | hottest region: sector (erases/switch) | guest | gdata | nvs | records | otadata | total/switch (x content-aware) | erase s typ/max | SD MiB | years @1/5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| naive | gdata: 0x780000 (1.08) | 1.00 | 1.08 | 1.00 | 0.75 | 0.50 | 1131.0 (8.57) | 22.0/216 | 0.45/0.04 | 253/51/13/2.5 | 1.3 |
+| unit | gdata: 0x780000 (1.08) | 1.00 | 1.08 | 1.00 | 0.75 | 0.50 | 133.0 (1.01) | 3.0/28 | 0.45/0.04 | 253/51/13/2.5 | 1.3 |
+| sector | gdata: 0x780000 (1.08) | 1.00 | 1.08 | 1.00 | 0.75 | 0.50 | 132.0 (1.00) | 2.9/27 | 0.45/0.04 | 253/51/13/2.5 | 1.3 |
+
+### no resident: MC<->L: MeshCore and L both staged; sequence MC->L
+| policy | hottest region: sector (erases/switch) | guest | gdata | nvs | records | otadata | total/switch (x content-aware) | erase s typ/max | SD MiB | years @1/5/20/100 per day | 10k @20/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| naive | gdata: 0x5ef000 (1.07) | 1.00 | 1.07 | 1.00 | 0.75 | 0.00 | 812.5 (1.65) | 16.2/216 | 0.44/0.03 | 255/51/13/2.5 | 1.3 |
+| unit | gdata: 0x5ef000 (1.07) | 1.00 | 1.07 | 1.00 | 0.75 | 0.00 | 496.0 (1.01) | 9.7/96 | 0.44/0.03 | 255/51/13/2.5 | 1.3 |
+| sector | gdata: 0x5ef000 (1.07) | 1.00 | 1.07 | 1.00 | 0.75 | 0.00 | 491.8 (1.00) | 10.3/101 | 0.44/0.03 | 255/51/13/2.5 | 1.3 |
+
+## 3. Optimisations isolated [model]
+### 3a. Content-aware staging, MeshCore <-> L with no resident (images 1.43 and 3.9 MiB)
+- naive: guest-slot erases/switch 682 (sectors with any steady-state erase: 999); hottest guest sector 1.00; erase time typ 16.2 s; compare reads 0.0 MiB/transaction (~0.00 s at 20 MB/s [A])
+- unit: guest-slot erases/switch 368 (sectors with any steady-state erase: 368); hottest guest sector 1.00; erase time typ 9.7 s; compare reads 4.8 MiB/transaction (~0.25 s at 20 MB/s [A])
+- sector: guest-slot erases/switch 366 (sectors with any steady-state erase: 366); hottest guest sector 1.00; erase time typ 10.3 s; compare reads 4.8 MiB/transaction (~0.25 s at 20 MB/s [A])
+### 3b. Same image, two data profiles (sector 0 is rewritten on every transaction)
+- unit: guest-slot erases/switch 1; sector 0 1.00; other app sectors max 0.00
+- sector: guest-slot erases/switch 1; sector 0 1.00; other app sectors max 0.00
+### 3c. A fixed LRA header-stash sector written on every transaction
+- stash=False: stash sector 0.00/switch; guest sector 0 1.00/switch
+- stash=True: stash sector 1.00/switch; guest sector 0 1.00/switch
+### 3d. Hybrid resident layouts and slot caches (8 MiB; dynamic area 6.44 MiB after Launcher, records, lnvs, lsys) [model, sizes A/V]
+- MeshCore resident + shared slot for L (today's plan): 6.25 MiB -> fits
+- MeshCore + L both resident + shared slot for M: 8.69 MiB -> does NOT fit
+- MeshCore + S resident + shared slot for L: 7.69 MiB -> does NOT fit
+- MeshCore + S resident + shared slot for M: 5.75 MiB -> fits
+- MeshCore resident + two cache slots for M: 6.75 MiB -> does NOT fit
+- MeshCore resident + two cache slots for S: 4.75 MiB -> fits
+- no resident: two cache slots, L + MeshCore-sized: 6.25 MiB -> fits
+- a resident (or cached) environment needs no staging: switching to it is one otadata erase
+  (0.50/switch on each otadata sector), against >= 1 erase per switch on every staged sector.
+- k rotating staging slots with LRU and g guests in round robin [I, arithmetic]: g <= k -> no staging
+  after warm-up; g > k -> every switch stages, so each slot is restaged every k switches (1/k per
+  switch per sector). Only S-sized guests fit two slots beside the MeshCore resident (above).
+### 3e. Guest data on the SD card instead of a flash partition (L <-> M)
+- L->M: gdata hottest 1.06, guest 1.00, nvs 1.00; total 634 erases/switch; erase time typ 12.4 s; SD capture 0.43 MiB/switch
+- Lsd->Msd: gdata hottest 0.00, guest 1.00, nvs 1.00; total 522 erases/switch; erase time typ 10.3 s; SD capture 0.01 MiB/switch
+
+## 4. Shared `nvs` under today's Launcher (no environment manager) [model of IDF v5.5.4 policy]
+| fill (static entries / usable) | bonds | entries written/switch | page erases/switch | hottest page/switch | years @20/day (100k) |
+|---|---|---|---|---|---|
+| 0.30 | 0 x 96 B | 4.0 | 0.030 | 0.011 | 1304 |
+| 0.30 | 3 x 96 B | 28.0 | 0.221 | 0.074 | 185 |
+| 0.60 | 0 x 96 B | 4.0 | 0.032 | 0.016 | 856 |
+| 0.60 | 3 x 96 B | 28.0 | 0.285 | 0.142 | 96 |
+| 0.80 | 0 x 96 B | 4.0 | 0.044 | 0.022 | 622 |
+| 0.80 | 3 x 96 B | 28.0 | 0.428 | 0.214 | 64 |
+| 0.90 | 0 x 96 B | 4.0 | 0.100 | 0.050 | 274 |
+| 0.90 | 3 x 96 B | 28.0 | 1.750 | 0.875 | 16 |
+| 0.95 | 0 x 96 B | 4.0 | 0.249 | 0.125 | 110 |
+| 0.95 | 3 x 96 B | NVS full (ESP_ERR_NVS_NOT_ENOUGH_SPACE) | - | - | - |
+
+## 5. Resident MeshCore `mcdata` (SPIFFS), analytic [I; workload A]
+- /msgs full log 18,048 B -> 74 pages per save (temp file, remove, rename); /contacts3 at 100 contacts 15,200 B -> 62 pages
+| workload (message saves, contact saves per day) | 0x70000 (448 KiB): erases/block/day, years | 0x180000 (1.5 MiB, original): erases/block/day, years |
+|---|---|---|
+| quiet (20, 20) | 2.3, 117 | 0.7, 400 |
+| active (200, 200) | 23.5, 12 | 6.8, 40 |
+| busy (1000, 1000) | 117.3, 2.3 | 34.2, 8.0 |
+| saturated (5000, 5000) | 586.6, 0.5 | 171.1, 1.6 |
+
+## 6. Core-dump crash loop (any build with coredump-to-flash and a coredump partition) [V mechanism; A period]
+- one panic every  1 s: first coredump sector reaches 100k after 1.2 days (10k: 0.12 days)
+- one panic every  3 s: first coredump sector reaches 100k after 3.5 days (10k: 0.35 days)
+- one panic every 10 s: first coredump sector reaches 100k after 11.6 days (10k: 1.16 days)
+- one panic every 30 s: first coredump sector reaches 100k after 34.7 days (10k: 3.47 days)
+- one panic every 60 s: first coredump sector reaches 100k after 69.4 days (10k: 6.94 days)
