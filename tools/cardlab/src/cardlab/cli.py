@@ -186,6 +186,25 @@ def _parser() -> argparse.ArgumentParser:
             "the fully established registry holds no key for it (needs --resident)"
         ),
     )
+    verify.add_argument(
+        "--identity-source",
+        type=Path,
+        metavar="SOURCE",
+        help=(
+            "the authoritative full flash image (e.g. P1's): fails unless the complete identity "
+            "file in this image's --resident (or its only SPIFFS partition) equals SOURCE's, "
+            "byte for byte; reports only equal or not, labels, sizes and presence"
+        ),
+    )
+    verify.add_argument(
+        "--identity-source-partition",
+        type=_label,
+        metavar="LABEL",
+        help=(
+            "SOURCE's SPIFFS partition holding the identity, e.g. spiffs; without it SOURCE "
+            "must have exactly one SPIFFS partition (needs --identity-source)"
+        ),
+    )
 
     compare = commands.add_parser(
         "compare",
@@ -307,6 +326,13 @@ class _UsageError(Exception):
     pass
 
 
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        return first.samefile(second)
+    except OSError:
+        return False
+
+
 def _summarize(report: dict[str, Any]) -> None:
     for check in report.get("checks", []):
         status = "PASS" if check["passed"] else "FAIL"
@@ -374,6 +400,16 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 raise _UsageError("--deleting-spiffs-link needs --deleting")
             if args.guest is not None and args.guest == args.resident:
                 raise _UsageError("--guest and --resident must name different partitions")
+            if args.identity_source_partition is not None and args.identity_source is None:
+                raise _UsageError("--identity-source-partition needs --identity-source")
+            identity_source = None
+            if args.identity_source is not None:
+                identity_source = image.IdentitySource(
+                    _read(args.identity_source), args.identity_source_partition
+                )
+                if _same_file(args.identity_source, args.image):
+                    # Comparing an image with itself always passes, so it proves nothing.
+                    raise _UsageError("--identity-source must be another file than the image")
             sums = _read_text(args.sha256sums) if args.sha256sums else None
             return image.verify(
                 _read(args.image),
@@ -389,6 +425,7 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 deleting=args.deleting,
                 deleting_spiffs_link=getattr(args, "deleting_spiffs_link", None),
                 deleted=args.deleted,
+                identity_source=identity_source,
             )
         case ("image", "compare"):
             if args.resident is None:
