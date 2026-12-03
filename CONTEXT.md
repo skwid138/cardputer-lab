@@ -49,6 +49,18 @@ _Avoid_: guest environment (the staged app-plus-data design in the B8 research),
 How one exact guest release asset behaves beside the resident (compatible, compatible with conditions, incompatible or unassessed), always stated with how far it was validated; the firmware catalog defines both scales.
 _Avoid_: safe, unsafe (they hide what was checked)
 
+**Protected state**:
+What a guest must not change unexpectedly: app binaries, partition tables, identities, persistent app data, Launcher's registry and configuration, the shared NVS, SD-backed app state and correct boot behaviour.
+_Avoid_: protected assets (the narrower earlier list)
+
+**Daily-use library**:
+The guests admitted for everyday use beside the real identity: those classed compatible or compatible with conditions, at their exact assets.
+_Avoid_: approved list, safe list
+
+**Disposable test configuration**:
+A device and SD state whose loss is acceptable (no real identity or daily-use data, a verified full-flash image to restore) in which unassessed or incompatible firmware may be explored.
+_Avoid_: sandbox (it confines nothing)
+
 **Release binary**:
 A firmware file published by its upstream project, identified by version and digest.
 _Avoid_: firmware dump, a download of unknown origin (M5Burner/LauncherHub entries are sometimes dumps)
