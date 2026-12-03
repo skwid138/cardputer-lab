@@ -501,11 +501,18 @@ def launcher_image(tmp_path: Path, guest_data: bytes, mcdata: bytes | None = Non
 def test_verify_accepts_a_launcher_layout_with_a_guest_partition(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], guest: bytes
 ) -> None:
-    code, report, text = run(capsys, "image", "verify", str(launcher_image(tmp_path, guest)))
+    image = str(launcher_image(tmp_path, guest))
+    code, report, text = run(capsys, "image", "verify", image, "--resident", "mcdata")
     assert code == 0, text
     assert report["meshcore"]["partition"] == "mcdata"
     filesystems = {d["label"]: d["filesystem"] for d in report["data_partitions"]}
     assert filesystems == {"mcdata": "spiffs", "spiffs": "littlefs" if guest else "erased"}
+    # Without --resident the guest is still reported, not failed; only whose identity counts
+    # is left open, and that fails closed (#44).
+    code, report, _ = run(capsys, "image", "verify", image)
+    assert code == 1
+    assert failed_checks(report) == {"identity_partition_unambiguous"}
+    assert {d["label"]: d["filesystem"] for d in report["data_partitions"]} == filesystems
 
 
 def test_verify_fails_when_meshcore_data_was_reformatted_as_littlefs(

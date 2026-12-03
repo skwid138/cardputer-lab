@@ -6,7 +6,7 @@ legitimate runtime data change between two reads of the same device?"
 """
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from cardlab import meshcore, nvs
@@ -20,12 +20,13 @@ from cardlab.partitions import (
     PartitionTableError,
     parse_partition_table,
 )
-from cardlab.spiffs import SpiffsError, SpiffsVolume, read_spiffs
+from cardlab.spiffs import SpiffsError, SpiffsFile, SpiffsVolume, read_spiffs
 
 FLASH_SIZE = 8 * 1024 * 1024
 ESP32S3_CHIP_ID = 9
 _SUBTYPE_SPIFFS = 0x82
 _SUBTYPE_OTADATA = 0x00
+_OTADATA_MIN_SIZE = 0x2000  # two 4 KiB sectors, one esp_ota_select_entry_t each
 _SUBTYPE_FACTORY = 0x00
 _REGION_BOOTLOADER = (0x0, TABLE_OFFSET)
 _REGION_TABLE = (TABLE_OFFSET, TABLE_OFFSET + 0x1000)
@@ -83,6 +84,43 @@ def _spiffs_partitions(table: PartitionTable) -> list[Partition]:
     return [p for p in table.partitions if p.type == 0x01 and p.subtype == _SUBTYPE_SPIFFS]
 
 
+def _identity_copies(volume: SpiffsVolume) -> int:
+    return sum(1 for f in volume.files if f.name == meshcore.IDENTITY)
+
+
+def _identity_label(tables: list[PartitionTable | None], resident: str | None) -> str | None:
+    """The label of the one SPIFFS partition whose identity is MeshCore's in every table.
+
+    With a ``resident`` (the role context) it is exactly that partition. Without one, only a
+    table with a single SPIFFS-subtype partition says which it is: under Launcher a guest's
+    data shares the subtype, and which partition MeshCore mounts depends on the build. None
+    when any table is missing or has no, or more than one, candidate (#44).
+    """
+    labels: set[str] = set()
+    for table in tables:
+        if table is None:
+            return None
+        candidates = [
+            p for p in _spiffs_partitions(table) if resident is None or p.label == resident
+        ]
+        if len(candidates) != 1:
+            return None
+        labels.add(candidates[0].label)
+    return labels.pop() if len(labels) == 1 else None
+
+
+@dataclass(frozen=True)
+class IdentitySource:
+    """The authoritative image whose identity file the verified image's must equal (#49).
+
+    ``partition`` is the source's SPIFFS partition holding it; None means the source's only
+    SPIFFS partition. The bytes are never part of a repr, so they can't reach a log.
+    """
+
+    blob: bytes = field(repr=False)
+    partition: str | None = None
+
+
 def verify(
     blob: bytes,
     *,
@@ -98,6 +136,7 @@ def verify(
     deleting: str | None = None,
     deleting_spiffs_link: str | None = None,
     deleted: str | None = None,
+    identity_source: IdentitySource | None = None,
 ) -> dict[str, Any]:
     checks: list[Check] = []
     digest = hashlib.sha256(blob).hexdigest()
@@ -145,6 +184,12 @@ def verify(
 
     _verify_apps(blob, table, report, checks)
     _verify_data(blob, table, report, checks, expected_prefix, guest)
+    spiffs = _spiffs_partitions(table)
+    if resident is None and len(spiffs) > 1:
+        # Which of them holds MeshCore's identity is not established; never assume the first.
+        labels = ", ".join(p.label for p in spiffs)
+        detail = f"{len(spiffs)} SPIFFS partitions ({labels}) and no --resident"
+        checks.append(Check("identity_partition_unambiguous", False, detail))
     if resident is not None:
         _verify_resident(table, report, checks, resident, resident_size)
         registry = _launcher_registry(blob, table)
@@ -165,6 +210,8 @@ def verify(
             )
         if deleted is not None:
             _verify_deleted(table, registry, report, checks, deleted)
+    if identity_source is not None:
+        _verify_identity_source(blob, table, report, checks, resident, identity_source)
     return _finish(report, checks)
 
 
@@ -242,6 +289,11 @@ def _verify_data(
             summary["partition"] = partition.label
             report["meshcore"] = summary
             checks.extend(_meshcore_checks(summary, expected_prefix))
+            copies = _identity_copies(volume)
+            if copies > 1:
+                # Which same-named file the firmware opens depends on its lookup order.
+                detail = f"{copies} identity files in {partition.label}"
+                checks.append(Check("identity_file_unique", False, detail))
     if report["meshcore"] is None:
         checks.append(Check("meshcore_identity_present", False, "no MeshCore identity found"))
 
@@ -361,7 +413,9 @@ def _verify_registry(
 @dataclass(frozen=True)
 class GuestExpectations:
     size: int | None = None
-    filesystem: str | None = None  # erased, littlefs, spiffs, unformatted or ambiguous
+    # erased, littlefs, spiffs or unformatted; "ambiguous" is what a read may *hold*, and as a
+    # requirement it matches nothing (owner decision A4).
+    filesystem: str | None = None
     sha256: str | None = None  # the guest's bytes when a later read must find them unchanged
 
 
@@ -416,12 +470,140 @@ def _verify_guest(
     checks.append(Check("guest_no_overlap", inside and not overlapping, detail))
     found = report["guest"]["filesystem"]
     if expected.filesystem is not None:
-        matches = found == expected.filesystem
+        matches = found == expected.filesystem and found != "ambiguous"
         checks.append(Check("guest_filesystem", matches, "" if matches else f"found {found}"))
     if expected.sha256 is not None:
         same = report["guest"]["sha256"] == expected.sha256
         detail = "" if same else "the guest's bytes changed since the recorded read"
         checks.append(Check("guest_unchanged", same, detail))
+
+
+_IDENTITY_FILE_SIZE = 96  # public key, then the expanded private key (meshcore.py)
+
+
+@dataclass
+class _IdentityFile:
+    """Where an image's identity file is and whether it was established: never its bytes.
+
+    ``data`` stays in memory for the comparison only; it is excluded from the repr, and
+    nothing but the fields named in ``report`` leaves this module.
+    """
+
+    partition: str | None = None
+    present: bool | None = None
+    size: int | None = None
+    data: bytes | None = field(default=None, repr=False)
+    problem: str = ""
+
+    def report(self, prefix: str = "") -> dict[str, Any]:
+        return {
+            f"{prefix}partition": self.partition,
+            f"{prefix}present": self.present,
+            f"{prefix}size": self.size,
+        }
+
+
+def _identity_file(
+    blob: bytes, table: PartitionTable, label: str | None, *, side: str, label_flag: str
+) -> _IdentityFile:
+    """The one identity file in the one SPIFFS partition ``label`` (or the only one).
+
+    ``side`` names the image in problems ("image", "source"). Every step must be
+    established: exactly one candidate partition, a readable and intact SPIFFS volume,
+    exactly one undamaged identity file of exactly 96 bytes. Otherwise ``problem`` says
+    which step failed, naming only labels, counts and sizes.
+    """
+    found = _IdentityFile()
+    candidates = [p for p in _spiffs_partitions(table) if label is None or p.label == label]
+    if len(candidates) != 1:
+        found.problem = (
+            f"{len(candidates)} SPIFFS partitions in the {side} and no {label_flag}"
+            if label is None
+            else f"{len(candidates)} SPIFFS partitions labelled {label} in the {side}"
+        )
+        return found
+    part = candidates[0]
+    found.partition = part.label
+    where = part.label if side == "image" else f"the {side}'s {part.label}"
+    try:
+        volume = read_spiffs(_slice(blob, part))
+    except SpiffsError:
+        found.problem = f"{where} is not a readable SPIFFS volume"
+        return found
+    if not volume.magic_valid or volume.problems:
+        # The firmware would reformat (or might misread) such a volume: not established.
+        found.problem = f"{where} is not an intact SPIFFS volume"
+        return found
+    if volume.warnings:
+        # One block with a wrong magic: SPIFFS 0.3.7 erases it at mount
+        # (spiffs_nucleus.c, spiffs_obj_lu_scan), with whatever it held.
+        found.problem = f"{where} has a block that SPIFFS would erase at mount"
+        return found
+    files: list[SpiffsFile] = [f for f in volume.files if f.name == meshcore.IDENTITY]
+    found.present = bool(files)
+    if len(files) != 1:
+        found.problem = (
+            f"{len(files)} identity files in {where}" if files else f"no identity file in {where}"
+        )
+        return found
+    found.size = files[0].size
+    if files[0].problems:
+        found.problem = f"the identity file in {where} is damaged"
+        return found
+    if files[0].size != _IDENTITY_FILE_SIZE or len(files[0].data) != _IDENTITY_FILE_SIZE:
+        found.problem = (
+            f"the identity file in {where} is {files[0].size} bytes, not {_IDENTITY_FILE_SIZE}"
+        )
+        return found
+    found.data = files[0].data
+    return found
+
+
+def _source_table(blob: bytes) -> tuple[PartitionTable | None, str]:
+    try:
+        table = parse_partition_table(
+            blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(blob)
+        )
+    except PartitionTableError:
+        return None, "the source's partition table is unreadable"
+    if table.md5_valid is not True or table.problems:
+        return None, "the source's partition table is invalid"
+    return table, ""
+
+
+def _verify_identity_source(
+    blob: bytes,
+    table: PartitionTable,
+    report: dict[str, Any],
+    checks: list[Check],
+    resident: str | None,
+    source: IdentitySource,
+) -> None:
+    """The complete identity file equals the authoritative source's, byte for byte (#49).
+
+    In this image it is read from the resident when one is given, else from the only SPIFFS
+    partition; in the source, from ``source.partition``, else from its only SPIFFS
+    partition. Read-only. Only labels, sizes, presence and the verdict are reported: never
+    the bytes, a digest or any other value derived from them. Anything that can't be
+    established fails, and ``equal`` is then None.
+    """
+    mine = _identity_file(blob, table, resident, side="image", label_flag="--resident")
+    source_table, problem = _source_table(source.blob)
+    theirs = _IdentityFile(problem=problem)
+    if source_table is not None:
+        theirs = _identity_file(
+            source.blob,
+            source_table,
+            source.partition,
+            side="source",
+            label_flag="--identity-source-partition",
+        )
+    equal = None
+    if mine.data is not None and theirs.data is not None:
+        equal = mine.data == theirs.data
+    report["identity_source"] = mine.report() | theirs.report("source_") | {"equal": equal}
+    problem = mine.problem or theirs.problem or ("" if equal else "the identity files differ")
+    checks.append(Check("identity_matches_source", equal is True, problem))
 
 
 def _alignment(partition: Partition) -> int:
@@ -640,12 +822,63 @@ def _image_validity(blob: bytes, context: CompareContext | None = None) -> dict[
     return validity
 
 
-def compare(first: bytes, second: bytes, context: CompareContext | None = None) -> dict[str, Any]:
+def _boots_expected_app(blob: bytes, table: PartitionTable | None, app: str) -> Check:
+    """The second read's otadata selects exactly ``app`` (owner decision A3, #39).
+
+    Replaces boot-slot equality when a Launcher launch between the reads is expected. ESP-IDF's
+    bootloader (v4.4.7 bootloader_utility.c) boots OTA slot (seq - 1) % count of the valid
+    otadata entry with the highest sequence, indexing slots by OTA subtype, and reads the
+    last otadata partition in the table. Anything that leaves the choice open fails: no
+    single otadata partition, OTA subtypes that aren't ota_0..ota_N, ``app`` not exactly one
+    OTA app partition, no valid entry (the bootloader's fallback is not a selection), or a
+    selected entry pending verification (a rollback-enabled bootloader aborts it).
+    """
+    name = "b_boots_expected_app"
+    if table is None:
+        return Check(name, False, "b's partition table is unreadable")
+    slots = table.ota_app_partitions()
+    if [p.subtype for p in slots] != list(range(0x10, 0x10 + len(slots))):
+        detail = "b's OTA app slots are not ota_0 to ota_N without gaps or duplicates"
+        return Check(name, False, detail)
+    matches = [p for p in table.partitions if p.label == app]
+    if len(matches) != 1:
+        return Check(name, False, f"{len(matches)} partitions labelled {app} in b")
+    if matches[0] not in slots:
+        return Check(name, False, f"{app} is not an OTA app partition in b")
+    otadata = [p for p in table.partitions if (p.type, p.subtype) == (0x01, _SUBTYPE_OTADATA)]
+    if len(otadata) != 1:
+        return Check(name, False, f"{len(otadata)} otadata partitions in b")
+    if otadata[0].size < _OTADATA_MIN_SIZE:
+        # The bootloader's read_otadata fails on it, and the device resets instead of booting.
+        return Check(name, False, "b's otadata partition is smaller than two 4 KiB sectors")
+    selection = select_boot_slot(_slice(blob, otadata[0]), ota_slot_count=len(slots))
+    if selection.valid_entries == 0 or selection.slot is None:
+        return Check(name, False, "b's otadata has no valid entry, so it selects no app")
+    if selection.pending_verify:
+        detail = (
+            "b's selected otadata entry is pending verification, which a rollback-enabled "
+            "bootloader would abort"
+        )
+        return Check(name, False, detail)
+    selected = slots[selection.slot].label
+    detail = "" if selected == app else f"b's otadata selects {selected}, not {app}"
+    return Check(name, selected == app, detail)
+
+
+def compare(
+    first: bytes,
+    second: bytes,
+    context: CompareContext | None = None,
+    *,
+    expect_boot_b: str | None = None,
+) -> dict[str, Any]:
     """Compare two reads of the same MeshCore device.
 
     Passing requires positive evidence, never the absence of a finding: both images must
     pass ``verify`` on their own (so identically broken inputs fail), and the identity must
-    be present in both and identical. An identity comparison that could not be made is a
+    be present in both and identical. It is judged in exactly one partition: the context's
+    resident, or else the only SPIFFS-subtype partition of both reads (#44). An identity
+    comparison that could not be made, including one whose partition is ambiguous, is a
     failure, not a success.
 
     With a Launcher ``context``, each image is judged by ``verify`` with that resident and
@@ -653,7 +886,13 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
     identity are compared in the resident only, and the pass/fail conditions are also
     reported as named checks. The boot-slot condition is unchanged: a different boot slot
     still fails, but as its own check, apart from any verification failure.
+
+    ``expect_boot_b`` (needs a context) replaces boot-slot equality with
+    ``b_boots_expected_app``: the second read's otadata must select exactly that app
+    partition. Every other condition stays.
     """
+    if expect_boot_b is not None and context is None:
+        raise ValueError("expect_boot_b needs a Launcher context")
     report: dict[str, Any] = {"version": 1}
     if context is not None:
         report["context"] = context.summary()
@@ -697,10 +936,11 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
     report["boot_slot_identical"] = boot_a == boot_b
     if context is not None:
         report["boot_slot"] = {"a": boot_a, "b": boot_b}
+    if expect_boot_b is not None:
+        report["boot_slot"]["expected_b"] = expect_boot_b
 
     files: list[dict[str, Any]] = []
     data_partitions: list[dict[str, Any]] = []
-    identity_identical: bool | None = None
     first_volumes = _volumes(first, table)
     second_volumes = _volumes(second, second_table) if second_table is not None else {}
     for label, a_volume in sorted(first_volumes.items()):
@@ -721,19 +961,25 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
             {"name": n, "equal": a.get(n) == b.get(n), "in_a": n in a, "in_b": n in b}
             for n in sorted(a.keys() | b.keys())
         ]
-        if meshcore.IDENTITY in a or meshcore.IDENTITY in b:
-            identity_identical = a.get(meshcore.IDENTITY) == b.get(meshcore.IDENTITY)
+    identity_identical = _identity_identical(
+        first_volumes,
+        second_volumes,
+        _identity_label([table, second_table], context.resident if context else None),
+    )
     report["data_partitions"] = data_partitions
     report["meshcore_files"] = files
     report["identity_identical"] = identity_identical
     unusable = [d["label"] for d in data_partitions if not d["usable_in_b"]]
     boot_detail = "" if boot_a == boot_b else f"a boots {boot_a}, b boots {boot_b}"
+    boot_check = Check("boot_slot_identical", boot_a == boot_b, boot_detail)
+    if expect_boot_b is not None:
+        boot_check = _boots_expected_app(second, second_table, expect_boot_b)
     conditions = [
         Check("a_passes_verify", report["a"]["valid"], _failed_count(report["a"])),
         Check("b_passes_verify", report["b"]["valid"], _failed_count(report["b"])),
         Check("code_identical", report["code_identical"]),
         Check("same_size", report["same_size"]),
-        Check("boot_slot_identical", boot_a == boot_b, boot_detail),
+        boot_check,
         Check("data_partitions_usable_in_b", not unusable, ", ".join(unusable)),
     ]
     if context is not None and context.guest is not None:
@@ -747,6 +993,26 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
         return _finish(report, conditions)
     report["passed"] = all(c.passed for c in conditions)  # standalone: no checks list, as before
     return report
+
+
+def _identity_identical(
+    first: dict[str, SpiffsVolume | None], second: dict[str, SpiffsVolume | None], label: str | None
+) -> bool | None:
+    """Whether the identity file in partition ``label`` is the same in both reads.
+
+    Judged in that one partition only, never accumulated or overwritten across partitions.
+    None (a failure) when no single partition was established or either volume is unreadable.
+    """
+    a_volume = first.get(label) if label is not None else None
+    b_volume = second.get(label) if label is not None else None
+    if a_volume is None or b_volume is None:
+        return None
+    if _identity_copies(a_volume) > 1 or _identity_copies(b_volume) > 1:
+        return None  # which copy counts is not established
+    a, b = meshcore.file_digests(a_volume), meshcore.file_digests(b_volume)
+    if meshcore.IDENTITY not in a and meshcore.IDENTITY not in b:
+        return None
+    return a.get(meshcore.IDENTITY) == b.get(meshcore.IDENTITY)
 
 
 # Guest contents that hold (or may hold) the guest's data. Once a read finds one of these,
