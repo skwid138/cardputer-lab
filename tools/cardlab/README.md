@@ -18,7 +18,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
   - the bootloader (ESP32-S3 chip id, checksum, SHA-256);
   - the partition table (MD5, alignment, overlaps);
   - the app that otadata would boot (checksum, SHA-256, embedded description);
-  - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages);
+  - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages). SPIFFS tolerates one block with a wrong magic and erases it at mount, so that block is a warning, and a file with any page in it counts as damaged ([#57](https://github.com/skwid138/cardputer-lab/issues/57)). The shared reader applies this everywhere, so `extract-spiffs` refuses such a volume too;
   - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length);
   - that there is exactly one identity file in that volume (`identity_file_unique`, which appears only when it fails): which of two same-named files the firmware opens depends on its lookup order;
   - **which partition holds that identity** ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one SPIFFS-subtype partition and no `--resident`, it is ambiguous, and `identity_partition_unambiguous` fails. Under Launcher a guest's data shares the subtype, and which partition MeshCore mounts depends on the layout and the build, so the first one found is never assumed.
