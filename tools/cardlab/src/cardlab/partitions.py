@@ -34,6 +34,17 @@ _DATA_SUBTYPES = {
 }
 
 
+def type_code(name: str) -> int | None:
+    """The partition type for a name such as ``app`` or ``data``."""
+    return next((code for code, n in _TYPE_NAMES.items() if n == name), None)
+
+
+def subtype_code(type_: int, name: str) -> int | None:
+    """The subtype for a name such as ``ota_0`` (apps) or ``spiffs`` (data)."""
+    names = _APP_SUBTYPES if type_ == 0x00 else _DATA_SUBTYPES
+    return next((code for code, n in names.items() if n == name), None)
+
+
 class PartitionTableError(ValueError):
     """The bytes are not a readable partition table."""
 
@@ -122,7 +133,7 @@ def parse_partition_table(blob: bytes, *, flash_size: int | None = None) -> Part
 
     if md5_valid is None:
         problems.append("no MD5 entry; the table cannot be checked for corruption")
-    problems.extend(_layout_problems(partitions, flash_size))
+    problems.extend(layout_problems(partitions, flash_size))
     return PartitionTable(partitions, md5_valid, problems)
 
 
@@ -134,7 +145,7 @@ def _is_ota_app(p: Partition) -> bool:
     return p.type == 0x00 and 0x10 <= p.subtype <= 0x1F
 
 
-def _layout_problems(partitions: list[Partition], flash_size: int | None) -> list[str]:
+def layout_problems(partitions: list[Partition], flash_size: int | None) -> list[str]:
     """Structural rules, mirroring M5Launcher 3.0.0's launcherPartitionValidate
     (src/partition_table_model.cpp:274-340 @ 4b06de6), so cardlab rejects what Launcher would.
     """

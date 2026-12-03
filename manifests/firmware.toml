@@ -1,0 +1,280 @@
+# Firmware manifest (#6): declarative firmware definitions, tracked in Git.
+#
+# - Pins each release binary by URL, size and SHA-256. Downloads go to the git-ignored cache
+#   (.cache/firmware/<id>/<version>/<asset>) via `cardlab fw fetch`, never into Git.
+# - `install` is what Launcher 3.0.0 creates when it installs the file from SD. `cardlab fw check`
+#   cross-checks it against the cached binary.
+# - `mounts` is what the firmware opens at runtime, and how it finds the partition.
+# - `assessment` rates each guest under the catalog's policy A2
+#   (docs/ecosystem/firmware-compatibility.md, "Classes and validation levels"):
+#   - `class`: compatible, compatible-with-conditions, incompatible or unassessed, for the exact
+#     pinned asset; `conditions` names each condition, word for word as the catalog's row does;
+#   - `validation`: source-assessed, binary-inspected or hardware-validated (none if unassessed).
+#   The launcher and the resident have no class: the layout defines them.
+# - `hardware` records are physical observations on the lab's device, each bounded by its scope,
+#   layout and date. `hardware-validated` means a passed record in this layout, and only within
+#   that record's scope.
+# - The daily-use library is the guests classed compatible or compatible-with-conditions, at
+#   these exact assets. `sd = true` selects guests from it for the card. Downloading a firmware
+#   (`cardlab fw fetch`) never admits it.
+# - The manifest must agree with the catalog: tools/cardlab/tests/test_manifest_catalog.py checks
+#   every class, condition, validation level and binary fact against the catalog and its
+#   inspector results.
+# - A provisioning manifest is never a backup: identities, configs and app data are backed up
+#   privately, outside this repository.
+# - Updates are deliberate: add a new [[firmware]] entry for a new version and keep the previous
+#   known-working one.
+#
+# Metadata (size, digest, tag commit, license) checked against the GitHub API on 2026-12-02.
+# Storage behaviour: docs/ecosystem/firmware-compatibility.md, guest catalog (PR #35, 2026-12-01).
+# Classes: the same catalog, re-rated under owner policy A2 (2026-12-03).
+
+schema = 1
+
+[layout]
+name = "launcher-3.0.0-resident"
+description = "Launcher 3.0.0 with zbruceli MeshCore as the resident and its data in mcdata (migration Option A)"
+launcher = "launcher"
+resident = "zbruceli-meshcore"
+resident_data = "mcdata"
+flash_size = 0x800000
+# docs/guides/m5launcher-migration.md, "Why this layout works"; checked on the device in
+# rehearsal attempt 2 (2026-12-02, issue #5).
+partitions = [
+  { label = "nvs", type = "data", subtype = "nvs", offset = 0x9000, size = 0x5000 },
+  { label = "otadata", type = "data", subtype = "ota", offset = 0xE000, size = 0x2000 },
+  { label = "app0", type = "app", subtype = "test", offset = 0x10000, size = 0x150000 },
+  { label = "coredump", type = "data", subtype = "coredump", offset = 0x160000, size = 0x10000 },
+  { label = "meshco", type = "app", subtype = "ota_0", offset = 0x170000, size = 0x170000 },
+  { label = "mcdata", type = "data", subtype = "spiffs", offset = 0x2E0000, size = 0x70000 },
+]
+
+# --- Launcher 3.0.0 (the host; flashed over USB, not installed from SD) ---------------------------
+
+[[firmware]]
+id = "launcher"
+name = "M5Launcher"
+version = "3.0.0"
+license = "MIT"
+chip = "esp32s3"
+board = "m5stack-cardputer"
+format = "merged"
+sd = false
+mounts = []  # no flash filesystem in src/ @ 4b06de6; it keeps its files on the SD card
+
+[firmware.source]
+repo = "bmorcelli/Launcher"
+tag = "3.0.0"
+commit = "4b06de691df15b0fe6a9f09f56d1d107bbf32b12"
+asset = "Launcher-m5stack-cardputer.bin"
+url = "https://github.com/bmorcelli/Launcher/releases/download/3.0.0/Launcher-m5stack-cardputer.bin"
+size = 1431680
+sha256 = "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee"
+upstream_digest = "sha256:de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee"
+
+[firmware.assessment]
+date = "2026-12-01"
+summary = "The host. Installs guests from SD into the next OTA slot and keeps its table sorted by offset. An install adopts an existing partition with the declared label without erasing it, and spiffs survives every delete. Mounts no flash filesystem itself. Flashing it erases NVS."
+sources = [
+  "docs/guides/m5launcher-migration.md, Rules while Launcher is installed",
+  "bmorcelli/Launcher 4b06de6: src/sd_functions.cpp, src/partition_install_layout.cpp, src/app_registry.cpp",
+]
+
+[[firmware.hardware]]
+date = "2026-12-02"
+layout = "launcher-3.0.0-resident"
+result = "passed"
+scope = [
+  "flashed over standalone zbruceli MeshCore from the host",
+  "Partition Manager rename of MeshCore's data to mcdata, written with Apply Changes",
+  "SD install of a guest with its own spiffs, its deletion and its reinstall",
+  "switching between the resident and the guest",
+]
+not_validated = [
+  "power loss during partition-table or partition writes",
+  "its /bkp backups and restores",
+  "its install layout menu",
+]
+open_issues = ["confirmation prompts can be obscured or easily missed"]
+evidence = "rehearsal attempt 2 (issue #5); private checkpoint reads verified with cardlab"
+
+# --- zbruceli MeshCore v0.5.0 (the resident) ------------------------------------------------------
+
+[[firmware]]
+id = "zbruceli-meshcore"
+name = "zbruceli MeshCore"
+version = "v0.5.0"
+license = "MIT"
+chip = "esp32s3"
+board = "cardputer-adv"
+format = "merged"
+sd = true
+
+[firmware.source]
+repo = "zbruceli/meshcore_cardputer"
+tag = "v0.5.0"
+commit = "a06ed3ac10977ea53f1c337c759d14ec924903c6"
+asset = "meshcore-cardputer-v0.5.0.bin"
+url = "https://github.com/zbruceli/meshcore_cardputer/releases/download/v0.5.0/meshcore-cardputer-v0.5.0.bin"
+size = 1563936
+sha256 = "f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676"
+upstream_digest = "sha256:f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676"
+
+[firmware.install]
+app_slot = 0x170000
+data = [{ label = "spiffs", subtype = "spiffs", size = 0x70000 }]
+
+[[firmware.mounts]]
+filesystem = "spiffs"
+locate = "first-of-subtype"
+subtype = "spiffs"
+format_on_fail = "at-boot"
+evidence = "src/main.cpp:256-262 @ a06ed3a: SPIFFS.begin(false), then SPIFFS.begin(true) which formats; no label, so ESP-IDF v4.4.7 opens the first SPIFFS-subtype partition (esp_spiffs.c:163-166)"
+
+[firmware.assessment]
+date = "2026-12-01"
+summary = "The resident. Its node data, including the identity, live in the first SPIFFS-subtype partition whatever its label, formatted at boot if it does not mount, so mcdata must stay the first and lowest-offset SPIFFS partition. The MeshCore phone app's factory reset erases all NVS, Launcher's and every guest's."
+sources = [
+  "docs/guides/m5launcher-migration.md, Why this layout works",
+  "docs/ecosystem/firmware-compatibility.md, guest catalog (PR #35)",
+]
+
+[[firmware.hardware]]
+date = "2026-12-02"
+layout = "launcher-3.0.0-resident"
+result = "passed"
+scope = [
+  "installed by Launcher from SD, its data renamed to mcdata (0x70000 at 0x2E0000)",
+  "identity and data byte-identical across a guest's install, deletion, reinstall and three app switches",
+  "boots from a spiffsgen-packed mcdata with the same identity and no onboarding",
+]
+not_validated = [
+  "radio and Bluetooth under Launcher (the Cap was removed)",
+  "writes, garbage collection and capacity on a spiffsgen-packed mcdata",
+  "the real identity under Launcher (a disposable identity was used)",
+]
+evidence = "rehearsal attempt 2 (issue #5); private checkpoint reads verified with cardlab"
+
+[[firmware.hardware]]
+date = "2026-12-02"
+layout = "standalone"
+result = "passed"
+scope = [
+  "the real identity after a byte-identical full-image restore",
+  "direct messages and the private channel both ways with the peer node",
+  "Bluetooth with the Cap and antenna fitted",
+]
+open_issues = [
+  "with the Cap removed, Bluetooth appeared to connect but synchronisation failed; cause not established",
+]
+evidence = "rehearsal Stage 7 (issue #5); owner's observations"
+
+# --- ESP32 Bit Pirate v1.8 (guest; daily-use library, selected for the SD card) ------------------
+
+[[firmware]]
+id = "bit-pirate"
+name = "ESP32 Bit Pirate"
+version = "v1.8"
+license = "MIT"
+chip = "esp32s3"
+board = "cardputer-adv"
+format = "merged"
+sd = true
+
+[firmware.source]
+repo = "geo-tp/ESP32-Bit-Pirate"
+tag = "v1.8"
+commit = "8a91778e25b699c59f34542d8ea8d405fa7e4020"
+asset = "bit_pirate_18_cardputer-adv.bin"
+url = "https://github.com/geo-tp/ESP32-Bit-Pirate/releases/download/v1.8/bit_pirate_18_cardputer-adv.bin"
+size = 4127008
+sha256 = "822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab"
+upstream_digest = "sha256:822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab"
+
+[firmware.install]
+app_slot = 0x3E0000
+data = [{ label = "spiffs", subtype = "spiffs", size = 0x70000 }]
+
+[[firmware.mounts]]
+filesystem = "littlefs"
+locate = "label"
+label = "spiffs"
+format_on_fail = "on-demand"
+evidence = "src/Services/LittleFsService.cpp:7-16 @ 8a91778: LittleFS, default label spiffs, format-on-fail, only for storage features and the Wi-Fi web terminal"
+
+[firmware.assessment]
+class = "compatible-with-conditions"
+conditions = [
+  "never use its USB mass-storage mode (it hands the raw SD card to the host)",
+]
+validation = "hardware-validated"
+date = "2026-12-03"
+summary = "Mounts LittleFS by the label spiffs, on demand only, so it never opens mcdata. Fits beside the resident: slot 0x3E0000 plus spiffs 0x70000. Its USB mass-storage mode is an avoidable, operator-triggered action that puts SD-backed state at risk, hence the condition. Its explicit format touches only its own spiffs, an expected change; the Arduino core erases the shared NVS when it is full, a platform recovery path."
+sources = ["docs/ecosystem/firmware-compatibility.md, guest catalog and ESP32 Bit Pirate v1.8 notes (policy A2, 2026-12-03)"]
+
+[[firmware.hardware]]
+date = "2026-12-02"
+layout = "launcher-3.0.0-resident"
+result = "passed"
+scope = [
+  "installed beside the resident with its own spiffs at 0x730000",
+  "a LittleFS profile saved, then byte-identical across three app switches",
+  "the profile reloaded at application level",
+]
+not_validated = [
+  "radio (the Cap was removed)",
+  "Bluetooth",
+  "Wi-Fi and its web terminal",
+  "USB mass storage",
+  "the bus and peripheral tools (UART, I2C, SPI, 1-Wire, JTAG scan, logic analyser)",
+  "every other function",
+]
+open_issues = [
+  "an unexplained ESP-IDF core dump naming Bit Pirate v1.8 was written during the profile-load run; not decoded",
+]
+evidence = "rehearsal attempt 2 (issue #5); private checkpoint reads verified with cardlab"
+
+# --- Bruce 1.16.1 (guest; daily-use library, not selected for the SD card) ------------------------
+
+[[firmware]]
+id = "bruce"
+name = "Bruce"
+version = "1.16.1"
+license = "AGPL-3.0"
+chip = "esp32s3"
+board = "m5stack-cardputer"
+format = "merged"
+sd = false
+
+[firmware.source]
+repo = "BruceDevices/firmware"
+tag = "1.16.1"
+commit = "ba519c936c87b89c9c667c15b932d7faca5360d5"
+asset = "Bruce-m5stack-cardputer.bin"
+url = "https://github.com/BruceDevices/firmware/releases/download/1.16.1/Bruce-m5stack-cardputer.bin"
+size = 4166960
+sha256 = "e0a06966e601fecdb78470168b423690392f5ca14502a703588d4d14d0722033"
+upstream_digest = "sha256:e0a06966e601fecdb78470168b423690392f5ca14502a703588d4d14d0722033"
+
+[firmware.install]
+app_slot = 0x3F0000
+data = [{ label = "spiffs", subtype = "spiffs", size = 0x70000 }]
+
+[[firmware.mounts]]
+filesystem = "littlefs"
+locate = "label"
+label = "spiffs"
+format_on_fail = "at-boot"
+evidence = "src/main.cpp:190-192 @ ba519c9: LittleFS, label spiffs, formatted at boot if it does not mount"
+
+[firmware.assessment]
+class = "compatible-with-conditions"
+conditions = [
+  "no Bruce radio features while the Cap LoRa is attached",
+  "never use Mass Storage, and never choose it as the startup app",
+  "never run the pwnagotchi spam feature (its code erases all NVS when it is full)",
+]
+validation = "binary-inspected"
+date = "2026-12-03"
+summary = "Mounts LittleFS by the label spiffs and formats it at boot if it does not mount: beside the resident that is its own partition, but with MeshCore's data still labelled spiffs it would format the identity. Fits: slot 0x3F0000 plus spiffs 0x70000. Mass Storage exposes the raw SD card and can be chosen as the startup app; the pwnagotchi spam feature erases all NVS when it is full; its Cap CC1101 preset drives Cap LoRa pins."
+sources = ["docs/ecosystem/firmware-compatibility.md, guest catalog and Bruce notes (policy A2, 2026-12-03)"]
