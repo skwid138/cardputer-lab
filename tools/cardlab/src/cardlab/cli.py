@@ -49,6 +49,16 @@ def _resident_label(value: str) -> str:
     return value
 
 
+def _link_label(value: str) -> str | None:
+    return None if value == "none" else _label(value)
+
+
+def _sha256(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise argparse.ArgumentTypeError("expected a SHA-256 digest of 64 hexadecimal characters")
+    return value.lower()
+
+
 def _size(value: str) -> int:
     try:
         size = int(value, 0)
@@ -135,12 +145,44 @@ def _parser() -> argparse.ArgumentParser:
         help="expected size of the guest partition, e.g. 0x70000 (needs --guest)",
     )
     verify.add_argument(
+        "--guest-filesystem",
+        choices=["erased", "littlefs", "spiffs", "unformatted"],
+        help="what the guest partition must hold, e.g. littlefs once it has saved data",
+    )
+    verify.add_argument(
+        "--guest-sha256",
+        type=_sha256,
+        metavar="DIGEST",
+        help=(
+            "the guest partition's sha256 from an earlier checkpoint (its report's "
+            "guest.sha256); fails if the guest's bytes have changed since (needs --guest)"
+        ),
+    )
+    verify.add_argument(
         "--deleting",
         type=_label,
         metavar="APP",
         help=(
-            "an app about to be deleted in Launcher: fails unless Launcher's delete would "
-            "neither erase nor move the resident partition (needs --resident)"
+            "an app about to be deleted in Launcher: fails unless the registry is fully "
+            "established, holds the expected association for APP, and Launcher's delete "
+            "would neither erase nor move the resident (needs --resident and "
+            "--deleting-spiffs-link)"
+        ),
+    )
+    verify.add_argument(
+        "--deleting-spiffs-link",
+        type=_link_label,
+        metavar="LABEL",
+        default=argparse.SUPPRESS,
+        help="the data link the registry must hold for --deleting's app, or none",
+    )
+    verify.add_argument(
+        "--deleted",
+        type=_label,
+        metavar="APP",
+        help=(
+            "an app just deleted in Launcher: fails unless no partition has its label and "
+            "the fully established registry holds no key for it (needs --resident)"
         ),
     )
 
@@ -278,11 +320,22 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                     ("--resident-size", args.resident_size),
                     ("--guest", args.guest),
                     ("--deleting", args.deleting),
+                    ("--deleted", args.deleted),
                 ):
                     if value is not None:
                         raise _UsageError(f"{flag} needs --resident")
-            if args.guest_size is not None and args.guest is None:
-                raise _UsageError("--guest-size needs --guest")
+            for flag, value in (
+                ("--guest-size", args.guest_size),
+                ("--guest-filesystem", args.guest_filesystem),
+                ("--guest-sha256", args.guest_sha256),
+            ):
+                if value is not None and args.guest is None:
+                    raise _UsageError(f"{flag} needs --guest")
+            has_link = hasattr(args, "deleting_spiffs_link")
+            if args.deleting is not None and not has_link:
+                raise _UsageError("--deleting needs --deleting-spiffs-link (a label, or none)")
+            if has_link and args.deleting is None:
+                raise _UsageError("--deleting-spiffs-link needs --deleting")
             if args.guest is not None and args.guest == args.resident:
                 raise _UsageError("--guest and --resident must name different partitions")
             sums = _read_text(args.sha256sums) if args.sha256sums else None
@@ -295,7 +348,11 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 resident_size=args.resident_size,
                 guest=args.guest,
                 guest_size=args.guest_size,
+                guest_filesystem=args.guest_filesystem,
+                guest_sha256=args.guest_sha256,
                 deleting=args.deleting,
+                deleting_spiffs_link=getattr(args, "deleting_spiffs_link", None),
+                deleted=args.deleted,
             )
         case ("image", "compare"):
             return image.compare(_read(args.first), _read(args.second))

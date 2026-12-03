@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from nvs_builder import NvsBuilder
 
 from cardlab.cli import main
 from cardlab.ed25519 import expand_seed, public_key_from_expanded
@@ -704,9 +705,7 @@ NVS_WIFI_SECRET = b"WIFI-PASSWORD-SECRET-0123456789"
 NVS_BLE_SECRET = b"BLE-IRK-SECRET-" + bytes(range(16))
 
 
-def registry_nvs(links: dict[str, str]) -> bytes:
-    from nvs_builder import NvsBuilder
-
+def registry_builder(links: dict[str, str]) -> NvsBuilder:
     b = NvsBuilder()
     b.namespace("l_wifi")
     b.string("l_wifi", "p_0000ABCD", NVS_WIFI_SECRET)
@@ -715,7 +714,20 @@ def registry_nvs(links: dict[str, str]) -> bytes:
     b.namespace("l_apps")
     for key, value in links.items():
         b.string("l_apps", key, value.encode())
-    return b.build()
+    return b
+
+
+def registry_nvs(links: dict[str, str]) -> bytes:
+    return registry_builder(links).build()
+
+
+# Launcher registers each app under its partition label (display name), plus its links.
+DEVICE_LINKS = {
+    "app0": "meshcore-cardputer-v",
+    "s_app0": "spiffs",
+    "bitpir": "bit_pirate_18_cardpu",
+    "s_bitpir": "spiffs",
+}
 
 
 def device_image(
@@ -725,6 +737,8 @@ def device_image(
     guest: tuple[int, int, int, bytes] | None = None,
     coredump: bool = True,
     nvs: bool = True,
+    nvs_bytes: bytes | None = None,
+    bitpir: bool = True,
 ) -> Path:
     """guest = (subtype, offset, size, contents) of a partition labelled spiffs."""
     from builders import Entry, place
@@ -739,8 +753,9 @@ def device_image(
     entries += [
         Entry(0, 0x10, 0x170000, 0x170000, "app0"),  # MeshCore ("meshco" on the device)
         Entry(1, 0x82, 0x2E0000, SPIFFS_SIZE, "mcdata"),
-        Entry(0, 0x11, 0x350000, 0x3E0000, "bitpir"),
     ]
+    if bitpir:
+        entries.append(Entry(0, 0x11, 0x350000, 0x3E0000, "bitpir"))
     if guest is not None:
         entries.append(Entry(1, guest[0], guest[1], guest[2], "spiffs"))
     entries.sort(key=lambda e: e.offset)
@@ -749,8 +764,8 @@ def device_image(
     place(flash, 0x10000, app_image(project="launcher"))
     place(flash, 0x2E0000, node_spiffs())
     if nvs:
-        default = {"s_app0": "spiffs", "s_bitpir": "spiffs"}
-        place(flash, 0x9000, registry_nvs(default if links is None else links))
+        registry = registry_nvs(DEVICE_LINKS if links is None else links)
+        place(flash, 0x9000, registry if nvs_bytes is None else nvs_bytes)
     if guest is not None:
         place(flash, guest[1], guest[3].ljust(guest[2], b"\xff"))
     path.write_bytes(bytes(flash))
@@ -758,6 +773,7 @@ def device_image(
 
 
 GUEST = (0x82, 0x730000, SPIFFS_SIZE, b"")
+SPIFFS_LINK = ["--deleting-spiffs-link", "spiffs"]
 
 
 def check_guest(*extra: str) -> list[str]:
@@ -776,8 +792,12 @@ def test_registry_is_reported_and_an_unlinked_resident_passes(
     code, report, text = run(capsys, "image", "verify", str(device_image(tmp_path)), *resident())
     assert code == 0, text
     assert report["launcher_registry"] == {
-        "app0": {"spiffs": "spiffs", "fat": []},
-        "bitpir": {"spiffs": "spiffs", "fat": []},
+        "established": True,
+        "problems": [],
+        "apps": {
+            "app0": {"registered": True, "spiffs": "spiffs", "fat": []},
+            "bitpir": {"registered": True, "spiffs": "spiffs", "fat": []},
+        },
     }
     assert_no_nvs_secrets(text)
 
@@ -786,7 +806,7 @@ def test_registry_is_reported_and_an_unlinked_resident_passes(
 def test_a_resident_linked_to_an_app_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str
 ) -> None:
-    image = device_image(tmp_path, links={"s_app0": "spiffs", key: "mcdata"})
+    image = device_image(tmp_path, links={**DEVICE_LINKS, key: "mcdata"})
     code, report, text = run(capsys, "image", "verify", str(image), *resident())
     assert code == 1
     assert failed_checks(report) == {"resident_not_linked_to_an_app"}
@@ -800,7 +820,58 @@ def test_a_missing_nvs_partition_fails_the_registry_check(
         capsys, "image", "verify", str(device_image(tmp_path, nvs=False)), *resident()
     )
     assert code == 1
-    assert failed_checks(report) == {"resident_not_linked_to_an_app"}
+    assert failed_checks(report) == {
+        "launcher_registry_established",
+        "resident_not_linked_to_an_app",
+    }
+
+
+def test_two_nvs_partitions_leave_the_registry_unknown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from builders import Entry, place
+
+    entries = [
+        Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+        Entry(1, 0x00, 0xE000, 0x2000, "otadata"),
+        Entry(0, 0x20, 0x10000, 0x150000, "launcher"),
+        Entry(1, 0x02, 0x160000, 0x5000, "nvs"),
+        Entry(0, 0x10, 0x170000, 0x170000, "app0"),
+        Entry(1, 0x82, 0x2E0000, SPIFFS_SIZE, "mcdata"),
+    ]
+    path = write_image(tmp_path, "two-nvs.bin", entries=entries, spiffs=None)
+    flash = bytearray(path.read_bytes())
+    place(flash, 0x10000, app_image(project="launcher"))
+    place(flash, 0x2E0000, node_spiffs())
+    place(flash, 0x9000, registry_nvs(DEVICE_LINKS))
+    path.write_bytes(bytes(flash))
+    code, report, _ = run(capsys, "image", "verify", str(path), *resident())
+    assert code == 1
+    assert {"launcher_registry_established", "resident_not_linked_to_an_app"} <= failed_checks(
+        report
+    )
+    assert report["launcher_registry"] is None
+
+
+def damaged_registry() -> bytes:
+    """The device's registry, with one header damaged in the Wi-Fi namespace."""
+    image = bytearray(registry_nvs(DEVICE_LINKS))
+    image[64 + 1 * 32 + 4] ^= 0x01  # slot 1: the Wi-Fi password's header CRC
+    return bytes(image)
+
+
+def test_a_damaged_registry_fails_instead_of_reading_as_no_links(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = device_image(tmp_path, links={"s_bitpir": "mcdata"}, nvs_bytes=damaged_registry())
+    code, report, text = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert failed_checks(report) == {
+        "launcher_registry_established",
+        "resident_not_linked_to_an_app",
+    }
+    assert report["launcher_registry"]["established"] is False
+    assert_no_nvs_secrets(text)
 
 
 @pytest.mark.parametrize(
@@ -818,11 +889,14 @@ def test_the_guest_checkpoint_passes_whatever_an_unused_guest_partition_holds(
     image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, contents))
     code, report, text = run(capsys, "image", "verify", str(image), *check_guest())
     assert code == 0, text
+    region = contents.ljust(SPIFFS_SIZE, b"\xff")
     assert report["guest"] == {
         "label": "spiffs",
         "subtype": "spiffs",
         "offset": "0x730000",
         "size": "0x10000",
+        "filesystem": filesystem,
+        "sha256": hashlib.sha256(region).hexdigest(),
     }
     guest_entry = next(d for d in report["data_partitions"] if d["label"] == "spiffs")
     assert guest_entry["filesystem"] == filesystem
@@ -927,10 +1001,10 @@ def test_deleting_keeps_the_resident_when_only_its_64k_alignment_holds_it_in_pla
     flash = bytearray(path.read_bytes())
     place(flash, 0x10000, app_image(project="launcher"))
     place(flash, 0x2F0000, node_spiffs())
-    place(flash, 0x9000, registry_nvs({"s_bitpir": "spiffs"}))
+    place(flash, 0x9000, registry_nvs({"bitpir": "b", "s_bitpir": "spiffs"}))
     path.write_bytes(bytes(flash))
     code, report, text = run(
-        capsys, "image", "verify", str(path), *resident(), "--deleting", "bitpir"
+        capsys, "image", "verify", str(path), *resident(), "--deleting", "bitpir", *SPIFFS_LINK
     )
     assert code == 0, text
     assert report["deleting"]["resident_moves"] is False
@@ -940,7 +1014,14 @@ def test_deleting_the_guest_app_spares_the_resident(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, report, text = run(
-        capsys, "image", "verify", str(device_image(tmp_path)), *resident(), "--deleting", "bitpir"
+        capsys,
+        "image",
+        "verify",
+        str(device_image(tmp_path)),
+        *resident(),
+        "--deleting",
+        "bitpir",
+        *SPIFFS_LINK,
     )
     assert code == 0, text
     assert report["deleting"] == {"app": "bitpir", "erases": ["bitpir"], "resident_moves": False}
@@ -949,13 +1030,14 @@ def test_deleting_the_guest_app_spares_the_resident(
 def test_deleting_an_app_linked_to_the_resident_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    image = device_image(tmp_path, links={"s_app0": "spiffs", "s_bitpir": "mcdata"})
+    image = device_image(tmp_path, links={**DEVICE_LINKS, "s_bitpir": "mcdata"})
     code, report, _ = run(
-        capsys, "image", "verify", str(image), *resident(), "--deleting", "bitpir"
+        capsys, "image", "verify", str(image), *resident(), "--deleting", "bitpir", *SPIFFS_LINK
     )
     assert code == 1
     assert failed_checks(report) == {
         "resident_not_linked_to_an_app",
+        "deleting_registry_as_expected",
         "deleting_app_spares_resident",
         "deleting_app_keeps_resident_in_place",  # an erased resident is not kept anywhere
     }
@@ -964,12 +1046,83 @@ def test_deleting_an_app_linked_to_the_resident_fails(
 def test_deleting_an_app_whose_link_is_unreadable_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    image = device_image(tmp_path, links={"s_bitpir": "not a label!"})
+    image = device_image(tmp_path, links={**DEVICE_LINKS, "s_bitpir": "not a label!"})
     code, report, _ = run(
-        capsys, "image", "verify", str(image), *resident(), "--deleting", "bitpir"
+        capsys, "image", "verify", str(image), *resident(), "--deleting", "bitpir", *SPIFFS_LINK
     )
     assert code == 1
-    assert failed_checks(report) == {"deleting_app_spares_resident"}
+    assert failed_checks(report) == REGISTRY_UNKNOWN
+
+
+REGISTRY_UNKNOWN = {
+    "launcher_registry_established",
+    "resident_not_linked_to_an_app",
+    "deleting_app_registered",
+    "deleting_registry_as_expected",
+}
+
+
+def test_deleting_fails_closed_on_a_damaged_registry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = device_image(tmp_path, nvs_bytes=damaged_registry())
+    code, report, text = run(
+        capsys, "image", "verify", str(image), *resident(), "--deleting", "bitpir", *SPIFFS_LINK
+    )
+    assert code == 1
+    assert failed_checks(report) == REGISTRY_UNKNOWN
+    assert report["deleting"] is None
+    assert_no_nvs_secrets(text)
+
+
+@pytest.mark.parametrize(
+    ("links", "failed"),
+    [
+        ({"s_app0": "spiffs", "s_bitpir": "spiffs"}, {"deleting_app_registered"}),
+        ({"app0": "m", "bitpir": "b"}, set()),
+        ({**DEVICE_LINKS, "f_bitpir": "vfs"}, set()),
+        ({**DEVICE_LINKS, "s_bitpir": "other"}, set()),
+    ],
+    ids=["app-not-registered", "link-missing", "unexpected-fat-link", "other-link"],
+)
+def test_deleting_requires_the_expected_registry_association(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    links: dict[str, str],
+    failed: set[str],
+) -> None:
+    # Absent or different registry entries are never read as "nothing else is erased".
+    code, report, _ = run(
+        capsys,
+        "image",
+        "verify",
+        str(device_image(tmp_path, links=links)),
+        *resident(),
+        "--deleting",
+        "bitpir",
+        *SPIFFS_LINK,
+    )
+    assert code == 1
+    assert failed_checks(report) == {"deleting_registry_as_expected", *failed}
+
+
+def test_deleting_an_app_registered_without_a_data_link_passes_when_none_is_expected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    links = {"app0": "m", "s_app0": "spiffs", "bitpir": "b"}
+    code, report, text = run(
+        capsys,
+        "image",
+        "verify",
+        str(device_image(tmp_path, links=links)),
+        *resident(),
+        "--deleting",
+        "bitpir",
+        "--deleting-spiffs-link",
+        "none",
+    )
+    assert code == 0, text
+    assert report["deleting"] == {"app": "bitpir", "erases": ["bitpir"], "resident_moves": False}
 
 
 def test_deleting_with_a_gap_below_the_resident_fails_because_compaction_moves_it(
@@ -977,7 +1130,7 @@ def test_deleting_with_a_gap_below_the_resident_fails_because_compaction_moves_i
 ) -> None:
     image = device_image(tmp_path, coredump=False)  # free space at 0x160000
     code, report, _ = run(
-        capsys, "image", "verify", str(image), *resident(), "--deleting", "bitpir"
+        capsys, "image", "verify", str(image), *resident(), "--deleting", "bitpir", *SPIFFS_LINK
     )
     assert code == 1
     assert failed_checks(report) == {"deleting_app_keeps_resident_in_place"}
@@ -988,17 +1141,106 @@ def test_deleting_an_app_below_the_resident_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     image = device_image(tmp_path)
-    code, report, _ = run(capsys, "image", "verify", str(image), *resident(), "--deleting", "app0")
+    code, report, _ = run(
+        capsys, "image", "verify", str(image), *resident(), "--deleting", "app0", *SPIFFS_LINK
+    )
     assert code == 1
     assert failed_checks(report) == {"deleting_app_keeps_resident_in_place"}
 
 
 def test_deleting_a_missing_app_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, report, _ = run(
-        capsys, "image", "verify", str(device_image(tmp_path)), *resident(), "--deleting", "nope"
+        capsys,
+        "image",
+        "verify",
+        str(device_image(tmp_path)),
+        *resident(),
+        "--deleting",
+        "nope",
+        *SPIFFS_LINK,
     )
     assert code == 1
-    assert failed_checks(report) == {"deleting_app_present"}
+    assert failed_checks(report) == {
+        "deleting_app_present",
+        "deleting_app_registered",
+        "deleting_registry_as_expected",
+    }
+
+
+AFTER_DELETE = {"app0": "meshcore-cardputer-v", "s_app0": "spiffs"}
+
+
+def test_the_deleted_app_is_gone_from_the_table_and_the_registry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = device_image(tmp_path, links=AFTER_DELETE, bitpir=False)
+    code, report, text = run(
+        capsys, "image", "verify", str(image), *resident(), "--deleted", "bitpir"
+    )
+    assert code == 0, text
+    assert report["deleted"] == {"app": "bitpir", "in_table": False, "in_registry": False}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "failed"),
+    [
+        ({"links": AFTER_DELETE}, {"deleted_app_not_in_table"}),
+        (
+            {"links": {**AFTER_DELETE, "s_bitpir": "spiffs"}, "bitpir": False},
+            {"deleted_app_not_in_registry"},
+        ),
+        (
+            {"links": {**AFTER_DELETE, "n_bitpir": "0000cafe"}, "bitpir": False},
+            {"deleted_app_not_in_registry"},
+        ),
+        (
+            {"nvs_bytes": damaged_registry(), "bitpir": False},
+            {
+                "deleted_app_not_in_registry",
+                "launcher_registry_established",
+                "resident_not_linked_to_an_app",
+            },
+        ),
+    ],
+    ids=["app-partition-left", "link-left", "backup-number-left", "registry-damaged"],
+)
+def test_the_post_delete_check_fails_while_any_trace_of_the_app_remains(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kwargs: dict[str, Any], failed: set[str]
+) -> None:
+    image = device_image(tmp_path, **kwargs)
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident(), "--deleted", "bitpir")
+    assert code == 1
+    assert failed_checks(report) == failed
+
+
+def test_a_saved_guest_must_hold_the_same_bytes_at_the_final_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    saved = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, LITTLEFS_SUPERBLOCK))
+    code, report, text = run(
+        capsys, "image", "verify", str(saved), *check_guest("--guest-filesystem", "littlefs")
+    )
+    assert code == 0, text
+    digest = report["guest"]["sha256"]
+    same = ["--guest-filesystem", "littlefs", "--guest-sha256", digest]
+    code, _, text = run(capsys, "image", "verify", str(saved), *check_guest(*same))
+    assert code == 0, text
+    changed = LITTLEFS_SUPERBLOCK + b"\x00"
+    later = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, changed))
+    code, report, _ = run(capsys, "image", "verify", str(later), *check_guest(*same))
+    assert code == 1
+    assert failed_checks(report) == {"guest_unchanged"}
+
+
+def test_a_guest_that_lost_its_filesystem_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = device_image(tmp_path, guest=GUEST)
+    code, report, _ = run(
+        capsys, "image", "verify", str(image), *check_guest("--guest-filesystem", "littlefs")
+    )
+    assert code == 1
+    assert failed_checks(report) == {"guest_filesystem"}
 
 
 @pytest.mark.parametrize(
@@ -1009,8 +1251,28 @@ def test_deleting_a_missing_app_fails(tmp_path: Path, capsys: pytest.CaptureFixt
         ["--resident", "mcdata", "--guest-size", "0x10000"],
         ["--resident", "mcdata", "--guest", "mcdata"],
         ["--resident", "mcdata", "--guest", "bad label"],
+        ["--resident", "mcdata", "--deleting", "bitpir"],
+        ["--resident", "mcdata", "--deleting-spiffs-link", "spiffs"],
+        ["--deleted", "bitpir"],
+        ["--resident", "mcdata", "--guest-filesystem", "littlefs"],
+        ["--resident", "mcdata", "--guest", "spiffs", "--guest-sha256", "abc"],
+        ["--resident", "mcdata", "--guest-sha256", "0" * 64],
+        ["--resident", "mcdata", "--guest", "spiffs", "--guest-filesystem", "fat"],
     ],
-    ids=["guest-alone", "deleting-alone", "guest-size-alone", "guest-is-resident", "bad-label"],
+    ids=[
+        "guest-alone",
+        "deleting-alone",
+        "guest-size-alone",
+        "guest-is-resident",
+        "bad-label",
+        "deleting-without-expected-link",
+        "expected-link-without-deleting",
+        "deleted-alone",
+        "guest-filesystem-alone",
+        "bad-guest-digest",
+        "guest-digest-alone",
+        "unknown-guest-filesystem",
+    ],
 )
 def test_bad_stage_check_arguments_are_usage_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], args: list[str]
@@ -1021,3 +1283,149 @@ def test_bad_stage_check_arguments_are_usage_errors(
         code = int(exit_info.code or 0)
     assert code == 2
     assert capsys.readouterr().out == ""
+
+
+# --- Guest filesystem recognition over residual metadata (issue #37) ---
+# Launcher never erases a new data partition, so a guest formats its LittleFS over whatever
+# the partition held before. On the rehearsal device that was the per-block header (magic and
+# erase count) of an older, larger SPIFFS volume. LittleFS rewrites only the blocks it uses
+# (its superblock pair, blocks 0 and 1), so SPIFFS's reader still parses the untouched
+# headers. The bytes here are synthetic; only the mechanism is the device's.
+
+FOREIGN_SPIFFS_BLOCKS = 3 * (SPIFFS_SIZE // 4096)  # the older volume was larger
+
+
+def residual_spiffs_headers() -> bytes:
+    """Nothing but the block headers an older, larger SPIFFS volume left in this window."""
+    return SpiffsBuilder(SPIFFS_SIZE, magic_block_count=FOREIGN_SPIFFS_BLOCKS).build()
+
+
+def littlefs_block(revision: int) -> bytes:
+    """A block opening with a LittleFS v2 superblock: revision, tag, then the magic."""
+    return (struct.pack("<I", revision) + b"\x00\x00\x10\x20" + b"littlefs").ljust(4096, b"\xff")
+
+
+def with_blocks(region: bytes, blocks: dict[int, bytes]) -> bytes:
+    """Replace whole 4 KiB blocks; a short block is padded as erased, never shifts the rest."""
+    out = bytearray(region)
+    for index, block in blocks.items():
+        assert len(block) <= 4096
+        out[index * 4096 : (index + 1) * 4096] = block.ljust(4096, b"\xff")
+    assert len(out) == len(region)
+    return bytes(out)
+
+
+LITTLEFS_OVER_RESIDUE = with_blocks(
+    residual_spiffs_headers(), {0: littlefs_block(1), 1: littlefs_block(2)}
+)
+
+
+def guest_filesystem(tmp_path: Path, capsys: pytest.CaptureFixture[str], contents: bytes) -> str:
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, contents))
+    code, report, text = run(capsys, "image", "verify", str(image), *check_guest())
+    assert code == 0, text
+    filesystem: str = report["guest"]["filesystem"]
+    return filesystem
+
+
+def test_a_littlefs_formatted_over_residual_spiffs_headers_is_littlefs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Regression for the 2026-12-02 saved-guest checkpoint: the residue parsed as SPIFFS (with
+    # the wrong formatted size), so the LittleFS superblock was never looked for.
+    assert guest_filesystem(tmp_path, capsys, LITTLEFS_OVER_RESIDUE) == "littlefs"
+
+
+def test_the_saved_guest_checkpoint_passes_over_residual_spiffs_headers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, LITTLEFS_OVER_RESIDUE))
+    code, report, text = run(
+        capsys, "image", "verify", str(image), *check_guest("--guest-filesystem", "littlefs")
+    )
+    assert code == 0, text
+    assert report["passed"] is True
+
+
+def valid_guest_spiffs(text: bytes = b"profile=rehearsal") -> bytes:
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/profile.txt", text)
+    return builder.build()
+
+
+def interrupted_erase(region: bytes, block: int) -> bytes:
+    """One block's header wiped, which SPIFFS tolerates and repairs at mount."""
+    return with_blocks(region, {block: b"\xff" * 4096})
+
+
+ERASED_BLOCK = b"\xff" * 4096
+SUPERBLOCK_1, SUPERBLOCK_2 = littlefs_block(1), littlefs_block(2)
+
+
+@pytest.mark.parametrize(
+    ("contents", "filesystem"),
+    [
+        (b"", "erased"),
+        (LITTLEFS_SUPERBLOCK, "littlefs"),
+        (LITTLEFS_OVER_RESIDUE, "littlefs"),
+        # Mid-compaction: the newer superblock copy alone, the other block erased.
+        (with_blocks(residual_spiffs_headers(), {0: ERASED_BLOCK, 1: SUPERBLOCK_2}), "littlefs"),
+        # Formatted over a SPIFFS volume of this very size: the rewritten pair leaves two
+        # blocks without SPIFFS magic, more than SPIFFS would repair.
+        (with_blocks(valid_guest_spiffs(), {0: SUPERBLOCK_1, 1: SUPERBLOCK_2}), "littlefs"),
+        (valid_guest_spiffs(), "spiffs"),
+        (interrupted_erase(valid_guest_spiffs(), 3), "spiffs"),
+        (valid_guest_spiffs(b"littlefs littlefs littlefs"), "spiffs"),
+        (residual_spiffs_headers(), "unformatted"),
+        (hashlib.sha256(b"stale").digest() * (SPIFFS_SIZE // 32), "unformatted"),
+        # Misleading: the magic somewhere other than a superblock's place.
+        (with_blocks(residual_spiffs_headers(), {2: littlefs_block(1)}), "unformatted"),
+        (with_blocks(residual_spiffs_headers(), {0: b"\xff" * 16 + b"littlefs"}), "unformatted"),
+        # Both signatures: a valid SPIFFS volume (one block short of its magic, which SPIFFS
+        # repairs) whose block 0 opens with a LittleFS superblock. Neither is trusted.
+        (with_blocks(valid_guest_spiffs(), {0: littlefs_block(1)}), "ambiguous"),
+    ],
+    ids=[
+        "erased",
+        "clean-littlefs",
+        "littlefs-over-residual-spiffs-headers",
+        "littlefs-superblock-in-block-1-only",
+        "littlefs-over-same-size-spiffs",
+        "valid-spiffs",
+        "valid-spiffs-one-interrupted-erase",
+        "valid-spiffs-whose-file-mentions-littlefs",
+        "residual-spiffs-headers-only",
+        "stale-bytes",
+        "littlefs-block-outside-the-superblock-pair",
+        "magic-at-the-wrong-offset",
+        "valid-spiffs-and-a-littlefs-superblock",
+    ],
+)
+def test_the_guest_filesystem_is_recognised_by_signature(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], contents: bytes, filesystem: str
+) -> None:
+    assert guest_filesystem(tmp_path, capsys, contents) == filesystem
+
+
+@pytest.mark.parametrize("expected", ["littlefs", "spiffs"])
+def test_an_ambiguous_guest_matches_no_expected_filesystem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], expected: str
+) -> None:
+    both = with_blocks(valid_guest_spiffs(), {0: littlefs_block(1)})
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, both))
+    code, report, _ = run(
+        capsys, "image", "verify", str(image), *check_guest("--guest-filesystem", expected)
+    )
+    assert code == 1
+    assert failed_checks(report) == {"guest_filesystem"}
+
+
+def test_without_guest_littlefs_over_residual_headers_still_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Unchanged by issue #37: a data partition that is not the named guest is read as SPIFFS,
+    # and residue with the wrong formatted size fails its magic check.
+    image = device_image(tmp_path, guest=(0x82, 0x730000, SPIFFS_SIZE, LITTLEFS_OVER_RESIDUE))
+    code, report, _ = run(capsys, "image", "verify", str(image), *resident())
+    assert code == 1
+    assert "data_partition_spiffs_magic" in failed_checks(report)
