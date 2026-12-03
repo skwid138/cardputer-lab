@@ -355,8 +355,12 @@ def test_plan_on_a_full_card(
     ("ident", "blob", "reason"),
     [
         ("launcher", app_blob(0x900), "Launcher is flashed over USB"),
-        ("incompatible", INCOMPATIBLE, "it is incompatible, outside the daily-use library"),
-        ("unassessed", UNASSESSED, "it is unassessed, outside the daily-use library"),
+        (
+            "incompatible",
+            INCOMPATIBLE,
+            "it is incompatible (binary-inspected), outside the daily-use library",
+        ),
+        ("unassessed", UNASSESSED, "it is unassessed (none), outside the daily-use library"),
         ("other", OTHER, "sd = false in the manifest"),
     ],
 )

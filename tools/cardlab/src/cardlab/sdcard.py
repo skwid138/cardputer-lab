@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from cardlab.firmware import cache_state, daily_use_library, display_path
+from cardlab.firmware import cache_state, daily_use_library, display_path, rating
 from cardlab.manifest import Firmware, Manifest
 
 LIBRARY = "firmware"
@@ -268,9 +268,8 @@ def _refusal(manifest: Manifest, firmware: Firmware) -> str | None:
     if role == "launcher":
         return "Launcher is flashed over USB, never installed from the SD card"
     if role == "guest" and not manifest.in_daily_use_library(firmware):
-        klass = firmware.assessment.compatibility_class if firmware.assessment else None
         return (
-            f"it is {klass}, outside the daily-use library; only compatible or "
+            f"it is {rating(firmware)}, outside the daily-use library; only compatible or "
             "compatible-with-conditions guests go on the card"
         )
     if not firmware.sd:
