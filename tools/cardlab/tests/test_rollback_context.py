@@ -5,9 +5,11 @@ and tools/recovery/tests/rgate-session.bats stubs cardlab on the behaviour pinne
 
 - a standalone image verifies without a context, has exactly one SPIFFS partition (named
   ``spiffs``), and fails with a Launcher context;
-- a mixed (Launcher) image verifies with exactly its context. Without one it fails when the
-  guest's LittleFS sits over residual SPIFFS headers (#37), but passes when the guest is
-  clean, which is why rgate's standalone context also requires the standalone shape;
+- a mixed (Launcher) image verifies with exactly its context, which always names the
+  resident. Without one it fails when the guest's LittleFS sits over residual SPIFFS headers
+  (#37). With a clean guest a plain verify passes today (#52 makes it fail, since the
+  identity's partition is then ambiguous); rgate's standalone context therefore also
+  requires the standalone shape, which no mixed image has, so it fails closed either way;
 - a wrong context value, or a byte changed after the checksums were recorded, fails.
 
 All contents are synthetic; the mixed layout is the rehearsal device's, the bytes are not.
@@ -100,13 +102,15 @@ def test_a_mixed_image_passes_with_its_context_and_not_without(
     assert code == 1
 
 
-def test_a_mixed_image_with_a_clean_guest_passes_a_plain_verify_but_lacks_the_standalone_shape(
+def test_a_mixed_image_with_a_clean_guest_never_has_the_standalone_shape(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # Whether a plain verify passes here (before #52) or fails (after it), the report still
+    # carries the table, and its shape is what makes rgate refuse a standalone binding.
     image = launcher_read(tmp_path, "flash-current.bin", guest=LITTLEFS_SUPERBLOCK)
     code, report, text = verify(capsys, image)
-    assert code == 0, text
-    assert spiffs_labels(report) != ["spiffs"]
+    assert code in (0, 1), text
+    assert spiffs_labels(report) == ["mcdata", "spiffs"]
 
 
 @pytest.mark.parametrize(

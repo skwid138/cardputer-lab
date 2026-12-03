@@ -6,9 +6,10 @@
 #
 # The cardlab stub models the real verifier's layout behaviour: a standalone image verifies
 # only without a context; a Launcher (mixed) image verifies with exactly its context, and
-# without one only when its guest holds a clean LittleFS (CLEAN_GUEST). Reports carry the
-# image's partition table. That behaviour is pinned for the real cardlab by
-# tools/cardlab/tests/test_rollback_context.py.
+# without one only when its guest holds a clean LittleFS (CLEAN_GUEST, the worst case: the
+# real verifier accepts that before #52 and refuses it after). Reports carry the image's
+# partition table. tools/cardlab/tests/test_rollback_context.py pins this against the real
+# cardlab.
 
 LIB="$BATS_TEST_DIRNAME/../recovery.sh"
 FAKE_MAC="02:00:00:00:00:01"
