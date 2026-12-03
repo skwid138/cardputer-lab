@@ -28,6 +28,19 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - every SPIFFS partition readable in the first read is still mountable in the second;
     - the MeshCore identity file is unchanged.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
+  - **Launcher layouts need context** ([#39](https://github.com/skwid138/cardputer-lab/issues/39)). Pass the same **`--resident LABEL`** (with optional **`--resident-size`**) and **`--guest LABEL`** (with optional **`--guest-size`** and **`--guest-filesystem`**) that the reads' checkpoint `verify` used. Then:
+    - each read must pass `verify` with that context, including its layout checks; a context that doesn't fit a read (a missing label, a resident that isn't the first and lowest SPIFFS partition, a wrong size) fails that read;
+    - the guest is classified, never read as SPIFFS, and its region is still reported as equal or different; `a.guest_filesystem` and `b.guest_filesystem` say what each read holds;
+    - MeshCore's files and identity are compared in the resident only; every other SPIFFS partition must still be undamaged in both reads and usable in the second;
+    - the pass/fail conditions are listed as named `checks` (`a_passes_verify`, `b_passes_verify`, `code_identical`, `same_size`, `boot_slot_identical`, `data_partitions_usable_in_b`, `identity_identical`), and `boot_slot` names the app each read boots.
+  - **Without the context, a Launcher read whose guest holds LittleFS over residual SPIFFS block headers fails** (`data_partition_<guest>_magic`), as `verify` without `--guest` does. The region report is still correct. Without the new options, `compare`'s output is exactly as before.
+  - **A boot-slot change still fails, with or without context.** Under Launcher every app launch changes the boot slot, so two reads around a launch fail `boot_slot_identical`. With context that is its own named check, so it can be told apart from a verification failure:
+
+    ```sh
+    jq -r '.checks[] | select(.passed == false) | .name' compare.json
+    ```
+
+    Whether a Launcher context should accept a boot-slot change is an open owner decision ([#39](https://github.com/skwid138/cardputer-lab/issues/39)).
 
 ### Migration commands
 
@@ -43,6 +56,7 @@ uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --gu
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-filesystem littlefs --guest-sha256 DIGEST
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleting bitpir --deleting-spiffs-link spiffs
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleted bitpir
+uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs
 ```
 
 - **`image extract-spiffs`** writes a partition's files into a **new** 0700 directory (files 0600).
