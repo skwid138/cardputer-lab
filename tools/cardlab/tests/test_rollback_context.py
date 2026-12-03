@@ -16,6 +16,10 @@ All contents are synthetic; the mixed layout is the rehearsal device's, the byte
 """
 
 import hashlib
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +35,7 @@ from test_cli import (
 from test_compare_context import launcher_read
 
 SIZE = hex(SPIFFS_SIZE)
+RECOVERY = Path(__file__).resolve().parents[2] / "recovery" / "recovery.sh"
 
 
 def launcher_context(
@@ -145,3 +150,65 @@ def test_a_mixed_image_changed_after_its_checksums_were_recorded_fails(
     )
     assert code == 1
     assert report["image"]["sha256_matches_sums"] is False
+
+
+# --- the real argv: recovery.sh's _session_verify, run against the real cardlab ---
+
+
+def session_verify(tmp_path: Path, image: Path, layout: str, **context: str) -> int:
+    """Run rgate's _session_verify (bash, jq) with a session for ``image``; cardlab is this
+    package, so the argument list under test is exactly the one the gate builds."""
+    with_sums(image)
+    session = tmp_path / "session.json"
+    session.write_text(json.dumps({"layout": layout, **context}))
+    script = 'source "$1" && cardlab() { "$PYTHON" -m cardlab "$@"; } && _session_verify "$2" "$3"'
+    env = dict(os.environ, IMG=str(image), B=str(image.parent), PYTHON=sys.executable)
+    proc = subprocess.run(
+        ["bash", "-c", script, "bash", str(RECOVERY), str(session), str(tmp_path / "report.json")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode
+
+
+LAUNCHER = {
+    "resident": "mcdata",
+    "resident_size": SIZE,
+    "guest": "spiffs",
+    "guest_size": SIZE,
+    "guest_filesystem": "littlefs",
+}
+
+
+@pytest.mark.parametrize(
+    "guest", [LITTLEFS_OVER_RESIDUE, LITTLEFS_SUPERBLOCK], ids=["residue", "clean"]
+)
+def test_the_gate_passes_a_mixed_image_with_its_launcher_session(
+    tmp_path: Path, guest: bytes
+) -> None:
+    image = launcher_read(tmp_path, "flash-current.bin", guest=guest)
+    assert session_verify(tmp_path, image, "launcher", **LAUNCHER) == 0
+
+
+@pytest.mark.parametrize(
+    "guest", [LITTLEFS_OVER_RESIDUE, LITTLEFS_SUPERBLOCK], ids=["residue", "clean"]
+)
+def test_the_gate_refuses_a_mixed_image_bound_as_standalone(tmp_path: Path, guest: bytes) -> None:
+    image = launcher_read(tmp_path, "flash-current.bin", guest=guest)
+    assert session_verify(tmp_path, image, "standalone") != 0
+
+
+def test_the_gate_passes_a_standalone_image_with_a_standalone_session(tmp_path: Path) -> None:
+    assert session_verify(tmp_path, write_image(tmp_path), "standalone") == 0
+
+
+def test_the_gate_refuses_a_standalone_image_bound_with_a_launcher_context(tmp_path: Path) -> None:
+    assert session_verify(tmp_path, write_image(tmp_path), "launcher", **LAUNCHER) != 0
+
+
+def test_the_gate_refuses_a_launcher_context_that_differs_from_the_image(tmp_path: Path) -> None:
+    image = launcher_read(tmp_path, "flash-current.bin", guest=LITTLEFS_OVER_RESIDUE)
+    wrong = {**LAUNCHER, "guest_filesystem": "erased"}
+    assert session_verify(tmp_path, image, "launcher", **wrong) != 0
