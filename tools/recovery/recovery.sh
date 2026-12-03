@@ -13,9 +13,10 @@
 #
 # Evidence: each gate writes its records under fixed names in $P (the latest run is always
 # at the documented paths, e.g. $P/part-offset.txt). Before a run writes, any of those files
-# an earlier run left are moved into a new folder, $P/gate-history/<UTC time>-before-<gate>/,
-# so a repeated run never overwrites earlier evidence (#42). If they can't be set aside, the
-# gate fails before it touches the device.
+# an earlier run left are moved into a new folder, $P/gate-history/<UTC time>-before-<gate>/
+# (with a -N suffix when runs land in the same second), so a repeated run never overwrites
+# earlier evidence (#42). If they can't be set aside, the gate fails before it touches the
+# device; pgate then also deletes an earlier part-offset.txt.
 
 CARDPUTER_FLASH_SIZE=8388608
 CARDPUTER_SPIFFS_OFFSET=0x670000
@@ -183,9 +184,14 @@ r2extract() {
 pgate() {
   : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}"
   local size
-  # Also removes an earlier run's part-offset.txt, so only this run's can reach the write.
-  _keep_earlier pgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
-    table-now.json table-now.log part-offset.txt volume-verify.json volume-verify.log || return 1
+  # Also moves an earlier run's part-offset.txt away, so only this run's can reach the write.
+  # If setting aside fails (even partway), that offset is deleted instead: it must never
+  # outlive a failing run, and it can be re-derived from that run's table-now.json.
+  if ! _keep_earlier pgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
+    table-now.json table-now.log part-offset.txt volume-verify.json volume-verify.log; then
+    rm -f "$P/part-offset.txt"
+    return 1
+  fi
   # Redundant with the cmp below (a missing record cannot match); kept for a clear message.
   if [ ! -s "$B/mac.txt" ]; then
     echo "pgate: the backup has no MAC record ($B/mac.txt)" >&2

@@ -293,10 +293,11 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
   [ "$(cat "$P/gate-history/$(history_dirs)/part-offset.txt")" = 0x190000 ]
 }
 
-@test "pgate: evidence that cannot be set aside blocks the write and stays in place" {
+@test "pgate: evidence that cannot be set aside blocks the write; only the old offset is dropped" {
   run pgate
   [ "$status" -eq 0 ]
-  cp "$P/part-offset.txt" "$BATS_TEST_TMPDIR/offset-before"
+  mkdir "$BATS_TEST_TMPDIR/first"
+  for f in $PGATE_FILES; do cp "$P/$f" "$BATS_TEST_TMPDIR/first/$f"; done
   touch "$P/gate-history"
   mv() { echo "mv $*" >>"$CALLS"; return 1; } # nothing may be moved without a history folder
   : >"$CALLS"
@@ -305,7 +306,10 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
   [ "$status" -ne 0 ]
   [[ "$output" == *"nothing was written"* ]]
   [ ! -s "$CALLS" ]
-  cmp -s "$BATS_TEST_TMPDIR/offset-before" "$P/part-offset.txt"
+  [ ! -e "$P/part-offset.txt" ]
+  for f in $PGATE_FILES; do
+    [ "$f" = part-offset.txt ] || cmp -s "$BATS_TEST_TMPDIR/first/$f" "$P/$f"
+  done
 }
 
 @test "pgate: a failed move blocks the write before the device is touched" {
@@ -317,6 +321,73 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
   unset -f mv
   [ "$status" -ne 0 ]
   [ ! -s "$CALLS" ]
+  [ ! -e "$P/part-offset.txt" ]
+}
+
+@test "pgate: a move failing partway loses no evidence but the old offset, and writes nothing" {
+  run pgate
+  [ "$status" -eq 0 ]
+  mkdir "$BATS_TEST_TMPDIR/first"
+  for f in $PGATE_FILES; do cp "$P/$f" "$BATS_TEST_TMPDIR/first/$f"; done
+  MOVES=0
+  mv() { # the 5th move (table-now.json) fails; part-offset.txt (7th) is never reached
+    MOVES=$((MOVES + 1))
+    [ "$MOVES" -ne 5 ] || return 1
+    command mv "$@"
+  }
+  : >"$CALLS"
+  run write
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [ ! -s "$CALLS" ]
+  [ ! -e "$P/part-offset.txt" ]
+  kept="$P/gate-history/$(history_dirs)"
+  [ "$(ls "$kept" | LC_ALL=C sort | tr '\n' ' ')" = "mac-now.txt mac-now.txt.log security-now.txt verify-current.log " ]
+  for f in $PGATE_FILES; do
+    [ "$f" != part-offset.txt ] || continue
+    if [ -e "$kept/$f" ]; then
+      cmp -s "$BATS_TEST_TMPDIR/first/$f" "$kept/$f"
+      [ ! -e "$P/$f" ]
+    else
+      cmp -s "$BATS_TEST_TMPDIR/first/$f" "$P/$f"
+    fi
+  done
+}
+
+@test "zsh: pgate keeps an earlier run's evidence, writes, and blocks when it can't set it aside" {
+  if ! command -v zsh >/dev/null; then
+    [ -z "${REQUIRE_ZSH-}" ] || { echo "zsh is required in CI" >&2; return 1; }
+    skip "zsh not installed"
+  fi
+  table_json >"$BATS_TEST_TMPDIR/table.json"
+  cat >"$BATS_TEST_TMPDIR/pgate.zsh" <<EOF
+source "$LIB"
+B="$B"; P="$P"; VOL="$VOL"; SRC="$SRC"; SRCPART=mcdata; PART=mcdata; PARTSIZE=0x70000; PORT=/dev/null
+esp() {
+  case "\$1" in
+    read-mac) print "MAC:                $FAKE_MAC" ;;
+    get-security-info) print 'Secure Boot: Disabled'; print 'Flash Encryption: Disabled' ;;
+    verify-flash) return 0 ;;
+    write-flash) print "WROTE \$2" ;;
+  esac
+}
+cardlab() {
+  case "\$1 \$2" in
+    "table show") cat "$BATS_TEST_TMPDIR/table.json" ;;
+    "spiffs verify") print '{"passed": true}' ;;
+  esac
+}
+pgate || exit 1
+pgate && esp write-flash "\$(cat "\$P/part-offset.txt")" "\$VOL" || exit 1
+[ "\$(ls "\$P/gate-history" | wc -l | tr -d ' ')" = 1 ] || exit 1
+rm -rf "\$P/gate-history" && touch "\$P/gate-history"
+pgate && esp write-flash "\$(cat "\$P/part-offset.txt")" "\$VOL"
+EOF
+  run zsh -f "$BATS_TEST_TMPDIR/pgate.zsh"
+  [ "$status" -ne 0 ]
+  [ "$(printf '%s\n' "$output" | grep -c '^WROTE 0x190000$')" = 1 ]
+  [[ "$output" == *"nothing was written"* ]]
+  [ ! -e "$P/part-offset.txt" ]
 }
 
 @test "pgate: runs within the same second get distinct history folders" {
