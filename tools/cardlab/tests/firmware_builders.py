@@ -243,17 +243,29 @@ def write_manifest(directory: Path, document: dict[str, Any]) -> Path:
 
 
 @contextmanager
-def http_server(files: dict[str, bytes]) -> Iterator[str]:
-    """Serve ``files`` (path -> bytes) on 127.0.0.1; yields the base URL. 404 for anything else."""
+def http_server(
+    files: dict[str, bytes], *, promise: int | None = None, redirects: dict[str, str] | None = None
+) -> Iterator[str]:
+    """Serve ``files`` (path -> bytes) on 127.0.0.1; yields the base URL. 404 for anything else.
+
+    ``promise`` sends that Content-Length instead of the real one (then hangs up early), and
+    ``redirects`` answers those paths with a 302 to another path.
+    """
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if redirects and self.path in redirects:
+                self.send_response(302)
+                self.send_header("Location", redirects[self.path])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             body = files.get(self.path)
             if body is None:
                 self.send_error(404)
                 return
             self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(promise or len(body)))
             self.end_headers()
             self.wfile.write(body)
 

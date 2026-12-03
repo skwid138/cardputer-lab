@@ -108,7 +108,10 @@ uv run cardlab fw check bruce --resident-label spiffs
 
 - **`fw list`** prints every entry with its role (launcher, resident or guest), SD path, source assessment, hardware validation records, and cache state (`missing`, `verified`, `mismatch`). It fails if a cached file is not the pinned one.
 - **`fw fetch [ID[@VERSION] ...]`** downloads into the cache (default: every entry).
-  - A download goes to a temporary file and is kept only if its size and SHA-256 match. Anything else is deleted and fails (exit 1). A failed download exits 5.
+  - A download goes to a temporary file and is kept only if its size and SHA-256 match.
+    - Wrong bytes, or more than the pinned size, are deleted and fail (exit 1).
+    - A network or HTTP error, a short transfer, a dropped connection or a local write error deletes the partial file and exits 5 (worth retrying).
+  - Redirects are followed, but never from https to plain http (except to a loopback host).
   - A cached file is verified, never overwritten; a mismatched one is left for you to inspect. `--dry-run` downloads nothing.
 - **`fw inspect FILE...`** reads bytes only and reports:
   - merged or app-only, the embedded partition table, chip and app description;
@@ -118,9 +121,11 @@ uv run cardlab fw check bruce --resident-label spiffs
 - **`fw check ID[@VERSION] ...`** assesses installing those guests, in order, beside the resident layout. It fails unless:
   - Launcher 3.0.0 would place each guest without its layout menu;
   - the resident still mounts its own data partition (`mcdata`, the first SPIFFS-subtype partition);
+  - no guest's install declares the resident's data label. Launcher adopts an existing partition with that label, without erasing it and possibly copying the image's payload into it, whatever the guest mounts later (`adoptions` in the report, with `payload_copied` when the artifact is cached);
   - no partition is mounted by two firmwares (a **storage collision**). A guest that mounts the first SPIFFS partition (no label) collides with the resident; two guests on `spiffs` collide with each other. Each collision is reported as `formats` (different filesystems with format-on-fail) or `shares`;
   - each guest's source assessment is `safe` or `conditional` (conditions are printed as notes), not `unsafe` or `unassessed`;
-  - a cached artifact matches the declared install requirements (format, chip, app slot, data partitions). An uncached one is noted, not assumed.
+  - a cached artifact matches the declared install requirements (format, chip, app slot, data partitions). An uncached one is noted, not assumed; **`--require-artifacts`** makes it fail instead.
+  - A mount that finds no partition is noted.
   - **`--resident-label LABEL`** is a what-if: the resident's data partition carries that label instead. `spiffs` reproduces rehearsal attempt 1, where the rename was never written and Bit Pirate shared MeshCore's partition.
 - **`fw check` is not hardware validation.** Its result is a source assessment plus an emulation of Launcher's install code (the report's `basis`). Hardware validation records come from the manifest, with their layout, scope, date and open issues, and are reported beside it. They are never inferred.
 
@@ -129,6 +134,8 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 - an `upstream_digest` that disagrees with the pinned `sha256`;
 - a URL that isn't https (http only to a loopback host), or doesn't end in the asset name;
 - ids, versions and assets that aren't safe path components;
+- a missing `mounts` key (write `mounts = []` for a firmware that mounts nothing);
+- `sd = true` on a guest whose verdict isn't `safe` or `conditional`, or on Launcher;
 - duplicate `id@version` entries or digests;
 - a resident layout with overlaps or misalignment, or whose `resident_data` isn't one data/spiffs partition.
 

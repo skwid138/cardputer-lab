@@ -89,6 +89,11 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     check.add_argument("firmware", nargs="+", metavar="ID[@VERSION]", help="guests to install")
     check.add_argument("--cache", type=Path, help="artifact cache directory")
     check.add_argument(
+        "--require-artifacts",
+        action="store_true",
+        help="fail unless every guest's artifact is cached and cross-checked",
+    )
+    check.add_argument(
         "--resident-label",
         type=_label,
         metavar="LABEL",
@@ -176,7 +181,11 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int | None]:
             if label is not None and label != manifest.layout.resident_data and label in others:
                 raise UsageError(f"--resident-label {label} names another partition in the layout")
             return firmware.check(
-                manifest, guests, _cache(args, manifest), resident_label=label
+                manifest,
+                guests,
+                _cache(args, manifest),
+                resident_label=label,
+                require_artifacts=args.require_artifacts,
             ), None
         case "fetch":
             selected = (

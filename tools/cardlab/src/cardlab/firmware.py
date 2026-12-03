@@ -13,6 +13,7 @@ their scope and date, and are never inferred.
 
 import contextlib
 import hashlib
+import http.client
 import os
 import tempfile
 import urllib.error
@@ -21,10 +22,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
+from urllib.parse import urlsplit
 
 from cardlab import launcher
 from cardlab.app_image import AppImageError, parse_esp_image
-from cardlab.manifest import Firmware, Manifest, Mount
+from cardlab.manifest import LOOPBACK_HOSTS, Firmware, Manifest, Mount
 from cardlab.partitions import Partition, PartitionTableError, parse_partition_table
 
 EXIT_OK, EXIT_FAILED, EXIT_UPSTREAM = 0, 1, 5
@@ -286,10 +288,15 @@ def _resolve(layout: Iterable[Partition], mount: Mount) -> Partition | None:
     return next((p for p in ordered if p.type == 0x01 and p.subtype == code), None)
 
 
-def _artifact_checks(firmware: Firmware, cache: Path, checks: list[Check], notes: list[str]) -> str:
+def _artifact_checks(
+    firmware: Firmware, cache: Path, checks: list[Check], notes: list[str], *, require: bool
+) -> str:
     """Cross-check the declared install requirements against the cached release binary."""
     state = cache_state(cache, firmware)
     key = firmware.key
+    if state == "missing" and require:
+        checks.append(Check(f"{key}_artifact_verified", False, "not cached"))
+        return state
     if state == "missing":
         notes.append(
             f"{key}: artifact not cached, so its declared install requirements were not "
@@ -330,6 +337,17 @@ def _artifact_checks(firmware: Firmware, cache: Path, checks: list[Check], notes
     return state
 
 
+def _payload(firmware: Firmware, label: str, cache: Path) -> bool | None:
+    """Whether Launcher would copy the image's payload into ``label``; None if not cached."""
+    if cache_state(cache, firmware) != "verified":
+        return None
+    try:
+        plan = launcher.install_plan(cache_path(cache, firmware).read_bytes())
+    except launcher.LauncherError:
+        return None
+    return any(d.payload for d in plan.data if d.label == label)
+
+
 def _collisions(mounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Partitions mounted by more than one firmware: a storage collision."""
     by_partition: dict[str, list[dict[str, Any]]] = {}
@@ -361,6 +379,7 @@ def check(
     cache: Path,
     *,
     resident_label: str | None = None,
+    require_artifacts: bool = False,
 ) -> dict[str, Any]:
     """Assess installing ``guests`` (in order) beside the manifest's resident layout."""
     layout_decl = manifest.layout
@@ -418,6 +437,11 @@ def check(
                     "format_on_fail": mount.format_on_fail,
                 }
             )
+    notes.extend(
+        f"{m['firmware']}: a {m['filesystem']} mount finds no partition"
+        for m in mounts
+        if m["partition"] is None
+    )
     # Some resident mount must reach its data partition (an extra mount, say for assets, may
     # legitimately point elsewhere); anyone else reaching that partition is a collision below.
     resident_targets = [m["partition"] for m in mounts if m["firmware"] == resident.key]
@@ -429,6 +453,18 @@ def check(
         f"{c['partition']}: {' and '.join(c['firmware'])} ({c['effect']})" for c in collisions
     )
     checks.append(Check("no_storage_collision", not collisions, detail))
+    # Launcher adopts an existing partition with a declared label, without erasing it, and may
+    # copy the image's payload into it: an install that declares the resident's data label takes
+    # that partition over whatever the guest later mounts.
+    adoptions = [
+        {"firmware": g.key, "partition": d.label, "payload_copied": _payload(g, d.label, cache)}
+        for g in placed
+        if g.install is not None
+        for d in g.install.data
+        if d.label == resident_data
+    ]
+    detail = ", ".join(f"{a['firmware']} declares {a['partition']}" for a in adoptions)
+    checks.append(Check("no_guest_install_adopts_resident_data", not adoptions, detail))
 
     for firmware in (resident, *guests):
         role = manifest.role(firmware)
@@ -439,7 +475,7 @@ def check(
             checks.append(Check(f"{firmware.key}_source_assessment", ok, str(verdict)))
             if verdict == "conditional" and firmware.assessment:
                 notes.extend(f"{firmware.key}: {c}" for c in firmware.assessment.conditions)
-            artifact = _artifact_checks(firmware, cache, checks, notes)
+            artifact = _artifact_checks(firmware, cache, checks, notes, require=require_artifacts)
         in_layout = [
             h
             for h in firmware.hardware
@@ -472,6 +508,7 @@ def check(
         "planned_layout": [_describe(p) | {"new": p not in original} for p in ordered],
         "mounts": mounts,
         "collisions": collisions,
+        "adoptions": adoptions,
         "checks": _checks(checks),
         "notes": notes,
         "passed": all(c.passed for c in checks),
@@ -483,16 +520,39 @@ def check(
 Opener = Callable[[urllib.request.Request, float], BinaryIO]
 
 
+class _NoDowngrade(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never from https to plain http (except to a loopback host)."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        target = urlsplit(newurl)
+        if (
+            urlsplit(req.full_url).scheme == "https"
+            and target.scheme != "https"
+            and target.hostname not in LOOPBACK_HOSTS
+        ):
+            raise urllib.error.URLError(f"refused a redirect from https to {target.scheme}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _open(request: urllib.request.Request, timeout: float) -> BinaryIO:
-    response: BinaryIO = urllib.request.urlopen(request, timeout=timeout)
+    response: BinaryIO = urllib.request.build_opener(_NoDowngrade).open(request, timeout=timeout)
     return response
 
 
 def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[str, str]:
     """Download to a temporary file beside ``destination``; keep it only if it verifies.
 
-    Returns (state, detail): downloaded, digest-mismatch or download-failed. Nothing but a
-    verified file is ever left at ``destination``.
+    Returns (state, detail): downloaded, digest-mismatch (the wrong bytes, or more than the
+    pinned size: a definite no) or download-failed (network, HTTP, a short transfer or a local
+    write error: worth retrying). Nothing but a verified file is ever left at ``destination``.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(
@@ -514,14 +574,18 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
             out.flush()
             os.fsync(out.fileno())
         actual = digest.hexdigest()
+        if received < expected:
+            return "download-failed", f"short transfer: {received} of {expected} bytes"
         if received != expected or actual != firmware.source.sha256:
             return "digest-mismatch", f"got {received} bytes, sha256 {actual}"
         temp_path.chmod(0o644)
         os.replace(temp_path, destination)
         return "downloaded", ""
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
-        reason = getattr(error, "reason", None) or error
-        return "download-failed", str(reason)
+    except urllib.error.URLError as error:
+        return "download-failed", str(error.reason)
+    except (http.client.HTTPException, OSError) as error:
+        # A dropped connection, a mid-stream TLS error, or a full disk: fail, retryably.
+        return "download-failed", f"{type(error).__name__}: {error}"
     finally:
         with contextlib.suppress(FileNotFoundError):
             temp_path.unlink()
@@ -533,7 +597,7 @@ def fetch(
     root: Path,
     *,
     dry_run: bool = False,
-    opener: Opener = _open,
+    opener: Opener | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Bring each selected artifact into the cache, verified. Never overwrites a cached file."""
     artifacts = []
@@ -547,7 +611,7 @@ def fetch(
             if dry_run:
                 state = "would-download"
             else:
-                state, detail = _download(firmware, destination, opener)
+                state, detail = _download(firmware, destination, opener or _open)
         artifacts.append(
             {
                 "id": firmware.id,
