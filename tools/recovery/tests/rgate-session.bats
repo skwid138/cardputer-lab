@@ -186,6 +186,36 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   grep -q 'write-flash' "$CALLS"
 }
 
+@test "rgate: the bound source reached through a symlink still passes (same files)" {
+  ln -s "$P1" "$BK/p1-link"
+  B="$BK/p1-link"
+  IMG="$BK/p1-link/flash.bin"
+  run r1
+  [ "$status" -eq 0 ]
+  grep -q 'write-flash' "$CALLS"
+}
+
+@test "rgate: on a case-insensitive volume, the bound source spelt in another case passes" {
+  if ! [ "$P1" -ef "$BK/P1" ]; then
+    skip "the test folder is on a case-sensitive volume"
+  fi
+  B="$BK/P1"
+  IMG="$BK/P1/FLASH.BIN"
+  run r1
+  [ "$status" -eq 0 ]
+  grep -q 'write-flash' "$CALLS"
+}
+
+@test "rgate: a session that cannot be recorded in P blocks the write before the device" {
+  chmod 500 "$P"
+  run r1
+  chmod 700 "$P"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot record the recovery session"* ]]
+  refute_written
+  refute_device
+}
+
 @test "rgate: a session for another phase is stale and blocks the write" {
   RPHASE=daily
   run r1
@@ -205,6 +235,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   unset BK
   run r1
   [ "$status" -ne 0 ]
+  [[ "$output" == *BK* ]]
   refute_written
 }
 
@@ -379,6 +410,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
     'del(.guest_size)' '.resident = "spiffs" | .guest = "vfs"' '.guest = "mcdata"' '.resident_size = "0x0"' \
     '.guest_size = "448K"' '.resident_size = "0X70000"' '.guest_filesystem = "fat"' \
     '.resident = "a-label-too-long"' '.guest = "two words"' '.resident = 1' \
+    '.resident = "-mcdata"' '.guest = "--deleted"' \
     '.layout = "standalone"' '.extra = 1'; do
     cp "$BK/good.json" "$BK/recovery-session.json"
     edit_session "$filter"
@@ -408,6 +440,25 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   grep -q 'write-flash 0x670000' "$CALLS"
 }
 
+@test "rgate and r2check enforce the session as recorded, even if the live file changes" {
+  # The live session turns into a Launcher binding while the device is being checked.
+  esp() {
+    echo "esp $*" >>"$CALLS"
+    case "$1" in
+      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
+      get-security-info) printf '%s\n' "$SECURITY_DISABLED" ;;
+      verify-flash) write_session migration "$P1" "$P1/flash.bin" launcher ;;
+      write-flash) echo WROTE ;;
+    esac
+  }
+  run r2
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"(standalone layout)"* ]]
+  grep -qx "cardlab image verify $IMG --sha256sums $B/SHA256SUMS" "$CALLS"
+  grep -q 'write-flash 0x670000' "$CALLS"
+  jq -e '.layout == "launcher"' "$BK/recovery-session.json"
+}
+
 @test "rgate: a second run keeps the first run's session record" {
   run rgate
   [ "$status" -eq 0 ]
@@ -429,6 +480,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   refute_device
   [ "$(ls -l "$BK/recovery-session.json" | cut -c1-10)" = "-rw-------" ]
   [ ! -e "$BK/recovery-session.json.new" ]
+  [ ! -e "$BK/recovery-session.json.new.verify" ]
   _session_valid "$BK/recovery-session.json"
   [ "$(jq -r '[.phase, .device_mac, .backup_dir, .image, .image_sha256, .layout] | join(" ")' "$BK/recovery-session.json")" = \
     "migration $FAKE_MAC $(realpath "$P1") $(realpath "$IMG") $(shasum -a 256 <"$IMG" | cut -d' ' -f1) standalone" ]
@@ -470,22 +522,49 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   refute_device
 }
 
-@test "rbind: invalid values bind nothing" {
+@test "rbind: invalid values are refused by the validator, before cardlab runs" {
   rm "$BK/recovery-session.json"
-  IMAGE_LAYOUT=launcher
   for args in \
     "--phase Migration --standalone" "--phase migration/x --standalone" \
-    "--phase migration --resident spiffs --resident-size 0x70000 --guest spiffs2 --guest-size 0x70000 --guest-filesystem littlefs" \
+    "--phase ../x --standalone" "--phase -x --standalone" \
+    "--phase migration --resident spiffs --resident-size 0x70000 --guest vfs --guest-size 0x70000 --guest-filesystem littlefs" \
     "--phase migration --resident mcdata --resident-size 0x70000 --guest mcdata --guest-size 0x70000 --guest-filesystem littlefs" \
+    "--phase migration --resident -mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs" \
     "--phase migration --resident mcdata --resident-size 0x0 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs" \
     "--phase migration --resident mcdata --resident-size 458752 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs" \
     "--phase migration --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem fat"; do
+    : >"$CALLS"
     # shellcheck disable=SC2086 # each case is a word list
     run rbind $args
     [ "$status" -ne 0 ] || { echo "accepted: $args" >&2; return 1; }
+    [[ "$output" == *"invalid binding"* ]]
+    ! grep -q '^cardlab' "$CALLS"
     [ ! -e "$BK/recovery-session.json" ]
     [ ! -e "$BK/recovery-session.json.new" ]
   done
+}
+
+@test "rbind: a one-line MAC record in the wrong format is refused before cardlab runs" {
+  rm "$BK/recovery-session.json"
+  for mac in "02:00:00:00:00:0A" "x02:00:00:00:00:01" "02:00:00:00:00:01x" "02-00-00-00-00-01"; do
+    printf '%s\n' "$mac" >"$P1/mac.txt"
+    : >"$CALLS"
+    run rbind --phase migration --standalone
+    [ "$status" -ne 0 ] || { echo "accepted: $mac" >&2; return 1; }
+    [[ "$output" == *"invalid binding"* ]]
+    ! grep -q '^cardlab' "$CALLS"
+    [ ! -e "$BK/recovery-session.json" ]
+  done
+}
+
+@test "rbind: stores the canonical backup dir and image, however they are spelt" {
+  rm "$BK/recovery-session.json"
+  B="$BK/./p1/"
+  IMG="$BK/p0/../p1/flash.bin"
+  run rbind --phase migration --standalone
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .backup_dir "$BK/recovery-session.json")" = "$(realpath "$P1")" ]
+  [ "$(jq -r .image "$BK/recovery-session.json")" = "$(realpath "$P1/flash.bin")" ]
 }
 
 @test "rbind: an image that is not a complete image in B, or a bad MAC record, binds nothing" {
@@ -505,7 +584,17 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
     run rbind --phase migration --standalone
     [ "$status" -ne 0 ] || { echo "accepted: $case" >&2; return 1; }
     [ ! -e "$BK/recovery-session.json" ]
+    if [ "$case" = outside ]; then
+      [[ "$output" == *"directly in B"* ]]
+    fi
   done
+}
+
+@test "rbind: rebinding the same image for another phase says so" {
+  run rbind --phase daily --replaces migration --standalone
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"replaced the binding for phase migration ($(realpath "$IMG"))"* ]]
+  [[ "$output" == *"the same image as before, now bound for phase daily"* ]]
 }
 
 @test "rbind: a mixed image with a clean guest cannot be bound as standalone" {
@@ -550,6 +639,53 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
     cmp -s "$BK/before.json" "$BK/recovery-session.json"
     [ ! -e "$BK/recovery-session-history" ]
   done
+}
+
+@test "rbind: two replacements in the same second keep both earlier bindings" {
+  date() { echo 20261203T000000Z; }
+  cp "$BK/recovery-session.json" "$BK/first.json"
+  run rbind --phase migration --replaces migration --standalone
+  [ "$status" -eq 0 ]
+  cp "$BK/recovery-session.json" "$BK/second.json"
+  run rbind --phase migration --replaces migration --standalone
+  [ "$status" -eq 0 ]
+  unset -f date
+  cmp -s "$BK/first.json" "$BK/recovery-session-history/20261203T000000Z-migration-0.json"
+  cmp -s "$BK/second.json" "$BK/recovery-session-history/20261203T000000Z-migration-1.json"
+}
+
+@test "rbind: a dangling symlink at the session path counts as a bound session" {
+  rm "$BK/recovery-session.json"
+  ln -s "$BK/nowhere.json" "$BK/recovery-session.json"
+  run rbind --phase migration --standalone
+  [ "$status" -ne 0 ]
+  [ -L "$BK/recovery-session.json" ]
+  [ ! -e "$BK/nowhere.json" ]
+}
+
+@test "rbind: a leftover temporary file or symlink is replaced, never written through" {
+  rm "$BK/recovery-session.json"
+  echo outside >"$BATS_TEST_TMPDIR/outside.txt"
+  ln -s "$BATS_TEST_TMPDIR/outside.txt" "$BK/recovery-session.json.new"
+  run rbind --phase migration --standalone
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/outside.txt")" = outside ]
+  _session_valid "$BK/recovery-session.json"
+}
+
+@test "rbind: a failed final move reports failure and no RBIND-OK" {
+  rm "$BK/recovery-session.json"
+  mv() {
+    case "$2" in
+      */recovery-session.json) return 1 ;;
+      *) command mv "$@" ;;
+    esac
+  }
+  run rbind --phase migration --standalone
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [[ "$output" != *RBIND-OK* ]]
+  [[ "$output" == *"no session is bound now"* ]]
 }
 
 @test "rbind: --replaces without a bound session binds nothing" {
@@ -600,6 +736,8 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   refute_written
   run rbind --phase historical --replaces migration --standalone
   [ "$status" -eq 0 ]
+  [[ "$output" == *"replaced the binding for phase migration ($(realpath "$P1/flash.bin"))"* ]]
+  [[ "$output" != *"same image as before"* ]]
   [ "$(ls -ld "$BK/recovery-session-history" | cut -c1-10)" = "drwx------" ]
   [ "$(ls "$BK/recovery-session-history" | wc -l | tr -d ' ')" = 1 ]
   cmp -s "$BK/p1-binding.json" "$BK/recovery-session-history/"*-migration-0.json

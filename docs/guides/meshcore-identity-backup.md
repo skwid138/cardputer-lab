@@ -279,7 +279,7 @@ P="$BK/pre-restore-$(date +%Y%m%d-%H%M%S)"
 mkdir -m 700 "$P"
 (cd "${B:?}" && shasum -a 256 -c SHA256SUMS)
 cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" > "$P/backup-verify.json"
-jq . "$BK/recovery-session.json"
+jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 ```
 
 The checksum line must say `OK`, and the summary must end with `passed`.
@@ -290,7 +290,10 @@ The last line shows the current recovery session. Its `phase`, `backup_dir` and 
 rbind --phase restore --standalone
 ```
 
-- **A session for another backup or phase** is replaced only deliberately: `rbind --phase restore --replaces OLD_PHASE --standalone`, after checking that the bound backup is not the one to restore. Restoring an older backup while a newer one is authoritative (a historical restore) is this same step, **with its own approval**. No gate option skips the session.
+- **A session for another phase or backup** is replaced only deliberately, with `rbind --phase restore --replaces OLD_PHASE --standalone`. `rbind` then names the binding it replaced.
+  - **This backup, bound for another phase:** rebinding it is enough.
+  - **Another backup:** find out why it is bound first. It may be the authoritative one (for example `P1` during the migration). Restoring an older backup while a newer one is authoritative (a historical restore) is this same step, **with its own approval**.
+  - No gate option skips the session.
 - `rbind` refuses a backup that doesn't verify, an image that isn't a complete 8 MiB image in `B`, a `mac.txt` without exactly one line, and a `BK` inside a git work tree.
 
 Then enter download mode (L1 step 1) and take a **safety read of the current flash** before writing anything. That preserves anything newer than the backup:
@@ -304,7 +307,7 @@ rgate
 
 - *Expect:* `GATE-OK` on the last line.
 - **No `GATE-OK`** means one of:
-  - a missing or invalid recovery session, or one that binds another backup, image, device or phase (nothing was read from the device);
+  - a missing or invalid recovery session, or one that binds another backup, image, device or phase (`rgate` stopped before contacting the device);
   - a different device;
   - a backup without a MAC record;
   - secure boot or flash encryption enabled (another firmware may have turned it on, and esptool would write plaintext that cannot boot);
