@@ -159,7 +159,10 @@ def test_without_context_a_valid_mixed_layout_pair_still_fails_as_documented(
     for side in ("a", "b"):
         failed = set(report[side]["failed_checks"])
         assert "data_partition_spiffs_magic" in failed
+        # Two SPIFFS-subtype partitions and no --resident: whose identity counts is open (#44).
+        failed.remove("identity_partition_unambiguous")
         assert all(name.startswith("data_partition_spiffs_") for name in failed)
+    assert report["identity_identical"] is None
     assert differing_regions(report) == ["partition:mcdata"]
     assert list(report) == LEGACY_KEYS
 
