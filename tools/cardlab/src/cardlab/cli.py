@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import image, spiffsgen, transplant
+from cardlab import image, slot, spiffsgen, transplant
 from cardlab.partitions import PartitionTableError
 
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
@@ -316,6 +316,38 @@ def _parser() -> argparse.ArgumentParser:
         "flash image. Fails if the table's MD5 or layout is invalid.",
     )
     show.add_argument("file", type=Path)
+
+    # Single app-slot writes (#48): fgate's host-side checks. Read-only; files only.
+    slot_group = groups.add_parser("slot", help="check one application-slot write")
+    slot_commands = slot_group.add_subparsers(dest="command", required=True)
+    slot_plan = _command(
+        slot_commands,
+        "plan",
+        "check the target slot, the artifact and the erase range before a write",
+        "Passes only when PREWRITE (a full read) has a valid table with exactly one partition "
+        "of this label, an app of exactly this subtype, offset and size; the artifact has "
+        "this SHA-256 and is one valid ESP32-S3 app image; and the 4 KiB sectors the write "
+        "erases stay inside the slot, clear of the bootloader, the table and every other "
+        "partition.",
+    )
+    slot_plan.add_argument("prewrite", type=Path, help="full read taken just before the write")
+    slot_verify = _command(
+        slot_commands,
+        "verify-write",
+        "check a post-write read against the pre-write read",
+        "Recomputes the plan, then passes only when POSTWRITE holds exactly the artifact at "
+        "the slot, 0xFF for the rest of the erased sectors, and PREWRITE's bytes everywhere "
+        "else.",
+    )
+    slot_verify.add_argument("prewrite", type=Path, help="full read taken just before the write")
+    slot_verify.add_argument("postwrite", type=Path, help="full read taken after the write")
+    for command in (slot_plan, slot_verify):
+        command.add_argument("--label", type=_label, required=True, help="target partition")
+        command.add_argument("--subtype", choices=slot.APP_SUBTYPES, required=True)
+        command.add_argument("--offset", type=_size, required=True, help="e.g. 0x170000")
+        command.add_argument("--size", type=_size, required=True, help="e.g. 0x170000")
+        command.add_argument("--artifact", type=Path, required=True, help="the app image")
+        command.add_argument("--artifact-sha256", type=_sha256, required=True, metavar="DIGEST")
     return parser
 
 
@@ -494,6 +526,14 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             return report | {"passed": True}
         case ("table", "show"):
             return _table_report(_read(args.file))
+        case ("slot", "plan" | "verify-write"):
+            request = slot.SlotRequest(
+                args.label, args.subtype, args.offset, args.size, args.artifact_sha256
+            )
+            artifact = _read(args.artifact)
+            if args.command == "plan":
+                return slot.plan(_read(args.prewrite), artifact, request)
+            return slot.verify_write(_read(args.prewrite), _read(args.postwrite), artifact, request)
     raise _UsageError(f"unknown command {args.group} {args.command}")
 
 

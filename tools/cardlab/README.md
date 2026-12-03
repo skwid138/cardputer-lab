@@ -132,6 +132,24 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
     - **It reports only allow-listed metadata** in `identity_source`: `partition`, `present`, `size`, the same three with `source_` for SOURCE, and `equal` (`true`, `false`, or `null` when it couldn't be compared). It never prints, logs or writes the identity's bytes or any digest or encoding of them. Its tests scan stdout, stderr and the JSON (also re-serialised compactly) for every 8-byte window of each test identity as hex, Python bytes repr and integer lists, for base64 runs at every alignment, and for SHA-256/SHA-512/SHA-1/MD5/BLAKE2b digests of the file and of its parts. They also check that the internal records' reprs hold no bytes, and that nothing is written.
     - It is read-only, like every `verify` option. An unreadable SOURCE file, or SOURCE being the very file being verified (which would always pass), is a usage error (exit 2). A different file with the same contents is compared normally, e.g. a full restore read against `P1`.
 
+### Single app-slot writes
+
+These are the host-side, read-only checks behind `fgate` and `fcheck` in [`tools/recovery`](../recovery/recovery.sh) ([#48](https://github.com/skwid138/cardputer-lab/issues/48)). They work on files only.
+
+```sh
+uv run cardlab slot plan PREWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+uv run cardlab slot verify-write PREWRITE POSTWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+```
+
+- **`slot plan`** passes only when:
+  - `PREWRITE` is a complete 8 MiB read with a valid partition table;
+  - exactly one partition has the label, and it is an app partition with exactly that subtype, offset and size;
+  - the artifact has that SHA-256 and is exactly one valid ESP32-S3 app image: checksum and appended SHA-256 valid, an app description, no trailing bytes. So a bootloader, a merged full-flash image or a truncated download fails;
+  - the range the write really erases (the artifact rounded up to whole 4 KiB sectors, as esptool erases) starts at the slot, ends inside it, and touches neither the bootloader and partition-table area nor any other partition.
+  - Its report gives the write's `offset`, `length` and `erase_end`, and the pre-write read's SHA-256.
+- **`slot verify-write`** recomputes the plan, then passes only when `POSTWRITE` holds exactly the artifact at the slot, `0xFF` for the rest of the erased sectors, and `PREWRITE`'s bytes everywhere else. A failing region names its first differing address, never the bytes.
+- These protect the flashing operation, not what the installed firmware does when it runs.
+
 ## Output contract
 
 This follows the owner's script conventions:
