@@ -666,7 +666,17 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
     try:
         table = parse_partition_table(first[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH])
     except PartitionTableError as error:
-        report |= {"error": f"first image: {error}", "passed": False}
+        report["error"] = f"first image: {error}"
+        if context is not None:  # keep the checks list, so a caller can always iterate it
+            return _finish(
+                report,
+                [
+                    Check("a_passes_verify", report["a"]["valid"], _failed_count(report["a"])),
+                    Check("b_passes_verify", report["b"]["valid"], _failed_count(report["b"])),
+                    Check("a_partition_table_readable", False, report["error"]),
+                ],
+            )
+        report["passed"] = False
         return report
     regions += [(f"partition:{p.label}", p.offset, p.end) for p in table.partitions]
     report["regions"] = [

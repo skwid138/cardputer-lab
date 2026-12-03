@@ -358,6 +358,41 @@ def test_without_a_guest_there_is_no_guest_filesystem_check(
     assert "guest_filesystem_kept" not in [c["name"] for c in report["checks"]]
 
 
+# --- An unreadable first table: the checks list is still there with context ---
+
+
+def unreadable_table_read(tmp_path: Path) -> Path:
+    path = tmp_path / "noise.bin"
+    path.write_bytes(b"\x5a" * (8 * 1024 * 1024))
+    return path
+
+
+def test_with_context_an_unreadable_first_table_still_lists_failed_checks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    b = launcher_read(tmp_path, "b.bin")
+    code, report, text = compare(capsys, unreadable_table_read(tmp_path), b, *CONTEXT)
+    assert code == 1
+    assert report["passed"] is False
+    assert report["error"].startswith("first image: ")
+    assert [c["name"] for c in report["checks"]] == [
+        "a_passes_verify",
+        "b_passes_verify",
+        "a_partition_table_readable",
+    ]
+    assert failed_conditions(report) == {"a_passes_verify", "a_partition_table_readable"}
+    assert "FAIL a_partition_table_readable: first image: " in text
+
+
+def test_without_context_an_unreadable_first_table_reports_as_before(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    b = launcher_read(tmp_path, "b.bin")
+    code, report, _ = compare(capsys, unreadable_table_read(tmp_path), b)
+    assert code == 1
+    assert list(report) == ["version", "a", "b", "identical", "error", "passed"]
+
+
 # --- Region-by-region report: the same names and results with or without context ---
 
 
