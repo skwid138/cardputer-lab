@@ -21,6 +21,7 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `models/premise_r_runs.py` | The slower runs behind [designing out premise R](#designing-out-premise-r-g1c) (about seven minutes) |
 | `models/slot_study.py` | The runs behind the [G1c slot study](#g1c-slot-study-owner-adopted-baseline-8-slots) (about fourteen minutes) |
 | `models/preferred_config.py` | The runs behind the [preferred research configuration](#preferred-research-configuration-8--1-reserve-rotation-historical-baseline) (about fifteen minutes) |
+| `models/endurance_model.py` | Full-system flash endurance: per-sector erase rates by workload and staging policy (about 1 s). Findings, provenance and limitations: [`docs/research/flash-endurance.md`](../../docs/research/flash-endurance.md); tests `tests/test_endurance_model.py`; output `results/endurance.txt`. `models/endurance_candidates.py` (2026-12-02) reruns it with the premise-B record-store candidates from `results/record-patterns.json` (measured on PR #36's byte harness); tests `tests/test_endurance_candidates.py`; output `results/endurance-candidates.txt` |
 | `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 8 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
