@@ -2,18 +2,24 @@
 
 The durable findings of the 2026-12-01 guest-environment research.
 - **Models and outputs:** [`research/guest-environments/`](../../research/guest-environments/README.md).
-- **Status:** research. Nothing here is an approved architecture or a hardware-validated guarantee.
+- **Status:** research. Nothing here is an approved architecture or a hardware-validated guarantee. **No production record-store configuration has been chosen** (2026-12-02).
 - **Protocol P is the preferred research candidate.** It is not approved, and it is not hardware-validated.
 - **Owner decision (2026-12-01): G3c and G5′ are part of P's preferred research design**, with the safeguards they implement:
   - re-verify the outgoing generation before staging can overwrite the outgoing data, and capture again while that data is still live;
   - keep already-staged, verified data when a source becomes unreadable, rather than rolling back over it.
 
   This adopts them into the research design only. P is still not an approved production architecture and not hardware-validated.
+- **Premise B (found 2026-12-02) [model]: a record slot that reads blank can later read valid.** `txn_model.py` decides which record slots to erase from their true contents; an implementation can only read them. With a rule that decides from reads, G1c loses a committed guest's writes after 4 faults, with 3, 4 or 8 record slots. So:
+  - every earlier G1c result, including the 8 + 1 rotating configuration below, holds only under its original fault model, in which a slot that reads blank is blank. Those results are kept unchanged as historical evidence;
+  - **a slot that reads blank can subsequently read valid**, so an implementation must not trust a blank-looking slot;
+  - F1 and the other mitigations are research candidates. None has been chosen.
+
+  See [Premise B](#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02).
 - **Two caveats from the 2026-12-01 model review:**
   - P as researched **depends on an unvalidated physical premise R** (in-place re-programming never degrades a record).
     - **Designed out in the model** by variant **G1c** (firm by appending a copy, never by re-programming). Its price is liveness: after S − 1 well-placed faults, S being the number of record slots, recovery stops for the owner instead of guessing. See [Designing out premise R](#designing-out-premise-r-g1c).
     - **Owner decision (2026-12-01):** G1c is the preferred research direction, with an **eight-slot** initial research baseline. That is not a production flash layout. See [G1c slot study](#g1c-slot-study-2026-12-01).
-    - **Owner decision (2026-12-01), preferred research configuration:** G1c with **8 automatic record slots + 1 owner-confirmed reserve slot**, **rotating** allocation across the 8, and sector packing kept as a non-default alternative. That is 36 KiB at one 4 KiB erase sector per slot. It is a research baseline, not a production flash layout, and not authorization to implement. See [Preferred research configuration](#preferred-research-configuration-owner-decision-2026-12-01).
+    - **Owner decision (2026-12-01), preferred research configuration:** G1c with **8 automatic record slots + 1 owner-confirmed reserve slot**, **rotating** allocation across the 8, and sector packing kept as a non-default alternative. That is 36 KiB at one 4 KiB erase sector per slot. It was approved as a **research baseline**: not a production architecture or flash layout, and not authorization to implement. Since premise B it is a **historical baseline** for comparisons. See [Preferred research configuration: historical 8 + 1 baseline](#preferred-research-configuration-historical-8--1-baseline-owner-decision-2026-12-01).
   - It also depends on an **SD-durability assumption**.
   - See [Model hardening](#model-hardening-2026-12-01-review).
 - **Labels:**
@@ -161,7 +167,8 @@ An independent review of the models raised four items. Details and mutation resu
   - a record program that completes is solid;
   - an interrupted program or erase affects only the slot being written;
   - a torn record reads invalid or as its intended content, never as other valid content (CRC);
-  - each record slot is its own erase unit.
+  - each record slot is its own erase unit;
+  - *implicit, identified 2026-12-02:* a slot that reads blank holds no record (premise B). The model's cleanup reads true slot contents, so every row below assumes it; it fails in the byte-level model. See [Premise B](#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02).
 - **Model results** [model; [`premise-r-runs.txt`](../../research/guest-environments/results/premise-r-runs.txt); premise R dropped in every row]:
 
   | Configuration | Faults | Safety violations | Stops for the owner |
@@ -187,7 +194,7 @@ An independent review of the models raised four items. Details and mutation resu
 
 ### G1c slot study (2026-12-01)
 
-The owner adopted G1c as the preferred research direction, accepting less automatic recovery for stronger modelled data preservation, with **eight slots** as the initial research baseline. Not a production layout. Details, mutants and commands: [models README](../../research/guest-environments/README.md#g1c-slot-study-owner-adopted-baseline-8-slots); output: [`slot-study.txt`](../../research/guest-environments/results/slot-study.txt). Premise R is dropped in every row [model].
+The owner adopted G1c as the preferred research direction, accepting less automatic recovery for stronger modelled data preservation, with **eight slots** as the initial research baseline. Not a production layout. Details, mutants and commands: [models README](../../research/guest-environments/README.md#g1c-slot-study-owner-adopted-baseline-8-slots); output: [`slot-study.txt`](../../research/guest-environments/results/slot-study.txt). Premise R is dropped in every row [model]. Premise B is assumed in every row, including the packing rows (identified 2026-12-02; see [Premise B](#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02)).
 
 | Slots | Flash | Faults before an automatic stop (worst case) | Hottest sector erases per switch: first blank / rotating | Worst cleanup before a stop | Random storms not converged (100k, ≤ 12 faults) |
 |---|---|---|---|---|---|
@@ -222,7 +229,8 @@ The owner adopted G1c as the preferred research direction, accepting less automa
   - completed record programs are solid;
   - an interrupted operation affects only its own slot;
   - a torn record never reads as different valid content;
-  - each slot is its own erase unit and failure domain.
+  - each slot is its own erase unit and failure domain;
+  - *implicit, identified 2026-12-02:* a slot that reads blank holds no record (premise B).
 - **These model results do not establish:**
   - physical flash-write durability;
   - independent physical failure domains;
@@ -230,7 +238,9 @@ The owner adopted G1c as the preferred research direction, accepting less automa
   - SD durability;
   - cryptographic implementation correctness.
 
-### Preferred research configuration (owner decision, 2026-12-01)
+### Preferred research configuration: historical 8 + 1 baseline (owner decision, 2026-12-01)
+
+**Status (2026-12-02): historical baseline.** The owner approved this configuration on 2026-12-01 as a **research baseline**. It was never a production architecture, and no production record-store configuration has been chosen. Every result in this section comes from `txn_model.py`, whose cleanup reads true slot contents, so each holds only under premise B; [Premise B](#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02) gives the counterexample and what changes without it. The results below are unchanged, kept as historical evidence about the model.
 
 | Element | Preferred research configuration |
 |---|---|
@@ -243,9 +253,9 @@ The owner adopted G1c as the preferred research direction, accepting less automa
 
 - **Status:** a research baseline. It is not a production flash layout, not an approved architecture and not authorization to implement; a production implementation needs a separate design and implementation authorization. Nothing here is hardware-validated.
 - **Why packing stays non-default:** its capacity saving rests on unverified assumptions about correlated damage and program disturb inside one erase sector [?]. The packing counterexample (the "authoritative seq + 1" tie) and its corrected model behaviour are kept, with a regression test. A physical experiment would need separate approval and sacrificial hardware.
-- **The slot study measured rotation and the reserve separately, never together.** The combination is now modelled directly: [`preferred_config.py`](../../research/guest-environments/models/preferred_config.py), output [`preferred-config.txt`](../../research/guest-environments/results/preferred-config.txt), method and provenance in the [models README](../../research/guest-environments/README.md#preferred-research-configuration-8--1-reserve-rotation). Premise R is dropped throughout.
+- **The slot study measured rotation and the reserve separately, never together.** The combination is now modelled directly: [`preferred_config.py`](../../research/guest-environments/models/preferred_config.py), output [`preferred-config.txt`](../../research/guest-environments/results/preferred-config.txt), method and provenance in the [models README](../../research/guest-environments/README.md#preferred-research-configuration-8--1-reserve-rotation-historical-baseline). Premise R is dropped throughout.
 
-#### What the model shows for the combination [model]
+#### What the model showed for the combination [model; assumes premise B]
 
 | Check | Result |
 |---|---|
@@ -269,6 +279,7 @@ The owner adopted G1c as the preferred research direction, accepting less automa
 | Measured endurance [HW] | **None** | No cycling test has been run. One would need sacrificial hardware and separate approval |
 | Switches before the hottest record sector reaches 100k cycles [I] | ~133k (rotation) vs ~33k (first blank) | Arithmetic on the two rows above. It assumes the rating applies to this part, even wear and no other writes. A ratio, not a lifetime prediction |
 
+- **These rates assume premise B** (added 2026-12-02). Cleanup that decides from reads must erase blank-looking slots too. With F1 at 8 + 1 rotating, the byte-level model gives 14 record erases per switch instead of 6, **1.625** on the hottest ordinary slot instead of 0.75 (about 62k switches to 100k cycles instead of 133k), and **1.0 on the reserve**, which F1 scrubs every session [model]. See [Premise B](#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02).
 - **Rotation spreads record-store wear without new physical assumptions** [model]: it changes only which blank slot is chosen. It is safe in the model and has regression tests.
 - **Record-store rotation does not establish the endurance of the whole system** [I]. In the same model each switch also rewrites about once: the guest slot's sector 0 (erased), each image unit, the data partition and `nvs`, plus two magic-byte programs and usually one SD capture. Those regions already take more erases per switch than the rotating record store. Not modelled at all:
   - the guest's own runtime writes to its data partition and `nvs`;
@@ -314,7 +325,49 @@ The owner adopted G1c as the preferred research direction, accepting less automa
 - Otherwise the protocol offers nothing more. The remaining path lies outside it: a host full-image restore (not modelled; an explicit owner decision that can lose writes made since that image), or a design change.
 - Never, even for the owner: erasing or formatting the record store; choosing a record because it "looks right"; erasing the oldest record to make room; writing back an old copy of the store.
 
-**Boundaries.** Owner intervention is **not a guarantee of recovery from arbitrary hardware failure.** All of the above holds only within G1c's premises: completed record programs are solid; an interrupted operation affects only its own slot; a torn record never reads as different valid content; each slot is its own erase unit and failure domain [I]. A part that wears out or stops erasing, a correlated failure across sectors, a CRC that accepts a corrupted record, or SD damage after the outgoing data is gone is outside the model, and a reserve write cannot repair it.
+**Boundaries.** Owner intervention is **not a guarantee of recovery from arbitrary hardware failure.** All of the above holds only within G1c's premises: completed record programs are solid; an interrupted operation affects only its own slot; a torn record never reads as different valid content; each slot is its own erase unit and failure domain [I]; and, implicitly, a slot that reads blank holds no record (premise B, identified 2026-12-02 and violated in the byte-level model). None of the reserve questions has been re-checked with a premise-B mitigation. A part that wears out or stops erasing, a correlated failure across sectors, a CRC that accepts a corrupted record, or SD damage after the outgoing data is gone is outside the model, and a reserve write cannot repair it.
+
+### Premise B: a blank-looking slot can later read valid (2026-12-02)
+
+**Status.** Every G1c result above, including the [historical 8 + 1 baseline](#preferred-research-configuration-historical-8--1-baseline-owner-decision-2026-12-01), was obtained under a hidden assumption that fails in the byte-level model. Those results are kept unchanged: they remain correct statements about `txn_model.py`, and they hold only under that model's original fault model. **No production record-store configuration has been chosen.** F1 and the other mitigations below are research candidates.
+
+**The assumption** [V code; model]. `txn_model.py` decides which record slots to erase from their true contents: `scrub_others()`, `collect()` and `blank_slot()` test whether a slot holds anything (`s.lra[i] is not None`). Code on the device can only read the slot. The model therefore assumes **premise B: a slot that reads blank (all 0xFF) holds no record, and stays blank.** The historical G1 scrub (`repersist()`) and the packing variant (`blank_entry()`) decide the same way, so their rows assume it too.
+
+**The counterexample** [model]. In PR #36's byte-level fault harness every decision reads bytes. A record copy whose program or erase was interrupted can read 0xFF on one boot and as a valid record on a later boot. Under the implementable rule "a slot that reads 0xFF is blank; erase non-blank slots that fail their check", G1c loses a committed guest's writes after **4 faults**, with 3 and 4 slots and with 4 and 8 rotating slots:
+1. A switch to B is cut during a cleanup erase, leaving a marginal record (fault 1).
+2. Three later boots run with the SD card absent. Each session firms the authoritative STAGING record by appending a copy with the next sequence number, and each copy's program is cut (faults 2–4). The torn copies read differently from boot to boot.
+3. On the next boot the torn copies read blank, so neither the scrub nor the cleanup erases them. The switch completes, ACTIVE(B) is committed, and B runs and writes.
+4. On a later boot one torn copy reads valid as STAGING with sequence number 6, above the commit's. It becomes authoritative, and Launcher re-stages over B's writes (`INV3:lost-writes-of-B`).
+
+The witness is a deterministic regression test in PR #36 (`PremiseB.test_witness_a_blank_reading_copy_outranks_the_commit` in `tests/test_byte_harness.py`). An independent abstract-model study (track A, 2026-12-01, a local note) found the same class at the same bound.
+
+**A cheaper detector** [model; reproduced 2026-12-02]. A runtime noninterference check on the abstract model (sessions that read the same bytes must issue the same operations) finds the dependency without needing an invariant to break: 1,610 leaking observation groups for 8 + 1 at depth 3, and **0** with F1 patched in, for 8 + 1 and for 4 + 1. The historical 2-slot G1 configuration still leaks (178 groups), because its scrub is outside F1.
+
+**What changes** [model]:
+
+| Earlier result (kept) | What it assumed | Without premise B |
+|---|---|---|
+| 8 + 1: no safety violations to 6 faults (5 conservative); 8 faults to an unresolved stop; the reserve's four questions | Cleanup knows which slots hold a record | G1c with a read-only rule loses writes at 4 faults. With F1: clean to 4 faults in the byte harness (3 slots and 8 rotating), to 3 under the AN500 erase faults. The 8-fault worst case and the reserve questions have **not** been re-checked with any mitigation |
+| Record wear at 8 + 1 rotating: 6 erases per switch, 0.75 on each ordinary slot, 0 on the reserve (about 133k switches to 100k cycles) | The same | F1: 14 erases per switch, 1.625 on the hottest slot (about 62k), and **1.0 on the reserve**. F1 + dedup: 11 and 1.25 (about 80k) |
+| More slots, less record wear (4 + 1: 1.50; 8 + 1: 0.75) | The same | Much weaker under F1, which costs about one erase per slot per writing session: 4 + 1 at 2.25, 8 + 1 at 1.625, 16 slots at 1.31. **Fewer slots do not win on hottest-sector wear**; they win only on total erases (10 against 14) and record-store time |
+| The record store wears less than any staged region | The same | Under F1 the record store is the hottest sector for switches that stage a guest (1.62 against 1.07 for guest data). See the full-system endurance study (PR #34) |
+
+**Candidate mitigations** (research only; none chosen) [model unless marked]:
+
+| Candidate | Evidence so far | Record erases per switch; hottest slot (8 + 1, rotating) | Open |
+|---|---|---|---|
+| **F1:** before the first append, erase every non-authoritative slot that does not read valid, blank-looking ones included | Clean to 4 faults (3 slots; 8 rotating) and to 3 under AN500 erase faults (PR #36). No noninterference leaks at depths 3 and 4 | 14; 1.625; reserve 1.0 | Depth ≥ 5; the combined fault storms; the most expensive known fix |
+| **F1 + dedup:** F1, but skip the pre-program erase of a slot this session already erased to completion | Clean at F1's depths: 4 (3 slots; 8 rotating), 3 under AN500, 3 under any-threshold reads; same outcome kinds as F1 under AN500 + BITLINE | 11; 1.25 | One guarded change, not independently reviewed |
+| **gc-all:** after an append, erase every other slot | Clean to 4 faults (PR #36) | 13; 1.50 | — |
+| **Two-transaction records** | Remove the torn-*program* source (PR #36 finding 1a). **Not a fix alone:** a 5-fault counterexample exists once an erase can be cut after one charge level. The protection depends on the write path issuing at least two program transactions per record | 6; 0.75 (6 program transactions) | A write-path guarantee; the erase question below |
+| **Firm without a seq bump** (re-program in place, or copy with the same seq) | Clean at depth 4 (3 + 0, 8 + 1) and depth 5 (3 + 0) | 6; 0.75 | Re-programming programmed cells [?][HW] |
+| **Tomb:** retire slots by programming them to 0x00, as ESP-IDF NVS retires entries | Clean at depth 4 (3 + 0, 4 + 1, 8 + 1) | 3; 0.375 | The reserve is re-programmed without an erase [?][HW]; a record-format change |
+| **Epoch ordering:** an SD-claimed epoch, or a unary counter in flash | Defeats the replayed witnesses; **no exhaustive bound** (every search hit its time cap) | 6; 0.75, plus one SD write or one 1-byte program per switch | A bound; SD coupling, or counter rollover |
+| Treat premise B as a physical premise to test (E2) | — | As published | A test that can see charged cells that read blank [?][HW] |
+
+**Evidence classes.** Rows marked PR #36 are tracked tests and searches there. Everything else comes from the 2026-12-02 supplemental research (local notes; PR #36 adds the scripts, patches and representative outputs under `research/guest-environments/supplemental/`). Re-run on 2026-12-02 with identical output: the cost tables, the 4 + 1 and slot-count comparison, the 5-fault two-transaction witness, the noninterference counts at depth 3, and the F1 + dedup checks. Run once by the research agent and not repeated: the depth-4 and depth-5 searches of firm, tomb and epoch, and the depth-4 noninterference run. None of the alternative rules has been independently reviewed, and none has been run under the AN500 + BITLINE storms.
+
+**The most decision-relevant physical question** [?][HW]: does this board's GD25Q64-class flash pre-program a sector before erasing it, as Renesas AN500 §1 describes for its parts? If it does, a partially erased record would read uniformly rather than as blank-then-valid, so in this model two-transaction records might close premise B [I]. The GD25Q64C datasheet revision that might say so needs a vendor login and was not read.
 
 ### SD durability (item 3): an explicit, unvalidated assumption
 
@@ -395,6 +448,8 @@ Sorted into the owner's three categories. The sorting is a proposal for the owne
 
 **Unresolved, and kept visible:** physical durability (2.1), SD durability (1.1, 2.5), failure-domain independence (2.2) and cryptographic correctness (2.4). No model result here establishes any of them.
 
+**Added 2026-12-02:** this list was written before premise B was found. Item 1.4 is new, and items 2.6 and 2.8 now depend on its answer (F1 changes the record store's wear and the reserve's).
+
 **1. Needed for an upcoming engineering decision**
 
 | # | Item | Why now | Kind |
@@ -402,6 +457,7 @@ Sorted into the owner's three categories. The sorting is a proposal for the owne
 | 1.1 | **SD commit durability, host side:** FatFs on a file-backed disk, with power cuts injected between sector writes | P's correctness assumes an atomic SD commit, and FatFs `f_rename` is not atomic [V]. The design has to name its commit format (A/B manifests with CRC and seq, not rename) | Host fault injection |
 | 1.2 | **Record-store placement and encoding:** where the 36 KiB lives, how it coexists with Launcher's partition tables and existing installations; record header, check code and sequence encoding | Any design must specify them; the check code feeds 2.3 | Design input [I] |
 | 1.3 | **Read-only observations for the proof-of-concept plan:** [hardware items](#open-hardware-items) 2, 3 and 5 | The validation plan needs the actual boot log, reset reasons and Launcher's own `nvs` writes | [HW, read-only] |
+| 1.4 | **A premise-B mitigation** (added 2026-12-02): F1, F1 + dedup, firming without a seq bump, tomb, epoch ordering, or premise B as a physical premise to test ([Premise B](#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02)) | Every record-store result depends on it, and it sets the record format and the wear budget. Missing: deeper searches and the combined fault storms for the alternatives, an independent review, and whether the flash pre-programs before erasing | Model searches and review; vendor documentation; [HW] E2 |
 
 **2. Strengthens the established design against a concrete risk**
 

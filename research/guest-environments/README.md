@@ -20,7 +20,7 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `models/deep_runs.py` | The slower runs behind the findings' results table (about two minutes) |
 | `models/premise_r_runs.py` | The slower runs behind [designing out premise R](#designing-out-premise-r-g1c) (about seven minutes) |
 | `models/slot_study.py` | The runs behind the [G1c slot study](#g1c-slot-study-owner-adopted-baseline-8-slots) (about fourteen minutes) |
-| `models/preferred_config.py` | The runs behind the [preferred research configuration](#preferred-research-configuration-8--1-reserve-rotation) (about fifteen minutes) |
+| `models/preferred_config.py` | The runs behind the [preferred research configuration](#preferred-research-configuration-8--1-reserve-rotation-historical-baseline) (about fifteen minutes) |
 | `tests/test_txn_model.py` | Fast deterministic regression checks (stdlib `unittest`, about 8 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 
@@ -250,6 +250,8 @@ The magic byte was already modelled without premise R: its torn outcomes are adv
 3. a torn record reads invalid or as its intended content (CRC), never as other valid content;
 4. each slot is its own erase unit.
 
+*Implicit, identified 2026-12-02:* a slot that reads blank holds no record (**premise B**). `scrub_others()`, `collect()` and `blank_slot()` test `s.lra[i] is not None`, the true contents, so every G1c result in this README assumes it. It fails in the byte-level model; see [premise B](../../docs/research/guest-environments.md#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02) in the findings.
+
 **Results** (`results/premise-r-runs.txt`):
 
 | Configuration | Faults | Safety (INV1–4, INVR) | Stops |
@@ -344,7 +346,7 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
   - erasing the oldest record to make room (mutant `reclaim_valid`, killed);
   - writing back an old copy of the record store.
 - **If the reserve is used up,** the device stays in the checked stopped state. The only remaining path is outside the protocol: a host full-image restore, an explicit owner decision that can lose writes made since that image.
-- The combination with rotation, interrupted reserve writes, re-arming and the no-reserve state are modelled in the [preferred configuration](#preferred-research-configuration-8--1-reserve-rotation) section below.
+- The combination with rotation, interrupted reserve writes, re-arming and the no-reserve state are modelled in the [preferred configuration](#preferred-research-configuration-8--1-reserve-rotation-historical-baseline) section below.
 
 **Log-structured packing** (`per_sector=E`: K sectors of E record entries; ordered by log position):
 - **Correlated faults are modelled explicitly:**
@@ -394,7 +396,8 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
 3. A torn record reads invalid, or as its intended content; never as different valid content (CRC acceptance).
 4. Each slot is its own erase unit and its own failure domain.
 5. With packing: log order survives torn entries.
-6. P's other assumptions still apply: faults happen only between Launcher's flash operations; SD durability; the symbolic crypto model.
+6. *Implicit, identified 2026-12-02:* a slot (or, with packing, an entry) that reads blank holds no record (premise B, above).
+7. P's other assumptions still apply: faults happen only between Launcher's flash operations; SD durability; the symbolic crypto model.
 
 **What these model results do not establish:**
 - physical flash-write durability (premise 1 is assumed, not measured);
@@ -425,9 +428,11 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
 - `random_runs()` never confirming;
 - no `reread` choice in `resolutions()`.
 
-### Preferred research configuration (8 + 1 reserve, rotation)
+### Preferred research configuration (8 + 1 reserve, rotation): historical baseline
 
 **Owner decision, 2026-12-01:** protocol G1c (firm by copy, never re-program a record); **8** independently erasable automatic record slots; **1** owner-confirmed reserve slot; **rotating** allocation across the 8; sector packing kept as a non-default alternative. That is 36 KiB at one 4 KiB erase sector per slot. It is a research baseline, not a production flash layout; a production implementation needs a separate design and implementation authorization.
+
+**Status (2026-12-02): historical baseline.** This was an approved research baseline, never a production architecture, and no production record-store configuration has been chosen. Every result in this section rests on **premise B**: `scrub_others()`, `collect()` and `blank_slot()` decide on a slot's true contents (`s.lra[i] is not None`), so the model assumes that a slot that reads blank holds no record. In the byte-level model a blank-reading slot can later read valid, and G1c with a rule that decides from reads loses writes at 4 faults. The model, `preferred_config.py` and `results/preferred-config.txt` are unchanged and remain reproducible; read them as results under that original fault model. Counterexample, consequences and candidate mitigations: [premise B](../../docs/research/guest-environments.md#premise-b-a-blank-looking-slot-can-later-read-valid-2026-12-02) in the findings.
 
 **Why a separate study.** The slot study ran rotation and the reserve separately: `pick='next'` at 3 and 4 slots, and `reserve` with `pick='first'` at 2 + 2, 3 + 1, and in random runs at 8 + 1. It reached owner checkpoints only with 2–3 automatic slots. Nothing ran `Cfg(slots=8, reserve=1, pick='next')`, and the reserve's behaviour after an interrupted reserve write, after a successful recovery, and with no reserve left was described in prose rather than checked. `models/preferred_config.py` checks it; output in `results/preferred-config.txt`.
 
@@ -495,6 +500,7 @@ Every row drops premise R (`reprogram_torn='invalid'`). "Conservative" adds torn
 
 **Limits:**
 - G1c's premises still apply unchanged (see [What G1c still requires](#g1c-slot-study-owner-adopted-baseline-8-slots)); none is established by these runs.
+- **Premise B** (identified 2026-12-02) is assumed throughout: cleanup decides on true slot contents. Without it, G1c with a read-only rule loses writes at 4 faults, and the candidate fixes change the wear figures above (F1 at 8 + 1: 1.625 on the hottest ordinary slot and 1.0 on the reserve). Neither the reserve questions nor the 8-fault worst case have been re-checked with any fix. See the status note at the top of this section.
 - The owner's investigation, the confirmation UI and its authentication are not modelled. Owner-confirmed sessions are interrupted like any other, so no result depends on the investigation succeeding, and none shows recovery from a hardware fault outside the premises.
 - After a stop that a Launcher session reached by scrubbing, a guest boot is checked (`check_stopped()`) but the sessions after it are not explored; the searches that start out of a full store with any reset cover the main case.
 - Faults still land only between Launcher's flash operations.
