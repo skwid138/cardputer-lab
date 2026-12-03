@@ -98,6 +98,19 @@ def test_a_file_whose_only_page_there_is_a_continuation_index_page_is_marked() -
     assert big.problems == [PROBLEM]
 
 
+def test_a_file_without_data_pages_whose_header_is_there_is_marked() -> None:
+    # Created but never written (as MeshCore leaves /contacts3): only its header page exists,
+    # and the next mount erases it with the block.
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/filler", b"f" * (14 * 251))  # 14 data pages and a header: block 0
+    (header,) = builder.add_file("/contacts3", b"", header_size=0xFFFFFFFF)
+    assert header // PAGES_PER_BLOCK == 1
+    builder.set_magic(1, 0x1234)
+    by_name = {f.name: f for f in read_spiffs(builder.build()).files}
+    assert by_name["/contacts3"].problems == [PROBLEM]
+    assert by_name["/filler"].problems == []
+
+
 def test_a_wrong_magic_block_without_live_pages_marks_no_file() -> None:
     read = read_spiffs(volume("empty"))
     assert len(read.warnings) == 1
