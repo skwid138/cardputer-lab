@@ -24,7 +24,8 @@
 # guards against operator mistakes (P0 selected while P1 is authoritative, a binding left
 # from an earlier phase, the wrong layout context). It is not an authorization mechanism or
 # a security boundary: anyone who can run these helpers can rebind. Every gate checks the
-# bound image again after its device checks.
+# bound image again after its device checks, and pgate binds its migration source the same
+# way.
 #
 # Single app-slot writes (#48): fgate makes every rgate check, then checks one firmware
 # artifact against one app partition of the verified pre-write read (cardlab slot plan);
@@ -175,14 +176,15 @@ _session_verify() {
 
 _sha256_of() { shasum -a 256 <"$1" | awk '{ print $1 }'; }
 
-# _session_check GATE: copy $BK/recovery-session.json to $P/session-now.json (this run's
-# record), validate the copy, and require it to bind exactly this phase ($RPHASE), backup
-# dir ($B), image ($IMG, with its recorded SHA-256) and device ($B/mac.txt). B and IMG are
-# compared by file identity (-ef), not spelling: GNU realpath keeps the case as typed, so
+# _session_check GATE [NAME]: copy $BK/recovery-session.json to $P/session-now.json (this
+# run's record), validate the copy, and require it to bind exactly this phase ($RPHASE),
+# backup dir ($B), image ($IMG, with its recorded SHA-256) and device ($B/mac.txt). B and IMG
+# are compared by file identity (-ef), not spelling: GNU realpath keeps the case as typed, so
 # two spellings of one folder on a case-insensitive volume differ as strings. Offline: it
-# runs before the gate touches the device.
+# runs before the gate touches the device. NAME is the variable the caller's image came
+# from, for messages (default IMG; pgate's is SRC).
 _session_check() {
-  local gate="$1" session="$BK/recovery-session.json" copy="$P/session-now.json" bound
+  local gate="$1" what="${2:-IMG}" session="$BK/recovery-session.json" copy="$P/session-now.json" bound
   if [ -L "$session" ] || [ ! -f "$session" ]; then
     echo "$gate: no recovery session ($session); bind the intended rollback image with rbind" >&2
     return 1
@@ -205,7 +207,7 @@ _session_check() {
     return 1
   fi
   if [ ! -f "$IMG" ] || ! [ "$IMG" -ef "$(jq -r .image "$copy")" ]; then
-    echo "$gate: IMG is not the session's rollback image ($(jq -r .image "$copy"))" >&2
+    echo "$gate: $what is not the session's rollback image ($(jq -r .image "$copy"))" >&2
     return 1
   fi
   if [ "$(cat "$B/mac.txt")" != "$(jq -r .device_mac "$copy")" ]; then
@@ -575,19 +577,26 @@ r2extract() {
 #   PARTSIZE  the intended partition size (e.g. 0x70000); partition and volume must match it
 # The write is: pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
 #
-# Source binding (no identity from anywhere else can be written):
+# Source binding (no identity from anywhere else can be written). The mode is chosen by
+# SRC's exact spelling, and any other spelling is refused:
 #   rehearsal  SRC is "$P/flash-current.bin": this device's current contents, proven by
-#              verify-flash below, so the identity written back is the one already on it;
+#              verify-flash below, so the identity written back is the one already on it.
+#              No recovery session is involved: the source is the device itself.
 #   migration  SRC is "$B/flash.bin", checksum-verified by "$B/SHA256SUMS", in the backup
-#              dir whose mac.txt matches the connected device.
+#              dir whose mac.txt matches the connected device, and (#47) the rollback image
+#              that the recovery session binds for this device and phase: also needs BK and
+#              RPHASE. The session is checked before the device is touched, and SRC is
+#              checked again after the device checks, as rgate checks IMG.
+# In both modes the safety read must be unchanged from before the device checks to the end.
 pgate() {
   : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}"
-  local size
+  local size mode read_sha IMG
   # Also moves an earlier run's part-offset.txt away, so only this run's can reach the write.
   # If setting aside fails (even partway), that offset is deleted instead: it must never
   # outlive a failing run, and it can be re-derived from that run's table-now.json.
   if ! _keep_earlier pgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
-    table-now.json table-now.log part-offset.txt volume-verify.json volume-verify.log; then
+    table-now.json table-now.log part-offset.txt volume-verify.json volume-verify.log \
+    session-now.json; then
     rm -f "$P/part-offset.txt"
     return 1
   fi
@@ -600,14 +609,27 @@ pgate() {
     echo "pgate: take a full read of the device first (the rollback point)" >&2
     return 1
   fi
-  if [ "$SRC" != "$P/flash-current.bin" ] && [ "$SRC" != "$B/flash.bin" ]; then
+  if [ "$SRC" = "$P/flash-current.bin" ]; then
+    mode=rehearsal
+  elif [ "$SRC" = "$B/flash.bin" ]; then
+    mode=migration
+  else
     echo "pgate: SRC must be \$P/flash-current.bin (rehearsal) or \$B/flash.bin (approved backup)" >&2
     return 1
   fi
-  if [ "$SRC" = "$B/flash.bin" ] && ! (cd "$B" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then
-    echo "pgate: $B/flash.bin does not match $B/SHA256SUMS" >&2
-    return 1
+  if [ "$mode" = migration ]; then
+    if ! (cd "$B" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then
+      echo "pgate: $B/flash.bin does not match $B/SHA256SUMS" >&2
+      return 1
+    fi
+    if [ -z "${BK-}" ] || [ -z "${RPHASE-}" ]; then
+      echo "pgate: SRC is the backup (migration): set BK and RPHASE, for a recovery session that binds it" >&2
+      return 1
+    fi
+    IMG="$SRC"
+    _session_check pgate SRC || return 1
   fi
+  read_sha="$(_sha256_of "$P/flash-current.bin")"
   macrec "$P/mac-now.txt" || return 1
   if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
     echo "pgate: the connected device's MAC differs from the backup's" >&2
@@ -646,6 +668,15 @@ pgate() {
   if ! cardlab spiffs verify "$VOL" --against "$SRC" --partition "$SRCPART" --expect-size "$size" >"$P/volume-verify.json" 2>"$P/volume-verify.log"; then
     rm -f "$P/part-offset.txt"
     echo "pgate: the volume does not hold exactly the source partition's files; see $P/volume-verify.json" >&2
+    return 1
+  fi
+  if [ -z "$read_sha" ] || [ "$(_sha256_of "$P/flash-current.bin")" != "$read_sha" ]; then
+    rm -f "$P/part-offset.txt"
+    echo "pgate: $P/flash-current.bin changed during the checks (or could not be hashed); nothing was written" >&2
+    return 1
+  fi
+  if [ "$mode" = migration ] && ! _session_recheck pgate; then
+    rm -f "$P/part-offset.txt"
     return 1
   fi
   echo "PGATE-OK $PART at $(cat "$P/part-offset.txt")"

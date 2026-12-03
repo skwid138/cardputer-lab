@@ -416,11 +416,11 @@ grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 - *Expect:* `PGATE-OK mcdata at 0x2e0000`, `WRITE-COMPLETED`, "Wrote 458752 bytes … at 0x002e0000", "Hash of data verified.", "Staying in bootloader." The write prints nothing while it runs; don't interrupt it.
 - **What `pgate` proves first:**
   - it's this device, and security is off;
-  - `R6` still matches the flash (it is the rollback point);
+  - `R6` still matches the flash (it is the rollback point), and is unchanged from before that check to the end of the gate;
   - the table is valid for 8 MiB flash, using Launcher's rules: aligned, in bounds, clear of the bootloader and table area, no overlaps;
   - `mcdata` is the first **and** lowest-offset SPIFFS partition, exactly `PARTSIZE`;
   - the volume is exactly `PARTSIZE` and holds exactly `mcdata`'s files.
-- **Source binding:** in the rehearsal, `SRC` must be `$P/flash-current.bin`, the device's own current contents. So the identity written back is the one already on it.
+- **Source binding:** in the rehearsal, `SRC` must be `$P/flash-current.bin`, the device's own current contents. So the identity written back is the one already on it. This mode needs no recovery session (`BK`, `RPHASE`): the source is the device itself.
 
 **6d. Post-write verification (read-only, before any boot).** Replace `GUESTDIGEST` with 6a's guest digest:
 
@@ -596,7 +596,7 @@ mkdir -m 700 "$R2" && esp read-flash 0 ALL "$R2/flash-current.bin" && esp verify
 
 ```sh
 umask 077 &&
-B="$P1" && P="$R2" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
+RPHASE=migration && B="$P1" && P="$R2" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
 W="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-write" && mkdir -m 700 "$W" &&
 pgate &&
 [ "$(cat "$P/part-offset.txt")" = "0x2e0000" ] &&
@@ -605,7 +605,10 @@ echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 ```
 
-**Source binding:** in the migration, `SRC` must be `$B/flash.bin`. That is the checksum-verified `P1` read whose `mac.txt` matches the connected device. No other device's backup, and no other file, can be written.
+**Source binding:** in the migration, `SRC` must be `$B/flash.bin`: the checksum-verified `P1` read whose `mac.txt` matches the connected device, **and the rollback image that the recovery session binds for phase `migration`** (bound in 8a; `BK` comes from the session setup, `RPHASE` is set literally in the block).
+- **Before the device is touched,** `pgate` makes `rgate`'s session check: the session is valid, for phase `migration`, and binds exactly `P1` (folder and image, by file identity), this device, and `P1`'s SHA-256. A missing session, another phase, `P0` (or any other backup of this device) or a `P1` changed since binding stops the block; nothing is written.
+- **After the device checks,** `P1` must still be the bound file with the bound SHA-256, and `R2` unchanged since before them.
+- No other device's backup, no other file, and no unbound backup can be written. There is no option to skip the session; another source needs its own approved `rbind`.
 
 Then the post-write verification (read-only, before any boot). The guest hasn't stored anything yet, so there is no `--guest-filesystem` or `--guest-sha256`. Replace `XXXXXXXX` with the **real** prefix:
 

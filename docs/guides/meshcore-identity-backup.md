@@ -108,6 +108,7 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
     - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's);
     - the backup still passes `cardlab image verify` with the session's layout. A standalone image must also have exactly one SPIFFS partition, named `spiffs`.
   - The session guards against operator mistakes, such as selecting an older backup while a newer one is authoritative, a binding left from an earlier phase, or the wrong layout. **It is not an authorization mechanism or a security boundary:** anyone who can run these helpers can rebind.
+  - `fgate` (one app slot) makes every `rgate` check. `pgate` (the migration's partition write) makes the same session check when its source is a backup's `flash.bin`, so the migration writes only the identity in the bound image ([migration guide](m5launcher-migration.md), 8f).
   - `r2check` and `r2extract` add the SPIFFS-only restore's own preconditions (see R2).
   - Unset `B`, `P`, `IMG`, `BK` or `RPHASE` stop the command.
 - **Pinning:** esptool, Python 3.12 and their dependencies (resolved as of 2026-11-30) are pinned and run through `uvx`/`uv` with no global install [V].
