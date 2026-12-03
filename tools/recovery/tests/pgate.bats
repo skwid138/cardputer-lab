@@ -244,3 +244,87 @@ JSON
   done
   refute_written
 }
+
+# --- Evidence of earlier runs (#42): set aside, never overwritten ---
+
+PGATE_FILES="mac-now.txt mac-now.txt.log security-now.txt verify-current.log table-now.json table-now.log part-offset.txt volume-verify.json volume-verify.log"
+
+history_dirs() { ls "$P/gate-history" 2>/dev/null; }
+
+@test "pgate: a first run creates no history folder" {
+  run write
+  [ "$status" -eq 0 ]
+  [ ! -e "$P/gate-history" ]
+}
+
+@test "pgate: a second run keeps the first run's evidence byte for byte, and the write still works" {
+  run pgate
+  [ "$status" -eq 0 ]
+  mkdir "$BATS_TEST_TMPDIR/first"
+  for f in $PGATE_FILES; do cp "$P/$f" "$BATS_TEST_TMPDIR/first/$f"; done
+  # The second run sees a different (still valid) table, so its evidence differs.
+  TABLE_JSON="$(table_json | sed 's/"passed": true/"passed": true, "run": 2/')"
+  : >"$CALLS"
+  run write
+  [ "$status" -eq 0 ]
+  grep -q 'esp write-flash 0x190000' "$CALLS"
+  [ "$(history_dirs | wc -l | tr -d ' ')" = 1 ]
+  kept="$P/gate-history/$(history_dirs)"
+  [[ "$kept" == *-before-pgate ]]
+  [ "$(ls -ld "$kept" | cut -c1-10)" = "drwx------" ]
+  for f in $PGATE_FILES; do
+    cmp -s "$BATS_TEST_TMPDIR/first/$f" "$kept/$f"
+    [ -e "$P/$f" ]
+  done
+  [ "$(ls "$kept" | wc -l | tr -d ' ')" = 9 ]
+  grep -q '"run": 2' "$P/table-now.json"
+  [ "$(grep -c '"run": 2' "$kept/table-now.json")" = 0 ]
+}
+
+@test "pgate: an earlier run's part-offset.txt cannot outlive a later failing run" {
+  run pgate
+  [ "$status" -eq 0 ]
+  ESP_READ_MAC_OUT="MAC:                $OTHER_MAC"
+  : >"$CALLS"
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/part-offset.txt" ]
+  [ "$(cat "$P/gate-history/$(history_dirs)/part-offset.txt")" = 0x190000 ]
+}
+
+@test "pgate: evidence that cannot be set aside blocks the write and stays in place" {
+  run pgate
+  [ "$status" -eq 0 ]
+  cp "$P/part-offset.txt" "$BATS_TEST_TMPDIR/offset-before"
+  touch "$P/gate-history"
+  mv() { echo "mv $*" >>"$CALLS"; return 1; } # nothing may be moved without a history folder
+  : >"$CALLS"
+  run write
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing was written"* ]]
+  [ ! -s "$CALLS" ]
+  cmp -s "$BATS_TEST_TMPDIR/offset-before" "$P/part-offset.txt"
+}
+
+@test "pgate: a failed move blocks the write before the device is touched" {
+  run pgate
+  [ "$status" -eq 0 ]
+  mv() { return 1; }
+  : >"$CALLS"
+  run write
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [ ! -s "$CALLS" ]
+}
+
+@test "pgate: runs within the same second get distinct history folders" {
+  date() { echo 20261202T000000Z; }
+  run pgate
+  run pgate
+  run pgate
+  unset -f date
+  [ "$status" -eq 0 ]
+  [ "$(history_dirs | tr '\n' ' ')" = "20261202T000000Z-before-pgate 20261202T000000Z-before-pgate-1 " ]
+}
