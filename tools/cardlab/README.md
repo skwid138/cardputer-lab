@@ -20,6 +20,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
   - the app that otadata would boot (checksum, SHA-256, embedded description);
   - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages);
   - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length);
+  - that there is exactly one identity file in that volume (`identity_file_unique`, which appears only when it fails): which of two same-named files the firmware opens depends on its lookup order;
   - **which partition holds that identity** ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one SPIFFS-subtype partition and no `--resident`, it is ambiguous, and `identity_partition_unambiguous` fails. Under Launcher a guest's data shares the subtype, and which partition MeshCore mounts depends on the layout and the build, so the first one found is never assumed.
 - **`image compare`** reports which regions of two reads differ.
   - It passes when:
@@ -27,7 +28,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - the bootloader, partition table and apps are identical;
     - otadata boots the same slot (or, with `--expect-boot-b`, the second read's otadata selects exactly that app);
     - every SPIFFS partition readable in the first read is still mountable in the second;
-    - the MeshCore identity file is unchanged, judged in exactly one partition: the `--resident`, or else the only SPIFFS-subtype partition in both reads ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one and no `--resident`, `identity_identical` is `null` and compare fails. An identity file absent from both reads is `null`, absent from one is `false`.
+    - the MeshCore identity file is unchanged, judged in exactly one partition: the `--resident`, or else the only SPIFFS-subtype partition in both reads ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one and no `--resident`, `identity_identical` is `null` and compare fails. An identity file absent from both reads is `null`, absent from one is `false`, and a volume holding two identity files is `null`.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
   - **Launcher layouts need context** ([#39](https://github.com/skwid138/cardputer-lab/issues/39)). Pass the same **`--resident LABEL`** (with optional **`--resident-size`**) and **`--guest LABEL`** (with optional **`--guest-size`** and **`--guest-filesystem`**) that the reads' checkpoint `verify` used. Then:
     - each read must pass `verify` with that context, including its layout checks; a context that doesn't fit a read (a missing label, a resident that isn't the first and lowest SPIFFS partition, a wrong size) fails that read;
@@ -120,16 +121,16 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
     - It replays Launcher 3.0.0's delete: the app, its FAT links, and its data link unless that is `spiffs`.
     - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
   - **`--deleted APP`** checks, after a delete, that no partition carries APP's label and that the established registry holds none of its keys.
-  - **`--identity-source SOURCE`** (with optional **`--identity-source-partition LABEL`**) is the migration's exact identity check ([#49](https://github.com/skwid138/cardputer-lab/issues/49)). It compares the complete 96-byte identity file `/identity/_main.id` in this image with the one in SOURCE, the authoritative image (`P1`), byte for byte, and adds the check `identity_matches_source`.
+  - **`--identity-source SOURCE`** (with optional **`--identity-source-partition LABEL`**) compares the 96-byte identity file `/identity/_main.id` in this image with the one in SOURCE, the authoritative image (`P1`), byte for byte ([#49](https://github.com/skwid138/cardputer-lab/issues/49)). It adds the check `identity_matches_source`.
     - **In this image** the file is read from the `--resident`, or else from the image's only SPIFFS partition. **In SOURCE** it is read from `--identity-source-partition`, or else from SOURCE's only SPIFFS partition. A layout with several SPIFFS partitions and no label is ambiguous and fails.
     - **It fails closed** unless every step is established on both sides:
       - SOURCE's partition table parses and is valid;
       - exactly one SPIFFS-subtype partition is selected;
-      - it is a readable SPIFFS volume with valid magic and no volume problems;
+      - it is a readable SPIFFS volume with valid magic, no volume problems, and no block that SPIFFS would erase at mount (the one wrong-magic block it tolerates);
       - it holds exactly one identity file, undamaged and exactly 96 bytes.
       - Anything else fails with a detail naming the step, and `equal` is `null`.
-    - **It reports only allow-listed metadata** in `identity_source`: `partition`, `present`, `size`, the same three with `source_` for SOURCE, and `equal` (`true`, `false`, or `null` when it couldn't be compared). It never prints, logs or writes the identity's bytes or any digest or encoding of them. Its tests assert that no identity bytes appear in stdout, stderr or the JSON, as hex, base64 or SHA-256/SHA-1/MD5 digests, and that nothing is written.
-    - It is read-only, like every `verify` option. An unreadable SOURCE file is a usage error (exit 2).
+    - **It reports only allow-listed metadata** in `identity_source`: `partition`, `present`, `size`, the same three with `source_` for SOURCE, and `equal` (`true`, `false`, or `null` when it couldn't be compared). It never prints, logs or writes the identity's bytes or any digest or encoding of them. Its tests scan stdout, stderr and the JSON (also re-serialised compactly) for every 8-byte window of each test identity as hex, Python bytes repr and integer lists, for base64 runs at every alignment, and for SHA-256/SHA-512/SHA-1/MD5/BLAKE2b digests of the file and of its parts. They also check that the internal records' reprs hold no bytes, and that nothing is written.
+    - It is read-only, like every `verify` option. An unreadable SOURCE file, or SOURCE being the very file being verified (which would always pass), is a usage error (exit 2). A different file with the same contents is compared normally, e.g. a full restore read against `P1`.
 
 ## Output contract
 
