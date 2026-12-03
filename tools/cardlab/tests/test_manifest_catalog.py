@@ -4,8 +4,9 @@ The catalog (``docs/ecosystem/firmware-compatibility.md``) is the reviewed sourc
 under policy A2; the manifest must not drift from it. To stay robust without parsing prose:
 - a catalog row is found by the pinned SHA-256 prefix in its first cell (exactly one row);
 - only the leading bold class and the leading validation level of a row are read;
-- a compatible-with-conditions entry's conditions, joined by "; ", must equal the catalog's text
-  after the class word for word, so an added, dropped or reworded condition fails;
+- a compatible-with-conditions entry's conditions must equal the catalog's text after the class,
+  split at "; ", word for word and in number, so an added, dropped, merged or reworded condition
+  fails (a catalog condition must therefore not itself contain "; ");
 - the binary facts (size, asset, format, app slot, data partitions) come from the inspector's
   JSON (``research/firmware-catalog/results/images.json``), not from the table.
 A change to the table's columns or to these conventions fails here rather than passing quietly.
@@ -22,7 +23,7 @@ import pytest
 from cardlab import launcher
 from cardlab.manifest import Firmware, Manifest, load
 
-from firmware_builders import MANIFEST_SOURCE
+from firmware_builders import MANIFEST_SOURCE, entry, manifest, merged_blob, sha256, write_manifest
 
 REPO = MANIFEST_SOURCE.parents[1]
 CATALOG = REPO / "docs" / "ecosystem" / "firmware-compatibility.md"
@@ -98,7 +99,8 @@ def class_disagreements(manifest: Manifest, rows: list[list[str]]) -> list[str]:
         if CLASSES.get(cell["name"]) != klass:
             problems.append(f"{guest.key}: class {klass}, catalog {cell['name']}")
         elif klass == "compatible-with-conditions":
-            if cell["rest"] != ": " + "; ".join(guest.assessment.conditions):
+            named = cell["rest"].removeprefix(": ").split("; ")
+            if not cell["rest"].startswith(": ") or named != list(guest.assessment.conditions):
                 problems.append(f"{guest.key}: conditions differ from {cell['rest']!r}")
         elif klass == "compatible" and cell["rest"]:
             problems.append(f"{guest.key}: the catalog adds {cell['rest']!r}")
@@ -163,6 +165,44 @@ def test_the_drift_check_catches_a_manifest_that_disagrees(
     path.write_text(text.replace(old, new), encoding="utf-8")
     problems = class_disagreements(load(path), guest_table())
     assert any(p.startswith(expected) for p in problems), problems
+
+
+def test_the_drift_check_catches_merged_conditions(tmp_path: Path) -> None:
+    """Two catalog conditions written as one manifest condition would print one CONDITION line."""
+    text = MANIFEST_SOURCE.read_text(encoding="utf-8")
+    old = (
+        '"no Bruce radio features while the Cap LoRa is attached",\n'
+        '  "never use Mass Storage, and never choose it as the startup app",'
+    )
+    assert text.count(old) == 1
+    merged = (
+        '"no Bruce radio features while the Cap LoRa is attached; never use Mass Storage, and '
+        'never choose it as the startup app",'
+    )
+    path = tmp_path / "firmware.toml"
+    path.write_text(text.replace(old, merged), encoding="utf-8")
+    problems = class_disagreements(load(path), guest_table())
+    assert [p.split(":")[0] for p in problems] == ["bruce@1.16.1"]
+
+
+@pytest.mark.parametrize(
+    ("cell", "level", "expected"),
+    [
+        ("**Compatible**", "Binary-inspected", []),
+        ("**Compatible**: never do X", "Binary-inspected", ["guest@v1.0: the catalog adds"]),
+        ("**Compatible**", "Source-assessed", ["guest@v1.0: validation"]),
+        ("Compatible", "Binary-inspected", ["guest@v1.0: no bold class"]),
+    ],
+)
+def test_the_drift_check_on_a_compatible_guest(
+    tmp_path: Path, cell: str, level: str, expected: list[str]
+) -> None:
+    """No committed guest is plain compatible, so this branch is tested on a synthetic row."""
+    blob = merged_blob()
+    path = write_manifest(tmp_path, manifest([entry("guest", blob)]))
+    rows = [[f"**Guest** · `guest.bin` (`{sha256(blob)[:8]}`)", "", "", "", "", cell, level]]
+    problems = class_disagreements(load(path), rows)
+    assert [p[: len(e)] for p, e in zip(problems, expected, strict=True)] == expected
 
 
 def test_the_drift_check_catches_a_wrong_class(tmp_path: Path) -> None:

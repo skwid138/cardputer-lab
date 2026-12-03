@@ -134,7 +134,7 @@ uv run cardlab fw check bruce --resident-label spiffs
 - **`fw fetch [ID[@VERSION] ...]`** downloads into the cache.
   - **With no names, it fetches Launcher, the resident and the daily-use library.** The other guests are listed under `not_fetched_by_default`.
   - **A named firmware is fetched whatever its class.** Incompatible and unassessed firmware may be downloaded for research, to explore in a [disposable test configuration](../../docs/ecosystem/firmware-compatibility.md#classes-and-validation-levels); no override flag is needed.
-  - **Downloading never admits a firmware to the daily-use library.** Each artifact reports its `class` and `daily_use_library`, the report states this in `admission`, and a fetched incompatible or unassessed firmware gets a note saying it is for research only.
+  - **Downloading never admits a firmware to the daily-use library.** Each artifact reports its `class` and `daily_use_library`, the report states this in `admission`, and an incompatible or unassessed firmware gets a note (class and validation level) saying a download is for research only.
   - Every download, whatever its class, goes to a temporary file and is kept only if its size and SHA-256 match.
     - Wrong bytes, or more than the pinned size, are deleted and fail (exit 1).
     - A network or HTTP error, a short transfer, a dropped connection or a local write error deletes the partial file and exits 5 (worth retrying).
@@ -146,7 +146,8 @@ uv run cardlab fw check bruce --resident-label spiffs
   - the manifest entry with the same SHA-256, if any.
   - It fails for a file that isn't an installable ESP32-S3 image.
 - **`fw check ID[@VERSION] ...`** assesses installing those guests, in order, beside the resident layout. It fails unless:
-  - each guest is in the daily-use library (`<id>@<version>_in_daily_use_library`: class `compatible` or `compatible-with-conditions`). An incompatible or unassessed guest fails, with a note to explore it only in a disposable test configuration. Each admitted guest's conditions are listed in the report's `conditions` and printed as `CONDITION` lines;
+  - each guest is in the daily-use library (`<id>@<version>_in_daily_use_library`: class `compatible` or `compatible-with-conditions`, printed with its validation level). An incompatible or unassessed guest fails, with a note to explore it only in a disposable test configuration. Each admitted guest's conditions are listed in the report's `conditions` and printed as `CONDITION` lines;
+  - only one guest is named (`one_guest_at_a_time`, added when several are). Each class was rated with that guest as the only one, and doesn't carry over to two guests at once, so a combination is unassessed. The other checks still run, so the report still shows fit and collisions;
   - Launcher 3.0.0 would place each guest without its layout menu;
   - the resident still mounts its own data partition (`mcdata`, the first SPIFFS-subtype partition);
   - no guest's install declares the resident's data label. Launcher adopts an existing partition with that label, without erasing it and possibly copying the image's payload into it, whatever the guest mounts later (`adoptions` in the report, with `payload_copied` when the artifact is cached);
@@ -154,7 +155,7 @@ uv run cardlab fw check bruce --resident-label spiffs
   - a cached artifact matches the declared install requirements (format, chip, app slot, data partitions). An uncached one is noted, not assumed; **`--require-artifacts`** makes it fail instead.
   - A mount that finds no partition is noted.
   - **`--resident-label LABEL`** is a what-if: the resident's data partition carries that label instead. `spiffs` reproduces rehearsal attempt 1, where the rename was never written and Bit Pirate shared MeshCore's partition.
-- **`fw check` is not hardware validation.** Its result rests on the manifest's classes plus an emulation of Launcher's install code (the report's `basis`). Hardware validation records come from the manifest, with their layout, scope, date and open issues, and are reported beside it. They are never inferred, and a hardware-validated guest gets a note that the validation holds only within the recorded scope.
+- **`fw check` is not hardware validation.** Its result rests on the manifest's classes plus an emulation of Launcher's install code (the report's `basis`). Hardware validation records come from the manifest, with their layout, scope, date and open issues, and are reported beside it. They are never inferred. The notes say what the records in the assessed layout show: hardware-validated only within the recorded scope, a partial or failed record, or none.
 
 Manifest rules, enforced on every load (an invalid manifest exits 2, listing every problem):
 - unknown or missing fields, malformed digests, commits, sizes or dates;
@@ -166,6 +167,7 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 - `conditions` missing on a `compatible-with-conditions` guest, or present on any other class;
 - `validation = "none"` on a rated guest, or any other level on an unassessed one;
 - `hardware-validated` without a passed hardware record in the manifest's layout, or such a record without `hardware-validated` (records in other layouts, and partial ones, don't count);
+- a failed hardware record in the manifest's layout on a `compatible` or `compatible-with-conditions` guest: re-rate it in the catalog first;
 - `class`, `validation` or `conditions` on the launcher or the resident;
 - `sd = true` on a guest outside the daily-use library, or on Launcher;
 - duplicate `id@version` entries or digests;
@@ -175,7 +177,7 @@ Updates are deliberate: a new version is a new `[[firmware]]` entry, and the pre
 
 **The manifest must agree with the catalog.** `tests/test_manifest_catalog.py` (run in CI) finds each entry's catalog row by its SHA-256 prefix and checks:
 - each guest's class and validation level against the row's leading class and level;
-- a `compatible-with-conditions` guest's conditions, joined by `; `, against the row's text after the class, word for word;
+- a `compatible-with-conditions` guest's conditions against the row's text after the class, split at `; `: word for word and in number, so a merged or split condition fails too;
 - that a guest without a row is `unassessed`;
 - that the resident's row says Resident, and the assessed layout names Launcher's asset;
 - each entry's size, asset name, format, app slot and data partitions against the inspector's `research/firmware-catalog/results/images.json`.

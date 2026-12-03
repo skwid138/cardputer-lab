@@ -474,6 +474,12 @@ def _firmware(r: _Reader, roles: dict[str, str], layout_name: str) -> Firmware:
             f"{r.where}: sd = true puts it in the daily-use library, which needs class "
             f"{' or '.join(DAILY_USE_CLASSES)}, not {klass}"
         )
+    failed = any(h.layout == layout_name and h.result == "failed" for h in firmware.hardware)
+    if role == "guest" and failed and klass in DAILY_USE_CLASSES:
+        r.problems.append(
+            f"{r.where}: a failed hardware record in layout {layout_name} contradicts class "
+            f"{klass}; re-rate it in the catalog first"
+        )
     # The level is hardware-validated exactly when a passing record exists in the assessed
     # layout; records elsewhere (standalone, a disposable configuration) don't raise it.
     validated = any(h.layout == layout_name and h.result == "passed" for h in firmware.hardware)
