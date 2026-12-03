@@ -1,4 +1,4 @@
-"""Command line for the firmware library: ``cardlab fw ...``.
+"""Command line for the firmware library: ``cardlab fw ...`` and ``cardlab sd ...``.
 
 Registered from :mod:`cardlab.cli`, and kept here so the image commands and these evolve
 independently. Same contract: JSON with ``"version": 1`` on stdout, a summary on stderr.
@@ -11,17 +11,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import firmware
+from cardlab import firmware, sdcard
 from cardlab.manifest import Firmware, Manifest, ManifestError, find_manifest, load
 
-GROUPS = ("fw",)
+GROUPS = ("fw", "sd")
 EXIT_USAGE = 2
 
 _EPILOG = """\
 exit codes: 0 passed, 1 a check failed (or an internal error), 2 usage error, unreadable input
 or an invalid manifest, 5 a download failed (fw fetch only; worth retrying).
 The manifest defaults to the nearest manifests/firmware.toml above the current directory, and
-the cache to .cache/firmware beside it (git-ignored). Nothing here touches a device or SD card.
+the cache to .cache/firmware beside it (git-ignored). Nothing here writes to a device or an SD
+card; sd status and sd plan only read the directory they are given.
 """
 
 
@@ -121,6 +122,37 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     fetch.add_argument("--cache", type=Path, help="artifact cache directory")
     fetch.add_argument("--dry-run", action="store_true", help="report what would be downloaded")
 
+    sd = groups.add_parser("sd", help="read-only SD firmware library status and dry-run plans")
+    sd_commands = sd.add_subparsers(dest="command", required=True)
+    status = _command(
+        sd_commands,
+        "status",
+        "report the SD firmware library: verified, modified, missing and unmanaged files",
+        "Inspect DIR (a mounted card or a staging directory) without writing to it. Library "
+        "files (/firmware/<id>/<version>/<asset> for manifest entries) are hashed and reported "
+        "verified, modified or missing. Everything else is preserved and only counted: Launcher's "
+        "files (/config.conf*, /bkp, /downloads, /Launcher_error.log), MeshCore's (/meshcore), "
+        "filesystem metadata and unknown files. Names, without failing, incompatible or "
+        "unassessed manifest firmware and unlisted versions found under /firmware. Fails on "
+        "modified or missing library files and on AppleDouble (._*) files.",
+    )
+    status.add_argument("dir", type=Path, metavar="DIR")
+    plan = _command(
+        sd_commands,
+        "plan",
+        "dry run: what a sync would copy, skip or refuse (never deletes)",
+        "Plan bringing DIR's firmware library up to the manifest (default: entries with sd = "
+        "true). Each file is copied from the verified cache, skipped when verified, or refused: "
+        "a modified file or something in the way is a conflict, never overwritten; an artifact "
+        "not in the cache is blocked; Launcher, and any guest outside the daily-use library "
+        "(incompatible or unassessed), is blocked even when named. Kept or copied guests' "
+        "conditions are printed. Also estimates the space needed. Never proposes a removal. "
+        "Writes nothing; there is no apply step yet.",
+    )
+    plan.add_argument("dir", type=Path, metavar="DIR")
+    plan.add_argument("firmware", nargs="*", metavar="ID[@VERSION]")
+    plan.add_argument("--cache", type=Path, help="artifact cache directory")
+
 
 def _manifest(args: argparse.Namespace) -> Manifest:
     path = args.manifest or find_manifest(Path.cwd())
@@ -173,6 +205,15 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int | None]:
         files = [(path.name, _read(path)) for path in args.files]
         return firmware.inspect_files(files, _load(found) if found else None), None
     manifest = _manifest(args)
+    if args.group == "sd":
+        directory: Path = args.dir
+        if not directory.is_dir():
+            raise UsageError(f"{directory} is not a directory")
+        if args.command == "status":
+            return sdcard.status(directory, manifest), None
+        selected = _select(manifest, args.firmware) if args.firmware else None
+        cache = _cache(args, manifest)
+        return sdcard.plan(directory, manifest, cache, _root(manifest), selected), None
     match args.command:
         case "list":
             return firmware.list_firmware(manifest, _cache(args, manifest), _root(manifest)), None
@@ -206,6 +247,9 @@ def _summarize(report: dict[str, Any]) -> None:
         for c in item["checks"]:
             if not c["passed"]:
                 print(f"FAIL {item['file']} {c['name']} {c['detail']}".rstrip(), file=sys.stderr)
+    for action in report.get("actions", []):
+        detail = f": {action['reason']}" if action.get("reason") else ""
+        print(f"{action['action'].upper()} {action['path']}{detail}", file=sys.stderr)
     for artifact in report.get("artifacts", []):
         detail = f": {artifact['detail']}" if artifact["detail"] else ""
         print(f"{artifact['state'].upper()} {artifact['path']}{detail}", file=sys.stderr)
