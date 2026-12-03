@@ -6,31 +6,29 @@ This is a personal tinkering and learning project. Expect experiments, research 
 
 ## Status
 
-**M5Launcher migration rehearsal in progress (2026-12-01).** Approved work is tracked in [GitHub issues](https://github.com/skwid138/cardputer-lab/issues). The migration and its rehearsal are #5.
+**M5Launcher migration rehearsal complete (2026-12-02); the real migration is not yet approved.** Approved work is tracked in [GitHub issues](https://github.com/skwid138/cardputer-lab/issues). The migration and its rehearsal are #5.
 
-Device state (2026-12-01; the image facts are tool-verified, the rest is owner-reported):
+Device state (2026-12-02; the image facts are tool-verified, the rest is owner-reported):
 
-- The Cardputer runs **M5Launcher 3.0.0** (rehearsal Stage 1, owner-approved) with MeshCore v0.5.0 and Bit Pirate v1.8 installed.
-- Rehearsal attempt 1 lost its **disposable** identity: a partition rename was never written, and the two firmwares then shared one data partition. See the [findings](docs/research/m5launcher-rehearsal-attempt-1.md).
-- **The real MeshCore identity is no longer on the device.** It is preserved in verified full flash images outside this repository, with the device MAC recorded.
-  - The original image's firmware is byte-identical to the official v0.5.0 release, and its identity key pair is consistent.
-  - The fresh pre-migration read (2026-11-30) matches the original's code and identity, and is the rollback image.
-- A microSD card (MBR, FAT32) holds the two pinned firmware images for the rehearsal.
+- The Cardputer runs **standalone zbruceli MeshCore v0.5.0 with the real identity** again. The rehearsal's full-image rollback restored the pre-migration read **byte for byte**, and the identity then passed the checklist on the mesh with the peer node.
+- **The rehearsal passed Stages 1–7** with a disposable identity (Stages 1–2 in attempt 1; Stages 3–7 in attempt 2, from attempt 1's device state): Launcher 3.0.0 with MeshCore as the resident and Bit Pirate v1.8 as a guest with its own data partition, a `spiffsgen.py` transplant of the identity, and the rollback. See the [record](docs/research/m5launcher-rehearsal-attempt-2.md). Attempt 1 had failed at Stage 3/4 ([findings](docs/research/m5launcher-rehearsal-attempt-1.md)).
+- Verified full flash images (the original, the pre-migration read, and each rehearsal checkpoint) are kept outside this repository, with the device MAC recorded.
+- A microSD card (MBR, FAT32) holds the pinned firmware images, plus files Launcher wrote during the rehearsal.
 
 ### Validation status
 
 | Artifact | State | Hardware validation |
 |---|---|---|
 | [Hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md) | Written, sources cited | Not started (see its open questions) |
-| [Identity backup runbook](docs/guides/meshcore-identity-backup.md) | Revision 2; restore gate in [`tools/recovery`](tools/recovery/recovery.sh) with bats tests | L1 and L2 validated on the device (2026-11-30); restores **not yet run** |
-| Owner's flash images | Original plus a fresh pre-migration read (`verify-flash` matched), sha256 at rest, MAC recorded | Both verified with `cardlab`; `compare` passes (2026-11-30) |
-| [M5Launcher migration guide](docs/guides/m5launcher-migration.md) | Draft; gates `rgate`/`pgate` with bats tests; checkpoint reads | Stages 1–2 passed (2026-12-01); attempt 1 failed at Stage 3 ([findings](docs/research/m5launcher-rehearsal-attempt-1.md)); restores **not yet run** |
-| [`tools/cardlab`](tools/cardlab/README.md) | `image verify` (incl. `--resident`) / `compare` / `extract-spiffs`, `spiffs pack`/`verify`, `table show`; pytest, ruff, mypy --strict | n/a (offline tool); `--resident` checked against the attempt-1 read |
+| [Identity backup runbook](docs/guides/meshcore-identity-backup.md) | Revision 2; restore gate in [`tools/recovery`](tools/recovery/recovery.sh) with bats tests | L1 and L2 validated (2026-11-30). **R1 full restore validated once (2026-12-02, this device):** byte-identical to the backup, identity verified on the mesh. R2/R3 not run |
+| Owner's flash images | Original, the pre-migration read, and every rehearsal checkpoint (`verify-flash` matched), sha256 at rest, MAC recorded | Verified with `cardlab`; the pre-migration read was restored byte for byte (2026-12-02) |
+| [M5Launcher migration guide](docs/guides/m5launcher-migration.md) | Rehearsal-corrected; gates `rgate`/`pgate` with bats tests; checkpoint reads; owner-operated gated writes | **Rehearsal Stages 1–7 passed once** (Stages 3–7 in attempt 2, 2026-12-02; [record](docs/research/m5launcher-rehearsal-attempt-2.md)). Real migration (Stage 8) **not run**; MeshCore's radio and Bluetooth as a Launcher resident not yet exercised |
+| [`tools/cardlab`](tools/cardlab/README.md) | `image verify` (incl. `--resident`, `--guest`) / `compare` / `extract-spiffs`, `spiffs pack`/`verify`, `table show`; pytest, ruff, mypy --strict | n/a (offline tool); every rehearsal checkpoint ran through it. `compare` falsely fails on Launcher layouts with a LittleFS guest ([#39](https://github.com/skwid138/cardputer-lab/issues/39)) |
 | [Firmware catalog](docs/ecosystem/firmware-compatibility.md) | Guest catalog 2026-12-01: 24 guest builds, each with a compatibility class and a validation level against the resident layout; Launcher installs replayed on 33 pinned images ([`research/firmware-catalog`](research/firmware-catalog/README.md), CI-tested); ecosystem snapshot 2026-11-30 | In the tested layout (2026-12-02, Cap removed): Launcher 3.0.0 and MeshCore v0.5.0 as resident; Bit Pirate v1.8 install, storage persistence and profile load (one unexplained crash; radio and peripherals not validated). Compatibility of these versions only, not isolation. Every other guest is desk research |
 
 ## Read this before touching hardware
 
-- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. Its backup and verification steps are validated on the device; its restore steps are not yet.
+- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. Its backup, verification and full-restore (R1) steps are validated on the device; its partial restores are not.
 - **This repository is public.** Never commit flash images, config exports, keys, GPS logs or real network details. Use `private/` (git-ignored); see [ADR-0001](docs/adr/0001-public-repo-privacy-model.md).
 - **RF:** US operation is 902–928 MHz. Verify the antenna and region settings before any transmission. See the [hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md#antenna-and-us-operation).
 
@@ -42,6 +40,8 @@ Device state (2026-12-01; the image facts are tool-verified, the rest is owner-r
 | [CLAUDE.md](CLAUDE.md) | Working agreement for agents (and humans): boundaries, privacy, conventions, workflow, definition of done |
 | [docs/hardware/cardputer-adv-cap-lora-1262.md](docs/hardware/cardputer-adv-cap-lora-1262.md) | Pin map, buses, power, electrical rules, open hardware questions |
 | [docs/guides/meshcore-identity-backup.md](docs/guides/meshcore-identity-backup.md) | Back up, verify and restore the MeshCore identity (draft) |
+| [docs/guides/m5launcher-migration.md](docs/guides/m5launcher-migration.md) | Resident MeshCore plus one guest under M5Launcher: rehearsal, rollback and migration |
+| [docs/research/](docs/research/) | Rehearsal records ([attempt 1](docs/research/m5launcher-rehearsal-attempt-1.md), [attempt 2](docs/research/m5launcher-rehearsal-attempt-2.md)) and labelled research findings |
 | [docs/ecosystem/firmware-compatibility.md](docs/ecosystem/firmware-compatibility.md) | Firmware catalog: each guest's compatibility class and validation level beside the resident MeshCore under Launcher, and the ADV + Cap ecosystem |
 | [docs/adr/](docs/adr/) | Architecture decision records |
 

@@ -1,6 +1,7 @@
 # M5Launcher rehearsal, attempt 1: the disposable identity was lost
 
 > **Date:** 2026-12-01. **Tracking:** [#5](https://github.com/skwid138/cardputer-lab/issues/5) (migration), [#9](https://github.com/skwid138/cardputer-lab/issues/9) (data isolation).
+> **Outcome:** the fixes below held. [Attempt 2](m5launcher-rehearsal-attempt-2.md) (2026-12-02) completed the rehearsal.
 > **Evidence:** a full read-only flash read taken after the failure (`verify-flash` digest matched; same device; secure boot and flash encryption disabled), kept privately outside this repository. Identities, the MAC and private paths are deliberately omitted here.
 
 Labels: **[V]** verified against the cited source · **[HW]** observed in the device read · **[I]** inference · **[?]** unresolved.
