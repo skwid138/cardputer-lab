@@ -118,6 +118,9 @@ r1() { rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size
 r2() { rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"; }
 refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 refute_device() { ! grep -q '^esp ' "$CALLS"; }
+# Output assertions that fail the test under bash 3.2 too (see pgate.bats).
+has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 1; }; }
+lacks() { [[ "$output" != *"$1"* ]] || { echo "unexpected in the output: $1" >&2; return 1; }; }
 
 # --- rgate: the bound source ---
 
@@ -332,10 +335,11 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
 
 @test "rgate: the bound image changed during the device checks blocks the write" {
   # The write reopens IMG by path minutes after the session check. A change while the device
-  # is checked (here: during verify-flash, or during the final backup verify, which the
-  # stub passes regardless) must stop the chain.
+  # is checked must stop the chain: during verify-flash, with SHA256SUMS rewritten to match
+  # (so the real backup verify would pass too), or during that final backup verify.
   cp "$P1/flash.bin" "$BK/bound.bin"
-  local change='chmod 600 "$IMG" && printf "\x02" | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null'
+  cp "$P1/SHA256SUMS" "$BK/bound.sums"
+  local change='chmod 600 "$IMG" && printf "\x02" | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null && (cd "$B" && shasum -a 256 flash.bin >SHA256SUMS)'
   for hook in verify-flash backup-verify; do
     ESP_VERIFY_HOOK=""
     CARDLAB_VERIFY_HOOK=""
@@ -343,10 +347,11 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
     : >"$CALLS"
     run r1
     [ "$status" -ne 0 ] || { echo "written after a change during $hook" >&2; return 1; }
-    [[ "$output" == *"$IMG is no longer the bound file with the bound SHA-256"* ]]
-    [[ "$output" != *GATE-OK* ]]
+    has "$IMG is no longer the bound file with the bound SHA-256"
+    lacks GATE-OK
     refute_written
     cp "$BK/bound.bin" "$P1/flash.bin"
+    cp "$BK/bound.sums" "$P1/SHA256SUMS"
   done
 }
 
@@ -354,7 +359,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   ESP_VERIFY_HOOK='mv "$IMG" "$BK/moved.bin"'
   run r1
   [ "$status" -ne 0 ]
-  [[ "$output" == *"is no longer the bound file"* ]]
+  has "is no longer the bound file"
   refute_written
 }
 
@@ -371,7 +376,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   : >"$CALLS"
   run r1
   [ "$status" -ne 0 ]
-  [[ "$output" == *"is no longer the bound file"* ]]
+  has "is no longer the bound file"
   refute_written
 }
 
@@ -380,7 +385,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   ESP_VERIFY_HOOK='chmod 600 "$IMG" && printf "\x02" | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null && write_session migration "$P1" "$P1/flash.bin" standalone'
   run r1
   [ "$status" -ne 0 ]
-  [[ "$output" == *"is no longer the bound file with the bound SHA-256"* ]]
+  has "is no longer the bound file with the bound SHA-256"
   refute_written
 }
 

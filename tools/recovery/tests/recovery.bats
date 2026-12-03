@@ -52,7 +52,11 @@ JSON
     echo "cardlab $*" >>"$CALLS"
     case "$2" in
       verify) printf '%s\n' "${CARDLAB_VERIFY_JSON-$GOOD_VERIFY}"; return "${CARDLAB_VERIFY_RC:-0}" ;;
-      compare) printf '%s\n' "${CARDLAB_COMPARE_JSON-$GOOD_COMPARE}"; return "${CARDLAB_COMPARE_RC:-1}" ;;
+      compare)
+        [ -z "${CARDLAB_COMPARE_HOOK-}" ] || eval "$CARDLAB_COMPARE_HOOK"
+        printf '%s\n' "${CARDLAB_COMPARE_JSON-$GOOD_COMPARE}"
+        return "${CARDLAB_COMPARE_RC:-1}"
+        ;;
     esac
   }
 }
@@ -218,6 +222,15 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
   run r2
   [ "$status" -ne 0 ]
   [[ "$output" == *GATE-OK* ]]
+  refute_written
+}
+
+@test "r2: a backup image changed after rgate's checks (during r2check) blocks the write" {
+  # r2extract cuts the partition from IMG after rgate's own recheck, so it checks IMG again.
+  CARDLAB_COMPARE_HOOK='printf x | dd of="$IMG" bs=1 seek=7012352 conv=notrunc 2>/dev/null'
+  run r2
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"r2extract: $IMG is no longer the bound file with the bound SHA-256"* ]] || return 1
   refute_written
 }
 

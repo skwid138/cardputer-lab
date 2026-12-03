@@ -94,6 +94,9 @@ JSON
 write() { pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"; }
 refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 refute_device() { ! grep -q '^esp ' "$CALLS"; }
+# Output assertions that fail the test under bash 3.2 too, where a failing [[ ]] that is not
+# a test's last command does not (bats with bash < 4.1).
+has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 1; }; }
 
 @test "pgate: writes the volume at mcdata's offset when every condition holds" {
   run write
@@ -164,7 +167,7 @@ JSON
   : >"$CALLS"
   run write
   [ "$status" -ne 0 ]
-  [[ "$output" == *"does not match $B/SHA256SUMS"* ]]
+  has "does not match $B/SHA256SUMS"
   refute_written
   refute_device
 }
@@ -175,7 +178,7 @@ JSON
   migration_mode
   run write
   [ "$status" -eq 0 ]
-  [[ "$output" == *"PGATE-OK mcdata at 0x190000"* ]]
+  has "PGATE-OK mcdata at 0x190000"
   grep -q "cardlab spiffs verify $VOL --against $B/flash.bin --partition spiffs --expect-size 458752" "$CALLS"
   cmp -s "$BK/recovery-session.json" "$P/session-now.json"
 }
@@ -190,7 +193,7 @@ JSON
         : >"$CALLS"
         run write
         [ "$status" -ne 0 ] || exit 1
-        [[ "$output" == *"set BK and RPHASE"* ]] || exit 1
+        has "set BK and RPHASE" || exit 1
         refute_device || exit 1
         [ ! -e "$P/part-offset.txt" ] || exit 1
       ) || { echo "accepted with $var $how" >&2; return 1; }
@@ -223,7 +226,7 @@ JSON
   RPHASE=rehearsal
   run write
   [ "$status" -ne 0 ]
-  [[ "$output" == *"for phase 'migration', not 'rehearsal'"* ]]
+  has "for phase 'migration', not 'rehearsal'"
   refute_device
 }
 
@@ -238,7 +241,7 @@ JSON
   SRC="$B/flash.bin"
   run write
   [ "$status" -ne 0 ]
-  [[ "$output" == *"not the session's rollback source"* ]]
+  has "not the session's rollback source"
   refute_device
   # P1 with a session that binds another image in it: refused, naming SRC.
   B="$P1"
@@ -248,7 +251,7 @@ JSON
   : >"$CALLS"
   run write
   [ "$status" -ne 0 ]
-  [[ "$output" == *"pgate: SRC is not the session's rollback image"* ]]
+  has "pgate: SRC is not the session's rollback image"
   refute_device
 }
 
@@ -258,7 +261,7 @@ JSON
   mv "$BK/edited.json" "$BK/recovery-session.json"
   run write
   [ "$status" -ne 0 ]
-  [[ "$output" == *"binds another device"* ]]
+  has "binds another device"
   refute_device
 }
 
@@ -268,7 +271,7 @@ JSON
   (cd "$B" && shasum -a 256 flash.bin >SHA256SUMS)
   run write
   [ "$status" -ne 0 ]
-  [[ "$output" == *"differs from the one bound"* ]]
+  has "differs from the one bound"
   refute_device
 }
 
@@ -283,7 +286,7 @@ JSON
     : >"$CALLS"
     run write
     [ "$status" -ne 0 ] || { echo "written after a change during $hook" >&2; return 1; }
-    [[ "$output" == *"is no longer the bound file with the bound SHA-256"* ]]
+    has "is no longer the bound file with the bound SHA-256"
     refute_written
     [ ! -e "$P/part-offset.txt" ]
     cp "$BATS_TEST_TMPDIR/bound.bin" "$SRC"
@@ -304,7 +307,7 @@ JSON
   : >"$CALLS"
   run write
   [ "$status" -ne 0 ]
-  [[ "$output" == *"is no longer the bound file"* ]]
+  has "is no longer the bound file"
   refute_written
   [ ! -e "$P/part-offset.txt" ]
 }
@@ -349,7 +352,7 @@ JSON
       : >"$CALLS"
       run write
       [ "$status" -ne 0 ] || { echo "$mode: written after a change during $hook" >&2; return 1; }
-      [[ "$output" == *"flash-current.bin changed during the checks"* ]]
+      has "flash-current.bin or VOL changed during the checks"
       refute_written
       [ ! -e "$P/part-offset.txt" ]
       cp "$BATS_TEST_TMPDIR/read.bin" "$P/flash-current.bin"
@@ -357,14 +360,86 @@ JSON
   done
 }
 
-@test "pgate: a safety read that cannot be hashed blocks the write" {
+@test "pgate: a safety read or volume that cannot be hashed blocks the write before the device" {
   shasum() { return 1; }
   run write
   unset -f shasum
   [ "$status" -ne 0 ]
-  [[ "$output" == *"could not be hashed"* ]]
-  refute_written
+  has "cannot hash"
+  refute_device
   [ ! -e "$P/part-offset.txt" ]
+  # Only the safety read's hash fails (rehearsal mode hashes it first).
+  shasum() {
+    if [ ! -e "$BATS_TEST_TMPDIR/hashed" ]; then
+      : >"$BATS_TEST_TMPDIR/hashed"
+      return 1
+    fi
+    command shasum "$@"
+  }
+  : >"$CALLS"
+  run write
+  unset -f shasum
+  [ "$status" -ne 0 ]
+  has "cannot hash"
+  refute_device
+  rm "$VOL"
+  : >"$CALLS"
+  run write
+  [ "$status" -ne 0 ]
+  has "cannot hash"
+  refute_device
+}
+
+@test "pgate: a volume changed during the checks blocks the write, in either mode" {
+  # The write reopens VOL by path: the bytes written must be the ones spiffs verify checked.
+  local change='printf "EVIL" | dd of="$VOL" bs=1 seek=0 conv=notrunc 2>/dev/null'
+  for mode in rehearsal migration; do
+    [ "$mode" = rehearsal ] || migration_mode
+    for hook in verify-flash volume-verify; do
+      cp "$VOL" "$BATS_TEST_TMPDIR/volume.bin"
+      ESP_VERIFY_HOOK=""
+      VOLUME_HOOK=""
+      if [ "$hook" = verify-flash ]; then ESP_VERIFY_HOOK="$change"; else VOLUME_HOOK="$change"; fi
+      : >"$CALLS"
+      run write
+      [ "$status" -ne 0 ] || { echo "$mode: written after VOL changed during $hook" >&2; return 1; }
+      has "or VOL changed during the checks"
+      refute_written
+      [ ! -e "$P/part-offset.txt" ]
+      cp "$BATS_TEST_TMPDIR/volume.bin" "$VOL"
+    done
+  done
+}
+
+@test "pgate: the offset is recorded only after every check, never while one is running" {
+  VOLUME_HOOK='[ ! -e "$P/part-offset.txt" ] || echo OFFSET-RECORDED-DURING-VERIFY'
+  run write
+  [ "$status" -eq 0 ]
+  [[ "$output" != *OFFSET-RECORDED-DURING-VERIFY* ]] || return 1
+  grep -q 'esp write-flash 0x190000' "$CALLS"
+}
+
+@test "pgate rehearsal: another partition of the device's own read as the source blocks the write" {
+  SRCPART=spiffs
+  run write
+  [ "$status" -ne 0 ]
+  has "SRCPART must be PART"
+  refute_device
+}
+
+@test "pgate: any other spelling of either source is refused before the device" {
+  migration_mode
+  ln -s "$B/flash.bin" "$BATS_TEST_TMPDIR/p1-image.bin"
+  ln -s "$P/flash-current.bin" "$BATS_TEST_TMPDIR/current.bin"
+  for spelling in "$B/./flash.bin" "$BATS_TEST_TMPDIR/p1-image.bin" "$B//flash.bin" \
+    "$P/./flash-current.bin" "$BATS_TEST_TMPDIR/current.bin"; do
+    SRC="$spelling"
+    : >"$CALLS"
+    run write
+    [ "$status" -ne 0 ] || { echo "accepted: $spelling" >&2; return 1; }
+    has "SRC must be"
+    refute_device
+  done
 }
 
 @test "pgate migration: a second run keeps the first run's session record" {
@@ -677,7 +752,7 @@ esp() {
   case "\$1" in
     read-mac) print "MAC:                $FAKE_MAC" ;;
     get-security-info) print 'Secure Boot: Disabled'; print 'Flash Encryption: Disabled' ;;
-    verify-flash) return 0 ;;
+    verify-flash) [ -z "\${CHANGE_SRC-}" ] || print x >>"\$SRC" ;;
     write-flash) print "WROTE \$2" ;;
   esac
 }
@@ -688,6 +763,11 @@ cardlab() {
   esac
 }
 pgate && esp write-flash "\$(cat "\$P/part-offset.txt")" "\$VOL"
+cp "\$SRC" "$BATS_TEST_TMPDIR/bound.bin"
+CHANGE_SRC=1
+pgate && esp write-flash "\$(cat "\$P/part-offset.txt")" "\$VOL"
+unset CHANGE_SRC
+cp "$BATS_TEST_TMPDIR/bound.bin" "\$SRC"
 RPHASE=daily
 pgate && esp write-flash "\$(cat "\$P/part-offset.txt")" "\$VOL"
 RPHASE=migration
@@ -698,6 +778,7 @@ EOF
   [ "$(printf '%s\n' "$output" | grep -c '^WROTE 0x190000$')" = 1 ]
   [[ "$output" == *"for phase 'migration', not 'daily'"* ]]
   [[ "$output" == *"set BK and RPHASE"* ]]
+  [[ "$output" == *"is no longer the bound file with the bound SHA-256"* ]]
   [ ! -e "$P/part-offset.txt" ]
 }
 
