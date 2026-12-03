@@ -65,6 +65,17 @@ _Avoid_: sandbox (it confines nothing)
 A firmware file published by its upstream project, identified by version and digest.
 _Avoid_: firmware dump, a download of unknown origin (M5Burner/LauncherHub entries are sometimes dumps)
 
+**Build recipe**:
+A pinned JSON description of one lab firmware build: upstream base, ordered independent contribution patches, expected source tree, toolchain pins, build flags and version base.
+_Avoid_: build script (the script executes a recipe), integration branch
+
+**Recipe digest**:
+The SHA-256 of a build recipe's canonical form; its first 8 hex digits identify the build in its lab version.
+
+**Lab version**:
+The on-screen version of a lab build, `<upstream version>-lab.<n>+<short recipe digest>`, for example `0.5.0-lab.1+8f9fc03b`.
+_Avoid_: release (lab builds are not upstream releases)
+
 ### Identity and data
 
 **Identity**:
@@ -133,6 +144,7 @@ The proof that an identity survived a change: the node's public key is unchanged
 - A **Flash image** contains zero or more **Data partitions**. On zbruceli MeshCore, one **Data partition** holds all **Node data**, including the **Identity**.
 - A **Config export** holds part of the **Node data** and cannot replace a **Flash image** for recovery.
 - **Launcher** installs one or more firmwares; two firmwares that select the same **Data partition** create a **Storage collision**.
+- A **Build recipe** has exactly one **Recipe digest**, which fixes its **Lab version**.
 - A **Restore** or **Transplant** is complete only after an **Identity check** with the **Peer node** passes.
 - A **Recovery session** binds one **Rollback image** of one **Cardputer** for one phase; restoring any other **Flash image** needs a new, separately approved binding.
 - Writing an **Identity** to any device other than its own is a **Clone**, which is forbidden.
@@ -150,4 +162,5 @@ The proof that an identity survived a change: the node's public key is unchanged
 - **"backup"** was used for a **Flash image**, a **Config export**, and Launcher's `/bkp` partition copies. Resolved: always name which one.
 - **"companion"** meant two things: the MeshCore phone app/companion firmware (BLE link), and the charter's "infrastructure companion" (an offline homelab reference app). Resolved: say **MeshCore companion app**, or **infrastructure reference** for the lab app idea.
 - **"safe"** rated guests in the first catalog draft, but meant only "no mechanism found in source". Resolved: give the **Compatibility class** and its validation level.
+- **"firmware version"** of zbruceli MeshCore means three things: `FW_VERSION` (on screen and serial; the **Lab version** replaces it in lab builds), `FIRMWARE_VERSION` (`cardputer-v0.5.0`, reported to the MeshCore companion app; never changed) and the companion protocol version `FIRMWARE_VER_CODE` (never changed). Resolved: say **Lab version**, app-reported version or protocol version.
 - **"spiffs"** is both a filesystem type and the default partition label; Launcher labels LittleFS partitions `spiffs` too. Resolved: say "label `spiffs`" or "SPIFFS filesystem" explicitly.
