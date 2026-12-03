@@ -1,6 +1,6 @@
 # cardlab
 
-Offline tools for the cardputer-lab Cardputer. They check full flash images before any firmware change ([#3](https://github.com/skwid138/cardputer-lab/issues/3)) move MeshCore node data during the M5Launcher migration ([#5](https://github.com/skwid138/cardputer-lab/issues/5)), and manage the firmware library ([#6](https://github.com/skwid138/cardputer-lab/issues/6)). Nothing here writes to a device or SD card.
+Offline tools for the cardputer-lab Cardputer. They check full flash images before any firmware change ([#3](https://github.com/skwid138/cardputer-lab/issues/3)) move MeshCore node data during the M5Launcher migration ([#5](https://github.com/skwid138/cardputer-lab/issues/5)), and manage the firmware library ([#6](https://github.com/skwid138/cardputer-lab/issues/6), [#7](https://github.com/skwid138/cardputer-lab/issues/7)). Nothing here writes to a device or SD card.
 
 ## Run
 
@@ -135,6 +135,37 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 Updates are deliberate: a new version is a new `[[firmware]]` entry, and the previous known-working one stays. Where several versions of an id exist, name one as `id@version`.
 
 The Launcher sizing and placement rules are ported from the firmware catalog's research inspector (`research/firmware-catalog/inspect_images.py`, PR #35), which mirrors Launcher 3.0.0 (`4b06de6`) source. On 2026-12-02 `fw inspect` matched the catalog's recorded results for all 33 of its release images, and placement matched all 66 of its first- and later-guest outcomes.
+
+### SD library commands (#7)
+
+The SD card's firmware library is `/firmware/<id>/<version>/<asset>` for manifest entries, the layout the migration guide's Stage 0 created. These commands only read the directory they are given: a mounted card or a staging directory. They never write, delete, mount, format or partition anything, and there is no apply step yet.
+
+```sh
+uv run cardlab sd status /Volumes/CARDPUTER
+uv run cardlab sd plan /Volumes/CARDPUTER
+uv run cardlab sd plan /path/to/staging bit-pirate
+```
+
+- **`sd status DIR`** reports each library file as `verified`, `modified`, `missing`, `not-a-file` or `ambiguous`.
+  - `ambiguous`: two names that differ only in case, which a FAT card would treat as one.
+  - Only library files are opened, to hash them.
+  - `missing` counts only entries with `sd = true`. Entries with `sd = false` are reported when present.
+  - It fails on a modified, missing, non-file or ambiguous library file, and on any AppleDouble (`._*`) file. Launcher would list `._*.bin` as installers; remove them with `dot_clean -m`.
+- **`sd plan DIR [ID[@VERSION] ...]`** is a dry run for the `sd = true` entries, or the named ones. Each path gets one action:
+  - `skip`: verified;
+  - `copy`: from the cache, only if the cached file is verified;
+  - `conflict`: a modified file, a non-file, an ambiguous name, or a file or symlink where a directory must be. Never overwritten or written through;
+  - `blocked`: the artifact is missing from the cache or mismatched (`cardlab fw fetch` first).
+
+  It also estimates the space needed, rounding each file up to the filesystem's block size and adding a block per new directory, and compares it with the free space. **It never plans a delete.**
+- **Everything else is preserved and never opened:**
+  - Launcher's files (`/config.conf*`, `/bkp/**`, `/downloads/**`, `/Launcher_error.log`);
+  - zbruceli MeshCore's (`/meshcore/**`, its wardrive logs);
+  - filesystem and macOS metadata (`.Spotlight-V100`, `.fseventsd`, `.Trashes`, `.metadata_never_index`, `.DS_Store`);
+  - unknown files, including other versions under `/firmware`, such as previous known-working ones.
+- **Paths match case-insensitively**, as on FAT.
+- **Names are reported only inside `/firmware`.** Everything outside it is counted by category, because file names elsewhere (wardrive logs, backups, notes) can be private.
+- **Not checked from a directory:** FAT32/MBR and Spotlight's state on the card. A missing `/.metadata_never_index` is noted.
 
 ## Output contract
 

@@ -1,0 +1,314 @@
+"""Read-only inspection and dry-run planning for the SD card's firmware library (#7).
+
+The library is the only part of a card cardlab manages: ``/firmware/<id>/<version>/<asset>``
+for entries in the firmware manifest. Everything else is preserved and never read:
+- Launcher's files: ``/config.conf*``, ``/bkp/**``, ``/downloads/**``, ``/Launcher_error.log``;
+- zbruceli MeshCore's files: ``/meshcore/**`` (wardrive logs, ``src/wardrive.cpp:23`` @ a06ed3a);
+- filesystem and macOS metadata (``.Spotlight-V100``, ``.fseventsd``, ``.Trashes`` and so on);
+- anything unknown, including other versions under ``/firmware`` (previous known-working ones).
+
+Nothing here writes, deletes, mounts or formats anything: ``status`` reports, and ``plan`` says
+what a sync would copy, skip or refuse. Only candidate library files are opened (to hash them);
+other files are listed by type only, and their names are reported only inside ``/firmware``.
+FAT is case-insensitive, so paths are matched case-insensitively.
+"""
+
+import hashlib
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from cardlab.firmware import cache_state, display_path
+from cardlab.manifest import Firmware, Manifest
+
+LIBRARY = "firmware"
+_SYSTEM_DIRS = (
+    ".spotlight-v100",
+    ".fseventsd",
+    ".trashes",
+    ".temporaryitems",
+    ".documentrevisions-v100",
+    "system volume information",
+)
+_SYSTEM_FILES = (".metadata_never_index", ".ds_store")
+_LAUNCHER_DIRS = ("bkp", "downloads")
+_LAUNCHER_FILES = ("launcher_error.log",)
+_MESHCORE_DIRS = ("meshcore",)
+_CHUNK = 1 << 16
+
+
+@dataclass(frozen=True)
+class Item:
+    path: str  # relative to the card's root, POSIX, as found
+    kind: str  # file, dir, symlink or other
+    size: int
+
+
+def _walk(root: Path) -> list[Item]:
+    """Every entry under root, without following symlinks."""
+    items: list[Item] = []
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                relative = Path(entry.path).relative_to(root).as_posix()
+                if entry.is_symlink():
+                    items.append(Item(relative, "symlink", 0))
+                elif entry.is_dir(follow_symlinks=False):
+                    items.append(Item(relative, "dir", 0))
+                    pending.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    items.append(Item(relative, "file", entry.stat(follow_symlinks=False).st_size))
+                else:
+                    items.append(Item(relative, "other", 0))
+    return sorted(items, key=lambda i: i.path)
+
+
+def category(path: str) -> str:
+    """system, appledouble, launcher, meshcore, library (under /firmware) or unmanaged."""
+    parts = PurePosixPath(path.casefold()).parts
+    top, name = parts[0], parts[-1]
+    if top in _SYSTEM_DIRS or (len(parts) == 1 and top in _SYSTEM_FILES) or name == ".ds_store":
+        return "system"
+    if name.startswith("._"):
+        return "appledouble"  # Launcher would list ._*.bin as installable firmware
+    if top in _LAUNCHER_DIRS or (
+        len(parts) == 1 and (top.startswith("config.conf") or top in _LAUNCHER_FILES)
+    ):
+        return "launcher"
+    if top in _MESHCORE_DIRS:
+        return "meshcore"
+    return "library" if top == LIBRARY and len(parts) > 1 else "unmanaged"
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@dataclass
+class Inventory:
+    root: Path
+    items: list[Item]
+
+    def __post_init__(self) -> None:
+        self.by_key = {i.path.casefold(): i for i in self.items}
+        keys = [i.path.casefold() for i in self.items]
+        # On a case-sensitive staging directory two names can differ only in case; on the FAT
+        # card they would be one file, so which one is meant is ambiguous.
+        self.ambiguous = {k for k in keys if keys.count(k) > 1}
+
+    def find(self, path: str) -> Item | None:
+        return self.by_key.get(path.casefold())
+
+
+def _library_state(inventory: Inventory, firmware: Firmware) -> tuple[str, Item | None]:
+    """verified, modified, missing, not-a-file or ambiguous, for one entry's library path."""
+    item = inventory.find(firmware.sd_path)
+    if item is None:
+        return "missing", None
+    if firmware.sd_path.casefold() in inventory.ambiguous:
+        return "ambiguous", item
+    if item.kind != "file":
+        return "not-a-file", item
+    if item.size != firmware.source.size:
+        return "modified", item
+    same = _digest(inventory.root / item.path) == firmware.source.sha256
+    return ("verified" if same else "modified"), item
+
+
+def _blocking_ancestor(inventory: Inventory, path: str) -> Item | None:
+    """A file, symlink or other non-directory where a directory of ``path`` must be."""
+    parents = PurePosixPath(path).parents
+    for parent in reversed([p for p in parents if str(p) != "."]):
+        item = inventory.find(str(parent))
+        if item is not None and item.kind != "dir":
+            return item
+    return None
+
+
+def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any]]]:
+    inventory = Inventory(root, _walk(root))
+    library: list[dict[str, Any]] = []
+    for firmware in manifest.firmware:
+        state, item = _library_state(inventory, firmware)
+        if state == "missing" and not firmware.sd:
+            continue  # catalogued only; not wanted on the card
+        library.append(
+            {
+                "path": "/" + (item.path if item else firmware.sd_path),
+                "id": firmware.id,
+                "version": firmware.version,
+                "selected": firmware.sd,
+                "state": state,
+                "case_differs": item is not None and item.path != firmware.sd_path,
+                "_firmware": firmware,
+            }
+        )
+    return inventory, library
+
+
+def _summary(inventory: Inventory, library: list[dict[str, Any]]) -> dict[str, Any]:
+    managed = {entry["path"].casefold() for entry in library if entry["state"] != "missing"}
+    counts = {"launcher": 0, "meshcore": 0, "system": 0, "appledouble": 0, "unmanaged": 0}
+    unmanaged_library: list[str] = []
+    appledouble_library: list[str] = []
+    for item in inventory.items:
+        if item.kind == "dir":
+            continue
+        kind = category(item.path)
+        in_library = item.path.casefold().startswith(LIBRARY + "/")
+        if kind == "library":
+            if "/" + item.path.casefold() not in managed:
+                counts["unmanaged"] += 1
+                unmanaged_library.append("/" + item.path)
+            continue
+        counts[kind] += 1
+        if kind == "appledouble" and in_library:
+            appledouble_library.append("/" + item.path)
+    return {
+        "preserved": counts,
+        "unmanaged_in_library": unmanaged_library,
+        "appledouble_in_library": appledouble_library,
+    }
+
+
+def _public(entry: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in entry.items() if not k.startswith("_")}
+
+
+def _notes(inventory: Inventory, preserved: dict[str, int]) -> list[str]:
+    notes = [
+        "read-only: nothing was written, deleted or formatted; FAT32/MBR and the card's "
+        "Spotlight state are not checked from a directory",
+    ]
+    if inventory.find(".metadata_never_index") is None:
+        notes.append("no /.metadata_never_index: Spotlight may index the card (guide Stage 0)")
+    if preserved["appledouble"]:
+        notes.append(
+            f"{preserved['appledouble']} AppleDouble (._*) files: remove them with dot_clean -m "
+            "on the card; cardlab never deletes"
+        )
+    return notes
+
+
+def _check(name: str, passed: bool, detail: str = "") -> dict[str, Any]:
+    return {"name": name, "passed": passed, "detail": detail}
+
+
+def status(root: Path, manifest: Manifest) -> dict[str, Any]:
+    """Library files missing, modified or verified, and what else is on the card (by count)."""
+    inventory, library = _scan(root, manifest)
+    summary = _summary(inventory, library)
+    bad = [e["path"] for e in library if e["state"] in ("modified", "not-a-file", "ambiguous")]
+    missing = [e["path"] for e in library if e["state"] == "missing"]
+    appledouble = summary["preserved"]["appledouble"]
+    checks = [
+        _check("library_files_verified", not bad, ", ".join(bad)),
+        _check("library_complete", not missing, ", ".join(missing)),
+        _check(
+            "no_appledouble_files", not appledouble, f"{appledouble} found" if appledouble else ""
+        ),
+    ]
+    return {
+        "version": 1,
+        "root": str(root),
+        "library": [_public(e) for e in library],
+        **summary,
+        "checks": checks,
+        "notes": _notes(inventory, summary["preserved"]),
+        "passed": all(c["passed"] for c in checks),
+    }
+
+
+def free_space(root: Path) -> tuple[int, int]:
+    """Free bytes for an unprivileged writer, and the allocation block size."""
+    stats = os.statvfs(root)
+    return stats.f_bavail * stats.f_frsize, stats.f_frsize or 4096
+
+
+def _rounded(size: int, block: int) -> int:
+    return -(-size // block) * block
+
+
+def plan(
+    root: Path,
+    manifest: Manifest,
+    cache: Path,
+    repo_root: Path,
+    selected: list[Firmware] | None = None,
+    space: Callable[[Path], tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    """What a sync would do. A dry run only: copy, skip, conflict or blocked; never delete."""
+    inventory, library = _scan(root, manifest)
+    wanted = selected if selected is not None else [f for f in manifest.firmware if f.sd]
+    by_key = {e["_firmware"].key: e for e in library}
+    actions: list[dict[str, Any]] = []
+    copy_bytes = 0
+    new_dirs: set[str] = set()
+    for firmware in wanted:
+        entry = by_key.get(firmware.key)
+        state = entry["state"] if entry else "missing"
+        path = "/" + firmware.sd_path
+        action: dict[str, Any] = {"path": path, "id": firmware.id, "version": firmware.version}
+        if state == "verified":
+            action |= {"action": "skip", "reason": "verified against the pinned SHA-256"}
+        elif state in ("modified", "not-a-file", "ambiguous"):
+            action |= {
+                "action": "conflict",
+                "reason": f"{state}: never overwritten; inspect and resolve it by hand",
+            }
+        elif blocker := _blocking_ancestor(inventory, firmware.sd_path):
+            action |= {
+                "action": "conflict",
+                "reason": f"/{blocker.path} is a {blocker.kind}, not a directory",
+            }
+        elif (cached := cache_state(cache, firmware)) != "verified":
+            action |= {
+                "action": "blocked",
+                "reason": f"cached artifact {cached}; run cardlab fw fetch {firmware.key}",
+            }
+        else:
+            source = cache / firmware.id / firmware.version / firmware.source.asset
+            action |= {
+                "action": "copy",
+                "bytes": firmware.source.size,
+                "source": display_path(source, repo_root),
+                "how": "copy without extended attributes, then verify the SHA-256 on the card",
+            }
+            copy_bytes += firmware.source.size
+            for parent in PurePosixPath(firmware.sd_path).parents:
+                if str(parent) != "." and inventory.find(str(parent)) is None:
+                    new_dirs.add(str(parent).casefold())
+        actions.append(action)
+    free, block = (space or free_space)(root)
+    needed = sum(
+        _rounded(a["bytes"], block) for a in actions if a["action"] == "copy"
+    ) + block * len(new_dirs)
+    summary = _summary(inventory, library)
+    conflicts = [a["path"] for a in actions if a["action"] == "conflict"]
+    blocked = [a["path"] for a in actions if a["action"] == "blocked"]
+    checks = [
+        _check("no_conflicts", not conflicts, ", ".join(conflicts)),
+        _check("artifacts_available", not blocked, ", ".join(blocked)),
+        _check("fits_free_space", needed <= free, f"needs about {needed} bytes, {free} free"),
+    ]
+    return {
+        "version": 1,
+        "root": str(root),
+        "dry_run": True,
+        "actions": actions,
+        "bytes_to_copy": copy_bytes,
+        "bytes_needed_estimate": needed,
+        "free_bytes": free,
+        **summary,
+        "checks": checks,
+        "notes": _notes(inventory, summary["preserved"]),
+        "passed": all(c["passed"] for c in checks),
+    }

@@ -1,0 +1,374 @@
+"""cardlab sd status and sd plan on fake SD card trees: read-only, library files only."""
+
+import hashlib
+import json
+import os
+import stat
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cardlab import sdcard
+from cardlab.cli import main
+
+from firmware_builders import (
+    LITTLEFS_BY_LABEL,
+    SPIFFS_DATA,
+    app_blob,
+    entry,
+    manifest,
+    merged_blob,
+    write_manifest,
+)
+
+RESIDENT = merged_blob(app=app_blob(0xA00))
+GUEST = merged_blob()
+OTHER = merged_blob(app=app_blob(0x333))
+PRIVATE_NAMES = ["wd-20261201-101010.csv", "my-private-notes.txt", "SPIFFS.spiffs.0.bin"]
+
+
+def run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, dict[str, Any], str]:
+    code = main(list(args))
+    out, err = capsys.readouterr()
+    for name in PRIVATE_NAMES:  # names outside /firmware are never reported
+        assert name not in out
+        assert name not in err
+    return code, (json.loads(out) if out.strip() else {}), err
+
+
+def checks(report: dict[str, Any]) -> dict[str, bool]:
+    return {c["name"]: c["passed"] for c in report["checks"]}
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    guest = entry("guest", GUEST, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
+    other = entry("other", OTHER, sd=False)  # catalogued, not wanted on the card
+    return write_manifest(tmp_path / "repo", manifest([guest, other], resident_blob=RESIDENT))
+
+
+def put(root: Path, relative: str, data: bytes) -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def card(tmp_path: Path, *, library: bool = True) -> Path:
+    """A card as Launcher, MeshCore and macOS leave it, plus the library if asked."""
+    root = tmp_path / "card"
+    put(root, "config.conf", b'{"fake": true}')
+    put(root, "config.conf.old", b"{}")
+    put(root, "Launcher_error.log", b"fake log")
+    put(root, "bkp/backupData.json", b"{}")
+    put(root, "bkp/a1b2c3d4-Fake/SPIFFS.spiffs.0.bin", b"\x00" * 64)
+    put(root, "downloads/fw.bin", b"\xe9" + b"\x00" * 63)
+    put(root, "meshcore/wd-20261201-101010.csv", b"fake,track")
+    put(root, ".Spotlight-V100/Store-V2/x", b"index")
+    put(root, ".metadata_never_index", b"")
+    put(root, "my-private-notes.txt", b"unknown file")
+    if library:
+        put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+        put(root, "firmware/guest/v1.0/guest.bin", GUEST)
+    return root
+
+
+def cache_with(repo: Path, *blobs: tuple[str, bytes]) -> Path:
+    cache = repo.parent.parent / "cache"
+    for ident, blob in blobs:
+        put(cache, f"{ident}/v1.0/{ident}.bin", blob)
+    return cache
+
+
+def sd(
+    capsys: pytest.CaptureFixture[str], repo: Path, *args: str
+) -> tuple[int, dict[str, Any], str]:
+    return run(capsys, "sd", *args, "--manifest", str(repo))
+
+
+def snapshot(root: Path) -> dict[str, tuple[str, int, str]]:
+    state = {}
+    for path in sorted(root.rglob("*")):
+        info = path.lstat()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+        state[str(path.relative_to(root))] = (stat.filemode(info.st_mode), info.st_mtime_ns, digest)
+    return state
+
+
+# --- status ----------
+
+
+def test_status_of_a_complete_card(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 0, err
+    assert report["version"] == 1
+    states = {e["path"]: e["state"] for e in report["library"]}
+    assert states == {
+        "/firmware/meshcore/v1.0/meshcore.bin": "verified",
+        "/firmware/guest/v1.0/guest.bin": "verified",
+    }
+    assert report["preserved"] == {
+        "launcher": 6,
+        "meshcore": 1,
+        "system": 2,
+        "appledouble": 0,
+        "unmanaged": 1,
+    }
+    assert report["unmanaged_in_library"] == []
+    assert any("read-only" in n for n in report["notes"])
+
+
+def test_status_reports_missing_and_modified_files(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path, library=False)
+    put(root, "firmware/guest/v1.0/guest.bin", GUEST[:-1] + bytes([GUEST[-1] ^ 1]))
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    states = {e["id"]: e["state"] for e in report["library"]}
+    assert states == {"meshcore": "missing", "guest": "modified"}
+    assert checks(report) == {
+        "library_files_verified": False,
+        "library_complete": False,
+        "no_appledouble_files": True,
+    }
+    assert "FAIL library_complete: /firmware/meshcore/v1.0/meshcore.bin" in err
+
+
+def test_status_after_an_interrupted_copy(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    put(root, "firmware/guest/v1.0/guest.bin", GUEST[: len(GUEST) // 2])  # truncated
+    put(root, "firmware/guest/v1.0/.guest.bin.partial", GUEST[:100])  # a copier's leftover
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    guest = next(e for e in report["library"] if e["id"] == "guest")
+    assert guest["state"] == "modified"
+    assert report["unmanaged_in_library"] == ["/firmware/guest/v1.0/.guest.bin.partial"]
+
+
+def test_status_flags_appledouble_files_everywhere(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    put(root, "firmware/guest/v1.0/._guest.bin", b"\x00\x05\x16\x07")
+    put(root, "._config.conf", b"\x00\x05\x16\x07")
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    assert checks(report)["no_appledouble_files"] is False
+    assert report["preserved"]["appledouble"] == 2
+    # Only library paths are named; the rest is counted.
+    assert report["appledouble_in_library"] == ["/firmware/guest/v1.0/._guest.bin"]
+    assert "dot_clean -m" in err
+
+
+def test_status_keeps_other_versions_and_catalogued_entries(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    put(root, "firmware/guest/v0.9/guest.bin", b"previous known-working version")
+    put(root, "firmware/other/v1.0/other.bin", OTHER)  # in the manifest, but sd = false
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    assert code == 0
+    other = next(e for e in report["library"] if e["id"] == "other")
+    assert (other["state"], other["selected"]) == ("verified", False)
+    assert report["unmanaged_in_library"] == ["/firmware/guest/v0.9/guest.bin"]
+
+
+def test_status_matches_paths_case_insensitively_like_fat(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    put(root, "FIRMWARE/Guest/V1.0/GUEST.BIN", GUEST)
+    code, report, err = sd(capsys, repo, "status", str(root))
+    guest = next(e for e in report["library"] if e["id"] == "guest")
+    assert (guest["state"], guest["case_differs"]) == ("verified", True)
+    assert code == 0, err
+
+
+def _case_sensitive(directory: Path) -> bool:
+    (directory / "probe").write_bytes(b"")
+    sensitive = not (directory / "PROBE").exists()
+    (directory / "probe").unlink()
+    return sensitive
+
+
+def test_names_differing_only_in_case_are_ambiguous(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    if not _case_sensitive(root):
+        pytest.skip("needs a case-sensitive filesystem (CI's ext4)")
+    put(root, "firmware/guest/v1.0/GUEST.bin", b"a second file")
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    assert next(e for e in report["library"] if e["id"] == "guest")["state"] == "ambiguous"
+    code, report, _ = sd(capsys, repo, "plan", str(root))
+    assert next(a for a in report["actions"] if a["id"] == "guest")["action"] == "conflict"
+
+
+# --- plan ----------
+
+
+def actions(report: dict[str, Any]) -> dict[str, str]:
+    return {a["id"]: a["action"] for a in report["actions"]}
+
+
+def test_plan_copies_missing_files_from_the_verified_cache(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 0, err
+    assert report["dry_run"] is True
+    assert actions(report) == {"meshcore": "skip", "guest": "copy"}
+    copy = next(a for a in report["actions"] if a["action"] == "copy")
+    assert copy["path"] == "/firmware/guest/v1.0/guest.bin"
+    assert copy["bytes"] == len(GUEST)
+    assert report["bytes_to_copy"] == len(GUEST)
+    assert not (root / "firmware" / "guest").exists()  # a plan writes nothing
+    assert "COPY /firmware/guest/v1.0/guest.bin" in err
+
+
+def test_plan_blocks_when_the_artifact_is_not_cached_or_wrong(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path, library=False)
+    cache = cache_with(repo, ("meshcore", RESIDENT[:-1]))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "blocked", "guest": "blocked"}
+    reasons = {a["id"]: a["reason"] for a in report["actions"]}
+    assert "cached artifact mismatch" in reasons["meshcore"]
+    assert "run cardlab fw fetch guest@v1.0" in reasons["guest"]
+    assert checks(report)["artifacts_available"] is False
+
+
+def test_plan_never_overwrites_or_writes_through_anything(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", b"modified by hand")
+    put(root, "firmware/guest", b"a file where a directory must be")
+    cache = cache_with(repo, ("meshcore", RESIDENT), ("guest", GUEST))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "conflict", "guest": "conflict"}
+    reasons = {a["id"]: a["reason"] for a in report["actions"]}
+    assert "never overwritten" in reasons["meshcore"]
+    assert "/firmware/guest is a file, not a directory" in reasons["guest"]
+    assert {a["action"] for a in report["actions"]} <= {"copy", "skip", "conflict", "blocked"}
+
+
+def test_plan_refuses_a_symlinked_library_path(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    target = root / "firmware" / "guest" / "v1.0" / "guest.bin"
+    target.unlink()
+    target.symlink_to(tmp_path / "elsewhere.bin")
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report)["guest"] == "conflict"
+    assert "not-a-file" in next(a for a in report["actions"] if a["id"] == "guest")["reason"]
+
+
+def test_plan_on_a_full_card(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = card(tmp_path, library=False)
+    cache = cache_with(repo, ("meshcore", RESIDENT), ("guest", GUEST))
+    block = 32 * 1024
+    # Room for the files' own clusters but not for the three new directories.
+    files = sum(-(-len(b) // block) * block for b in (RESIDENT, GUEST))
+    monkeypatch.setattr(sdcard, "free_space", lambda _root: (files + block, block))
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert checks(report)["fits_free_space"] is False
+    assert report["bytes_needed_estimate"] > report["free_bytes"]
+    assert "FAIL fits_free_space" in err
+    monkeypatch.setattr(sdcard, "free_space", lambda _root: (10 * files, block))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 0
+
+
+def test_plan_can_name_entries_not_selected_for_the_card(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    cache = cache_with(repo, ("other", OTHER))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "other", "--cache", str(cache))
+    assert code == 0
+    assert actions(report) == {"other": "copy"}
+
+
+@pytest.fixture
+def read_only_card(tmp_path: Path) -> Iterator[Path]:
+    root = card(tmp_path)
+    put(root, "firmware/guest/v1.0/._guest.bin", b"\x00\x05\x16\x07")
+    paths = [*sorted(root.rglob("*"), reverse=True), root]
+    for path in paths:
+        path.chmod(path.stat().st_mode & ~0o222)
+    yield root
+    for path in paths:
+        path.chmod(path.stat().st_mode | 0o200)
+
+
+def test_status_and_plan_leave_the_card_untouched(
+    read_only_card: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root ignores file permissions")
+    before = snapshot(read_only_card)
+    cache = cache_with(repo, ("meshcore", RESIDENT), ("guest", GUEST))
+    code, report, err = sd(capsys, repo, "status", str(read_only_card))
+    assert (code, checks(report)["no_appledouble_files"]) == (1, False), err
+    code, report, err = sd(capsys, repo, "plan", str(read_only_card), "--cache", str(cache))
+    assert code == 0, err
+    assert actions(report) == {"meshcore": "skip", "guest": "skip"}
+    assert snapshot(read_only_card) == before
+
+
+def test_sd_usage_errors(tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = card(tmp_path)
+    code, _, err = sd(capsys, repo, "status", str(tmp_path / "missing"))
+    assert (code, "is not a directory" in err) == (2, True)
+    code, _, err = sd(capsys, repo, "plan", str(root), "nobody")
+    assert (code, "nobody is not in the manifest" in err) == (2, True)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("config.conf", "launcher"),
+        ("config.conf.old", "launcher"),
+        ("CONFIG.CONF", "launcher"),
+        ("Launcher_error.log", "launcher"),
+        ("bkp/a/SPIFFS.spiffs.0.bin", "launcher"),
+        ("Downloads/fw.bin", "launcher"),
+        ("meshcore/wd-1.csv", "meshcore"),
+        (".Spotlight-V100/x", "system"),
+        (".metadata_never_index", "system"),
+        ("firmware/.DS_Store", "system"),
+        ("._x.bin", "appledouble"),
+        ("bkp/._x.bin", "appledouble"),
+        ("firmware/a/b/c.bin", "library"),
+        ("Firmware/a/b/c.bin", "library"),
+        ("firmware", "unmanaged"),
+        ("sub/config.conf", "unmanaged"),
+        ("firmware.bin", "unmanaged"),
+        ("bkpx/file", "unmanaged"),
+    ],
+)
+def test_path_categories(path: str, expected: str) -> None:
+    assert sdcard.category(path) == expected
