@@ -193,7 +193,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
 @test "fgate: every rollback condition of rgate still blocks the write" {
   local case
   for case in no-mac-record short-read no-session other-source stale-phase other-device \
-    security-on read-mismatch backup-fails; do
+    security-on read-mismatch backup-fails image-changes; do
     rm -rf "$BATS_TEST_TMPDIR/saved" && cp -R "$BK" "$BATS_TEST_TMPDIR/saved"
     (
       case "$case" in
@@ -206,6 +206,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
         security-on) ESP_SECURITY_OUT=$'Secure Boot: Disabled\nFlash Encryption: Enabled' ;;
         read-mismatch) ESP_VERIFY_RC=1 ;;
         backup-fails) CARDLAB_VERIFY_RC=1 ;;
+        image-changes) ESP_VERIFY_HOOK='printf x | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null' ;;
       esac
       # errexit does not apply inside a subshell tested with ||: every check exits itself.
       : >"$CALLS"
@@ -218,6 +219,9 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
       esac
       if [ "$case" = no-mac-record ]; then
         [[ "$output" == *"no MAC record"* ]] || exit 1
+      fi
+      if [ "$case" = image-changes ]; then
+        [[ "$output" == *"is no longer the bound file with the bound SHA-256"* ]] || exit 1
       fi
     ) || { echo "failed: $case" >&2; return 1; }
     rm -rf "$BK" && mv "$BATS_TEST_TMPDIR/saved" "$BK"

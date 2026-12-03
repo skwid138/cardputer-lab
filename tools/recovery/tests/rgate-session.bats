@@ -74,7 +74,10 @@ setup() {
     case "$1" in
       read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
       get-security-info) printf '%s\n' "$SECURITY_DISABLED" ;;
-      verify-flash) return "${ESP_VERIFY_RC:-0}" ;;
+      verify-flash)
+        [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
+        return "${ESP_VERIFY_RC:-0}"
+        ;;
       write-flash) echo WROTE ;;
     esac
   }
@@ -83,6 +86,7 @@ setup() {
     local context table=""
     case "$1 $2" in
       "image verify")
+        [ -z "${CARDLAB_VERIFY_HOOK-}" ] || eval "$CARDLAB_VERIFY_HOOK"
         [ "$4" = --sha256sums ] && [ "$5" = "$B/SHA256SUMS" ] || return 2
         context="${*:6}"
         if [ "${CARDLAB_VERIFY_RC:-0}" != 0 ]; then
@@ -322,6 +326,62 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   [[ "$output" == *"differs from the one bound"* ]]
   refute_written
   refute_device
+}
+
+# --- rgate: the bound image is checked again after the device checks (#47) ---
+
+@test "rgate: the bound image changed during the device checks blocks the write" {
+  # The write reopens IMG by path minutes after the session check. A change while the device
+  # is checked (here: during verify-flash, or during the final backup verify, which the
+  # stub passes regardless) must stop the chain.
+  cp "$P1/flash.bin" "$BK/bound.bin"
+  local change='chmod 600 "$IMG" && printf "\x02" | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null'
+  for hook in verify-flash backup-verify; do
+    ESP_VERIFY_HOOK=""
+    CARDLAB_VERIFY_HOOK=""
+    if [ "$hook" = verify-flash ]; then ESP_VERIFY_HOOK="$change"; else CARDLAB_VERIFY_HOOK="$change"; fi
+    : >"$CALLS"
+    run r1
+    [ "$status" -ne 0 ] || { echo "written after a change during $hook" >&2; return 1; }
+    [[ "$output" == *"$IMG is no longer the bound file with the bound SHA-256"* ]]
+    [[ "$output" != *GATE-OK* ]]
+    refute_written
+    cp "$BK/bound.bin" "$P1/flash.bin"
+  done
+}
+
+@test "rgate: a bound image removed during the device checks blocks the write" {
+  ESP_VERIFY_HOOK='mv "$IMG" "$BK/moved.bin"'
+  run r1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is no longer the bound file"* ]]
+  refute_written
+}
+
+@test "rgate: an image path that resolves to another, identical file after the device checks blocks the write" {
+  # B and IMG reach P1 through a symlink, retargeted during the device checks to a
+  # byte-identical copy: the digest still matches, but it is no longer the bound file.
+  ln -s "$P1" "$BK/p1-link"
+  cp -R "$P1" "$BK/p1-copy"
+  B="$BK/p1-link"
+  IMG="$BK/p1-link/flash.bin"
+  run rgate
+  [ "$status" -eq 0 ]
+  ESP_VERIFY_HOOK='rm "$BK/p1-link" && ln -s "$BK/p1-copy" "$BK/p1-link"'
+  : >"$CALLS"
+  run r1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is no longer the bound file"* ]]
+  refute_written
+}
+
+@test "rgate: the recheck uses the session as recorded, not the live file" {
+  # Rebinding the changed image while the device is checked does not let it through.
+  ESP_VERIFY_HOOK='chmod 600 "$IMG" && printf "\x02" | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null && write_session migration "$P1" "$P1/flash.bin" standalone'
+  run r1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is no longer the bound file with the bound SHA-256"* ]]
+  refute_written
 }
 
 @test "rgate: a corrupted backup that no longer verifies blocks the write" {

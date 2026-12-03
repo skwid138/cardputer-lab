@@ -23,7 +23,8 @@
 # rbind writes that file, after checking the image with its explicit layout context. It
 # guards against operator mistakes (P0 selected while P1 is authoritative, a binding left
 # from an earlier phase, the wrong layout context). It is not an authorization mechanism or
-# a security boundary: anyone who can run these helpers can rebind.
+# a security boundary: anyone who can run these helpers can rebind. Every gate checks the
+# bound image again after its device checks.
 #
 # Single app-slot writes (#48): fgate makes every rgate check, then checks one firmware
 # artifact against one app partition of the verified pre-write read (cardlab slot plan);
@@ -367,7 +368,8 @@ rbind() {
 
 # The checks every gate in front of a write to this device shares (rgate, fgate), split so a
 # gate can add its own offline checks before the device is touched. They use B, P, IMG, BK
-# and RPHASE; messages start with the gate's name.
+# and RPHASE; messages start with the gate's name. _rollback_device ends with
+# _session_recheck, so every gate built on it checks the bound image again last.
 #
 # _rollback_offline GATE: the backup's MAC record, a complete safety read ($P/flash-current.bin)
 # and a recovery session binding exactly this source. Nothing touches the device.
@@ -383,9 +385,22 @@ _rollback_offline() {
   _session_check "$1" || return 1
 }
 
+# _session_recheck GATE: after the device checks, the image (IMG) must still be the file the
+# recorded session binds, with the bound SHA-256. _session_check hashed it before the device
+# checks, which take minutes, and the write reopens IMG by path afterwards: this narrows the
+# gap between the last check and the write to the seconds after the gate (#47).
+_session_recheck() {
+  local copy="$P/session-now.json"
+  if ! [ "$IMG" -ef "$(jq -r .image "$copy")" ] ||
+    [ "$(_sha256_of "$IMG")" != "$(jq -r .image_sha256 "$copy")" ]; then
+    echo "$1: $IMG is no longer the bound file with the bound SHA-256 (it changed during the device checks); nothing was written" >&2
+    return 1
+  fi
+}
+
 # _rollback_device GATE: the connected device is the backup's, security is off, the safety
-# read equals its flash right now, and the bound rollback image still verifies with the
-# session's layout context.
+# read equals its flash right now, the bound rollback image still verifies with the
+# session's layout context, and it is still the bound file and digest after all of that.
 _rollback_device() {
   macrec "$P/mac-now.txt" || return 1
   if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
@@ -401,6 +416,7 @@ _rollback_device() {
     echo "$1: the backup image no longer verifies with the session's layout context; see $P/backup-verify.log" >&2
     return 1
   fi
+  _session_recheck "$1" || return 1
 }
 
 # rgate: the restore gate. Needs B (backup dir), P (pre-restore dir), IMG (backup image),
