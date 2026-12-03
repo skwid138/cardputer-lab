@@ -1,6 +1,6 @@
 # cardlab
 
-Offline tools for the cardputer-lab Cardputer. They check full flash images before any firmware change ([#3](https://github.com/skwid138/cardputer-lab/issues/3)) and move MeshCore node data during the M5Launcher migration ([#5](https://github.com/skwid138/cardputer-lab/issues/5)). Nothing here writes to a device or SD card.
+Offline tools for the cardputer-lab Cardputer. They check full flash images before any firmware change ([#3](https://github.com/skwid138/cardputer-lab/issues/3)) move MeshCore node data during the M5Launcher migration ([#5](https://github.com/skwid138/cardputer-lab/issues/5)), and manage the firmware library ([#6](https://github.com/skwid138/cardputer-lab/issues/6)). Nothing here writes to a device or SD card.
 
 ## Run
 
@@ -150,13 +150,92 @@ uv run cardlab slot verify-write PREWRITE POSTWRITE --label app0 --subtype ota_0
 - **`slot verify-write`** recomputes the plan, then passes only when `POSTWRITE` holds exactly the artifact at the slot, `0xFF` for the rest of the erased sectors, and `PREWRITE`'s bytes everywhere else. A failing region names its first differing address, never the bytes.
 - These protect the flashing operation, not what the installed firmware does when it runs.
 
+### Firmware library commands (#6)
+
+The firmware manifest, [`manifests/firmware.toml`](../../manifests/firmware.toml), is the declarative part of the firmware library. Three kinds of state stay apart:
+- **Declarations, in Git:** each firmware's pinned release binary (repository, tag, commit, asset, URL, size, SHA-256 and the upstream digest), license, chip and format, its SD destination, what Launcher 3.0.0 creates when it installs it, what it mounts at runtime, and its assessment. Also the resident layout guests are assessed against.
+- **Reproducible artifacts, in a git-ignored cache:** `.cache/firmware/<id>/<version>/<asset>`, accepted only when size and SHA-256 match.
+- **Mutable state** (identities, configs, app data): never read or written here. The manifest is not a backup.
+
+**Each guest is rated under the [firmware catalog](../../docs/ecosystem/firmware-compatibility.md#classes-and-validation-levels)'s policy A2**, in its `[firmware.assessment]`, and three things stay separate:
+- **`class`**, the compatibility class of the exact pinned asset: `compatible`, `compatible-with-conditions`, `incompatible` or `unassessed`. A `compatible-with-conditions` guest lists its **`conditions`**, word for word as the catalog's row names them.
+- **`validation`**, the level that class has reached: `source-assessed`, `binary-inspected` or `hardware-validated` (`none` for an unassessed guest). A class is a desk-research finding until it is hardware-validated.
+- **`[[firmware.hardware]]` records**, each with its layout, date, `scope`, `not_validated` items and open issues. `hardware-validated` means a passed record in the manifest's layout, and only within that record's scope.
+
+The launcher and the resident have no class: the layout defines their roles. **The daily-use library** is the guests classed `compatible` or `compatible-with-conditions`, at their pinned assets. Nothing else admits a guest: not a download, a cached file or a hardware record. `sd = true` selects guests from the library for the SD card.
+
+```sh
+uv run cardlab fw list
+uv run cardlab fw fetch
+uv run cardlab fw fetch bit-pirate
+uv run cardlab fw inspect /path/to/firmware.bin
+uv run cardlab fw check bit-pirate
+uv run cardlab fw check bruce --resident-label spiffs
+```
+
+- **`fw list`** prints every entry with its role (launcher, resident or guest), SD path, `assessment` (class, conditions, validation level, summary and sources), `daily_use_library` (`true` or `false` for a guest, `null` for the launcher and the resident), hardware validation records, and cache state (`missing`, `verified`, `mismatch`). It fails if a cached file is not the pinned one.
+- **`fw fetch [ID[@VERSION] ...]`** downloads into the cache.
+  - **With no names, it fetches Launcher, the resident and the daily-use library.** The other guests are listed under `not_fetched_by_default`.
+  - **A named firmware is fetched whatever its class.** Incompatible and unassessed firmware may be downloaded for research, to explore in a [disposable test configuration](../../docs/ecosystem/firmware-compatibility.md#classes-and-validation-levels); no override flag is needed.
+  - **Downloading never admits a firmware to the daily-use library.** Each artifact reports its `class` and `daily_use_library`, the report states this in `admission`, and an incompatible or unassessed firmware gets a note (class and validation level) saying a download is for research only.
+  - Every download, whatever its class, goes to a temporary file and is kept only if its size and SHA-256 match.
+    - Wrong bytes, or more than the pinned size, are deleted and fail (exit 1).
+    - A network or HTTP error, a short transfer, a dropped connection or a local write error deletes the partial file and exits 5 (worth retrying).
+  - Redirects are followed, but never from https to plain http (except to a loopback host).
+  - A cached file is verified, never overwritten; a mismatched one is left for you to inspect. `--dry-run` downloads nothing.
+- **`fw inspect FILE...`** reads bytes only and reports:
+  - merged or app-only, the embedded partition table, chip and app description;
+  - what Launcher 3.0.0 would install: app size and slot, data partitions with their sizes, payload copies, and apps a multi-app image would drop;
+  - the manifest entry with the same SHA-256, if any.
+  - It fails for a file that isn't an installable ESP32-S3 image.
+- **`fw check ID[@VERSION] ...`** assesses installing those guests, in order, beside the resident layout. It fails unless:
+  - each guest is in the daily-use library (`<id>@<version>_in_daily_use_library`: class `compatible` or `compatible-with-conditions`, printed with its validation level). An incompatible or unassessed guest fails, with a note to explore it only in a disposable test configuration. Each admitted guest's conditions are listed in the report's `conditions` and printed as `CONDITION` lines;
+  - only one guest is named (`one_guest_at_a_time`, added when several are). Each class was rated with that guest as the only one, and doesn't carry over to two guests at once, so a combination is unassessed. The other checks still run, so the report still shows fit and collisions;
+  - Launcher 3.0.0 would place each guest without its layout menu;
+  - the resident still mounts its own data partition (`mcdata`, the first SPIFFS-subtype partition);
+  - no guest's install declares the resident's data label. Launcher adopts an existing partition with that label, without erasing it and possibly copying the image's payload into it, whatever the guest mounts later (`adoptions` in the report, with `payload_copied` when the artifact is cached);
+  - no partition is mounted by two firmwares (a **storage collision**). A guest that mounts the first SPIFFS partition (no label) collides with the resident; two guests on `spiffs` collide with each other. Each collision is reported as `formats` (different filesystems with format-on-fail) or `shares`;
+  - a cached artifact matches the declared install requirements (format, chip, app slot, data partitions). An uncached one is noted, not assumed; **`--require-artifacts`** makes it fail instead.
+  - A mount that finds no partition is noted.
+  - **`--resident-label LABEL`** is a what-if: the resident's data partition carries that label instead. `spiffs` reproduces rehearsal attempt 1, where the rename was never written and Bit Pirate shared MeshCore's partition.
+- **`fw check` is not hardware validation.** Its result rests on the manifest's classes plus an emulation of Launcher's install code (the report's `basis`). Hardware validation records come from the manifest, with their layout, scope, date and open issues, and are reported beside it. They are never inferred. The notes say what the records in the assessed layout show: hardware-validated only within the recorded scope, a partial or failed record, or none.
+
+Manifest rules, enforced on every load (an invalid manifest exits 2, listing every problem):
+- unknown or missing fields, malformed digests, commits, sizes or dates;
+- an `upstream_digest` that disagrees with the pinned `sha256`;
+- a URL that isn't https (http only to a loopback host), or doesn't end in the asset name;
+- ids, versions and assets that aren't plain path components (no `/`, no `..`);
+- a missing `mounts` key (write `mounts = []` for a firmware that mounts nothing);
+- a guest without a `class` or `validation`, or with a value outside the lists above;
+- `conditions` missing on a `compatible-with-conditions` guest, or present on any other class;
+- `validation = "none"` on a rated guest, or any other level on an unassessed one;
+- `hardware-validated` without a passed hardware record in the manifest's layout, or such a record without `hardware-validated` (records in other layouts, and partial ones, don't count);
+- a failed hardware record in the manifest's layout on a `compatible` or `compatible-with-conditions` guest: re-rate it in the catalog first;
+- `class`, `validation` or `conditions` on the launcher or the resident;
+- `sd = true` on a guest outside the daily-use library, or on Launcher;
+- duplicate `id@version` entries or digests;
+- a resident layout with overlaps or misalignment, or whose `resident_data` isn't one data/spiffs partition.
+
+Updates are deliberate: a new version is a new `[[firmware]]` entry, and the previous known-working one stays. Where several versions of an id exist, name one as `id@version`. A new version or asset is unassessed until the catalog rates it.
+
+**The manifest must agree with the catalog.** `tests/test_manifest_catalog.py` (run in CI) finds each entry's catalog row by its SHA-256 prefix and checks:
+- each guest's class and validation level against the row's leading class and level;
+- a `compatible-with-conditions` guest's conditions against the row's text after the class, split at `; `: word for word and in number, so a merged or split condition fails too;
+- that a guest without a row is `unassessed`;
+- that the resident's row says Resident, and the assessed layout names Launcher's asset;
+- each entry's size, asset name, format, app slot and data partitions against the inspector's `research/firmware-catalog/results/images.json`.
+
+The hardware-validation scope is prose, so it is cross-checked by hand. Change the catalog first (under its policy, with citations), then the manifest.
+
+The Launcher sizing and placement rules are ported from the firmware catalog's research inspector (`research/firmware-catalog/inspect_images.py`, PR #35), which mirrors Launcher 3.0.0 (`4b06de6`) source. On 2026-12-02 `fw inspect` matched the catalog's recorded results for all 33 of its release images, and placement matched all 66 of its first- and later-guest outcomes.
+
 ## Output contract
 
 This follows the owner's script conventions:
 - `-h/--help` prints to stdout.
 - The report is JSON on stdout with `"version": 1`.
 - A PASS/FAIL summary goes to stderr.
-- Exit codes: `0` all checks passed, `1` a check failed (or an internal error, reported in one line without a traceback), `2` usage error or unreadable input.
+- Exit codes: `0` all checks passed, `1` a check failed (or an internal error, reported in one line without a traceback), `2` usage error, unreadable input or an invalid manifest, `5` a failed download (`fw fetch` only).
 
 **Redaction is by construction.** Reports contain only derived facts:
 - sizes, counts and verdicts;
@@ -174,6 +253,7 @@ Per-file digests are computed for `compare` but never printed: a digest of a low
 |---|---|
 | Partition table, ESP image header, `esp_app_desc_t`, otadata | ESP-IDF documentation and source (`gen_esp32part.py`, `esp_image_format.h`, `otatool.py`) |
 | SPIFFS | SPIFFS 0.3.7 (`0dbb3f71`) as configured by ESP-IDF v4.4.7 / arduino-esp32 2.0.17: 256 B pages, 4 KiB blocks, 32 B names, 4 B metadata, magic with length, unaligned index tables |
+| Launcher installs from SD | M5Launcher 3.0.0 (`4b06de6`): `sd_functions.cpp` (merged vs app-only, app sizing, data partition sizing), `partition_table_model.cpp` and `partition_install_layout.cpp` (first-fit placement, label reuse), via the firmware catalog's inspector |
 | MeshCore node data | zbruceli/meshcore_cardputer v0.5.0 on MeshCore 1.18.0: `/identity/_main.id` (public 32 B + expanded private 64 B), `/contacts3` (152 B records), `/channels2` (68 B records) |
 
 Not parsed yet: LittleFS, FAT, NVS. A SPIFFS build with a different configuration would be reported as unreadable rather than misread.
