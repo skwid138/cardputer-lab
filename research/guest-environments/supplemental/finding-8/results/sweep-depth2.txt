@@ -1,0 +1,61 @@
+== physical block size x layout x mitigation (bitline-units rules, depth=2, all outcomes)
+model (nvs 0x9000, slot 0x10000, recs 0x700000+256K) | block=64K | shares: none
+      none        : clean (24314 nodes)
+      erase_first : clean (20679 nodes)
+model (nvs 0x9000, slot 0x10000, recs 0x700000+256K) | block=128K | shares: nvs~slot
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : clean (20679 nodes)
+model (nvs 0x9000, slot 0x10000, recs 0x700000+256K) | block=256K | shares: nvs~slot
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : clean (20679 nodes)
+model (nvs 0x9000, slot 0x10000, recs 0x700000+256K) | block=1024K | shares: nvs~slot,rec~rec
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+model, recs contiguous at 0x7F0000 | block=64K | shares: rec~rec
+      none        : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+model, recs contiguous at 0x7F0000 | block=128K | shares: nvs~slot,rec~rec
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+model, recs contiguous at 0x7F0000 | block=256K | shares: nvs~slot,rec~rec
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+model, recs contiguous at 0x7F0000 | block=1024K | shares: nvs~slot,rec~rec
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+slot 1 MiB from nvs (slot 0x110000) | block=64K | shares: none
+      none        : clean (24314 nodes)
+      erase_first : clean (20679 nodes)
+slot 1 MiB from nvs (slot 0x110000) | block=128K | shares: none
+      none        : clean (24314 nodes)
+      erase_first : clean (20679 nodes)
+slot 1 MiB from nvs (slot 0x110000) | block=256K | shares: none
+      none        : clean (24314 nodes)
+      erase_first : clean (20679 nodes)
+slot 1 MiB from nvs (slot 0x110000) | block=1024K | shares: rec~rec
+      none        : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+real table: slot 0x350000, data spiffs tail 0x340000, recs 0x730000+256K | block=64K | shares: none
+      none        : clean (24314 nodes)
+      erase_first : clean (20679 nodes)
+real table: slot 0x350000, data spiffs tail 0x340000, recs 0x730000+256K | block=128K | shares: data~slot/nvs
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : clean (20679 nodes)
+real table: slot 0x350000, data spiffs tail 0x340000, recs 0x730000+256K | block=256K | shares: data~slot/nvs
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : clean (20679 nodes)
+real table: slot 0x350000, data spiffs tail 0x340000, recs 0x730000+256K | block=1024K | shares: data~slot/nvs,rec~rec
+      none        : INV3:writes-of-B-only-in-unreadable-generation (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=64K | shares: rec~rec
+      none        : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=128K | shares: rec~rec
+      none        : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=256K | shares: rec~rec
+      none        : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=1024K | shares: rec~rec
+      none        : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))
+      erase_first : INV2m:B-ran-while-its-record-misread (first witness uses a leak read: True; 1 cut(s))

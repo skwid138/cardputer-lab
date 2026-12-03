@@ -1,0 +1,45 @@
+# Record-store cost per uninterrupted switch (byte harness, PR #36) [model]
+| slots+reserve | pick | rule | record erases/switch | hottest slot erases/switch | record program txns/switch | switches to 100k on hottest slot |
+|---|---|---|---|---|---|---|
+| 8+0 | next | G1c as published (oracle cleanup; premise B implicit) | 6.00 | 0.75 | 3.00 | 133,333 |
+| 8+0 | next | G1c, 'ff' rule (README wording; unsound, finding 1) | 6.00 | 0.75 | 3.00 | 133,333 |
+| 8+0 | next | G1c + F1 (scrub-all), 1 txn | 13.00 | 1.62 | 3.00 | 61,538 |
+| 8+0 | next | G1c + F1 (scrub-all), 2 txn | 13.00 | 1.62 | 6.00 | 61,538 |
+| 8+0 | next | G1c + gc-all, 1 txn | 12.00 | 1.50 | 3.00 | 66,667 |
+| 8+0 | next | G1c + erase-all (F1 + gc-all), 1 txn | 13.00 | 1.62 | 3.00 | 61,538 |
+| 8+0 | next | G1c, 'ff' rule, 2 txn (finding 1a: torn-program source only) | 6.00 | 0.75 | 6.00 | 133,333 |
+| 8+1 | next | G1c as published (oracle cleanup; premise B implicit) | 6.00 | 0.75 | 3.00 | 133,333 |
+| 8+1 | next | G1c, 'ff' rule (README wording; unsound, finding 1) | 6.00 | 0.75 | 3.00 | 133,333 |
+| 8+1 | next | G1c + F1 (scrub-all), 1 txn | 14.00 | 1.62 | 3.00 | 61,538 |
+| 8+1 | next | G1c + F1 (scrub-all), 2 txn | 14.00 | 1.62 | 6.00 | 61,538 |
+| 8+1 | next | G1c + gc-all, 1 txn | 13.00 | 1.50 | 3.00 | 66,667 |
+| 8+1 | next | G1c + erase-all (F1 + gc-all), 1 txn | 14.00 | 1.62 | 3.00 | 61,538 |
+| 8+1 | next | G1c, 'ff' rule, 2 txn (finding 1a: torn-program source only) | 6.00 | 0.75 | 6.00 | 133,333 |
+| 4+0 | next | G1c as published (oracle cleanup; premise B implicit) | 6.00 | 1.50 | 3.00 | 66,667 |
+| 4+0 | next | G1c, 'ff' rule (README wording; unsound, finding 1) | 6.00 | 1.50 | 3.00 | 66,667 |
+| 4+0 | next | G1c + F1 (scrub-all), 1 txn | 9.00 | 2.25 | 3.00 | 44,444 |
+| 4+0 | next | G1c + F1 (scrub-all), 2 txn | 9.00 | 2.25 | 6.00 | 44,444 |
+| 4+0 | next | G1c + gc-all, 1 txn | 8.00 | 2.00 | 3.00 | 50,000 |
+| 4+0 | next | G1c + erase-all (F1 + gc-all), 1 txn | 9.00 | 2.25 | 3.00 | 44,444 |
+| 4+0 | next | G1c, 'ff' rule, 2 txn (finding 1a: torn-program source only) | 6.00 | 1.50 | 6.00 | 66,667 |
+| 4+1 | next | G1c as published (oracle cleanup; premise B implicit) | 6.00 | 1.50 | 3.00 | 66,667 |
+| 4+1 | next | G1c, 'ff' rule (README wording; unsound, finding 1) | 6.00 | 1.50 | 3.00 | 66,667 |
+| 4+1 | next | G1c + F1 (scrub-all), 1 txn | 10.00 | 2.25 | 3.00 | 44,444 |
+| 4+1 | next | G1c + F1 (scrub-all), 2 txn | 10.00 | 2.25 | 6.00 | 44,444 |
+| 4+1 | next | G1c + gc-all, 1 txn | 9.00 | 2.00 | 3.00 | 50,000 |
+| 4+1 | next | G1c + erase-all (F1 + gc-all), 1 txn | 10.00 | 2.25 | 3.00 | 44,444 |
+| 4+1 | next | G1c, 'ff' rule, 2 txn (finding 1a: torn-program source only) | 6.00 | 1.50 | 6.00 | 66,667 |
+| 3+0 | next | G1c as published (oracle cleanup; premise B implicit) | 6.00 | 2.00 | 3.00 | 50,000 |
+| 3+0 | next | G1c, 'ff' rule (README wording; unsound, finding 1) | 6.00 | 2.00 | 3.00 | 50,000 |
+| 3+0 | next | G1c + F1 (scrub-all), 1 txn | 8.00 | 3.00 | 3.00 | 33,333 |
+| 3+0 | next | G1c + F1 (scrub-all), 2 txn | 8.00 | 3.00 | 6.00 | 33,333 |
+| 3+0 | next | G1c + gc-all, 1 txn | 7.00 | 3.00 | 3.00 | 33,333 |
+| 3+0 | next | G1c + erase-all (F1 + gc-all), 1 txn | 8.00 | 3.00 | 3.00 | 33,333 |
+| 3+0 | next | G1c, 'ff' rule, 2 txn (finding 1a: torn-program source only) | 6.00 | 2.00 | 6.00 | 50,000 |
+| 8+0 | first | G1c as published (oracle cleanup; premise B implicit) | 6.00 | 3.00 | 3.00 | 33,333 |
+| 8+0 | first | G1c, 'ff' rule (README wording; unsound, finding 1) | 6.00 | 3.00 | 3.00 | 33,333 |
+| 8+0 | first | G1c + F1 (scrub-all), 1 txn | 13.00 | 3.50 | 3.00 | 28,571 |
+| 8+0 | first | G1c + F1 (scrub-all), 2 txn | 13.00 | 3.50 | 6.00 | 28,571 |
+| 8+0 | first | G1c + gc-all, 1 txn | 12.00 | 3.00 | 3.00 | 33,333 |
+| 8+0 | first | G1c + erase-all (F1 + gc-all), 1 txn | 13.00 | 3.50 | 3.00 | 28,571 |
+| 8+0 | first | G1c, 'ff' rule, 2 txn (finding 1a: torn-program source only) | 6.00 | 3.00 | 6.00 | 33,333 |

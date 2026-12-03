@@ -1,0 +1,59 @@
+  436 pick_slot        hidden-field         blank  ctx.s.lra
+  447 torn_seen        hidden-field         blank  ctx.s.lra
+  464 scrub_others     hidden-field         blank  ctx.s.lra
+  471 scrub_others     hidden-field         blank  ctx.s.lra
+  472 scrub_others     hidden-field         blank  ctx.s.lra
+  487 blank_slot       hidden-field         blank  ctx.s.lra
+  495 blank_slot       hidden-field         blank  ctx.s.lra
+  497 blank_slot       hidden-field         blank  ctx.s.lra
+  515 blank_entry      hidden-field         blank  ctx.s.lra
+  540 collect          hidden-field         blank  ctx.s.lra
+  543 collect          hidden-field         blank  ctx.s.lra
+  544 collect          hidden-field         blank  ctx.s.lra
+  563 write_record     hidden-field         blank  ctx.s.lra
+  564 write_record     hidden-field         sd     ctx.s.sdseq
+  565 write_record     hidden-field         sd     ctx.s.corrupt
+  580 write_record     hidden-field         blank  ctx.s.lra
+  626 repersist        hidden-field         blank  ctx.s.lra
+  629 repersist        hidden-field         blank  ctx.s.lra
+  640 find_committed   hidden-field         sd     s.gens
+  642 find_committed   oracle-call          sd     intact(s, g)
+  650 capture          hidden-field         sd     s.sdp
+  652 capture          hidden-field         prev   s.ver
+  653 capture          hidden-field         unit   s.data
+  654 capture          hidden-field         prev   s.ver
+  657 capture          hidden-field         sd     s.heads
+  659 capture          hidden-field         sd     s.gens
+  666 precheck         hidden-field         sd     s.sdp
+  668 precheck         oracle-call          sd     head(s, tgt)
+  669 precheck         hidden-field         sd     s.corrupt
+  675 target_gen       oracle-call          sd     gen_by_id(ctx.s, tgen)
+  676 target_gen       hidden-field         sd     ctx.s.corrupt
+  691 source           oracle-call          sd     gen_by_id(ctx.s, gid)
+  692 source           hidden-field         unit   ctx.s.data
+  707 session_P        oracle-call          image  image_is(s, R.env)
+  718 session_P        hidden-field         image  ctx.s.magic
+  718 session_P        oracle-call          image  disabled_family(ctx.s.magic)
+  725 session_P        oracle-call          image  image_is(ctx.s, R.env)
+  727 session_P        oracle-call          sd     gen_by_id(ctx.s, R.gen)
+  728 session_P        hidden-field         unit   ctx.s.data
+  729 session_P        hidden-field         sd     ctx.s.sdp
+  750 leave_P          hidden-field         image  ctx.s.magic
+  752 leave_P          hidden-field         sd     ctx.s.sdp
+  754 leave_P          hidden-field         unit   ctx.s.data
+  756 leave_P          oracle-call          sd     gen_by_id(ctx.s, head(ctx.s, A))
+  765 leave_P          oracle-call          sd     head(ctx.s, B)
+  771 stage_P          hidden-field         sd     ctx.s.sdp
+  773 stage_P          oracle-call          sd     gen_by_id(ctx.s, R.gen)
+  774 stage_P          hidden-field         sd     ctx.s.corrupt
+  775 stage_P          hidden-field         unit   ctx.s.data
+  800 stage_P          hidden-field         image  ctx.s.hdr
+  802 stage_P          hidden-field         image  ctx.s.hdr
+  807 stage_P          hidden-field         image  ctx.s.body
+  832 session_D        hidden-field         sd     s.sdseq
+  844 session_D        hidden-field         unit   s.data
+  850 session_D        oracle-call          sd     head(ctx.s, ctx.intent)
+  855 session_D        oracle-call          sd     gen_by_id(s, R.gen)
+  856 session_D        hidden-field         unit   s.data
+  862 session_D        hidden-field         sd     ctx.s.sdp
+  873 stage_D          hidden-field         sd     ctx.s.sdp

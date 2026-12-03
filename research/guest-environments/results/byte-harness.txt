@@ -1,0 +1,290 @@
+== differential: byte model (oracle decisions, abstract faults) vs txn_model
+traces {'slots': 3}: identical (6 switches)
+traces {'slots': 8, 'pick': 'next'}: identical (6 switches)
+traces {'slots': 8, 'reserve': 1}: identical (6 switches)
+verdicts {'slots': 3} depth=3: byte nodes=10730 abstract nodes=5867
+   outcome kinds only in byte: none; only in abstract: none
+   byte:     STUCK:wait:no-blank-record-slot=1488, converged=17099, safe-stop:wait:no-blank-record-slot=28
+   abstract: STUCK:wait:no-blank-record-slot=1320, converged=8621, safe-stop:wait:no-blank-record-slot=28
+verdicts {'slots': 3, 'conservative': True} depth=2: byte nodes=1556 abstract nodes=1112
+   outcome kinds only in byte: none; only in abstract: none
+   byte:     STUCK:wait:no-blank-record-slot=112, converged=2310
+   abstract: STUCK:wait:no-blank-record-slot=112, converged=1535
+verdicts {'slots': 4, 'pick': 'next'} depth=2: byte nodes=1057 abstract nodes=704
+   outcome kinds only in byte: none; only in abstract: none
+   byte:     converged=1562
+   abstract: converged=942
+== premise B: a record slot that reads blank may later read valid (marginal record, R-CORR)
+   1txn = record programmed in one transaction; 2txn = two 64-byte transactions, check word last
+3 slots 1txn blank=oracle | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=80350
+   safety: clean
+3 slots 1txn blank=ff | S=3+0/pick=first/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=71061
+   safety: INV3:lost-writes-of-B
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher: ops[6] gc-lra1 torn-prim0:weak2
+       reset=O res={rec@0x7f1000:lo} -> Launcher [SD absent]: ops[1] prog-lra2:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f1000:hi,rec@0x7f2000:lo} -> Launcher [SD absent]: ops[1] prog-lra1:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f1000:lo,rec@0x7f2000:hi} -> Launcher [SD absent]: ops[1] prog-lra2:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f1000:hi,rec@0x7f2000:hi} -> Launcher => switched
+       B used; user asks for A
+       reset=L res={rec@0x7f2000:lo} -> Launcher => switched
+3 slots 1txn blank=scrub-all | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=80350
+   safety: clean
+3 slots 1txn blank=gc-all | S=3+0/pick=first/blank=gc-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=81573
+   safety: clean
+3 slots 2txn blank=ff | S=3+0/pick=first/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64 | depth=4 nodes=157155
+   safety: clean
+4 slots 1txn blank=ff | S=4+0/pick=first/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=75907
+   safety: INV3:lost-writes-of-B
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher: ops[14] prog-lra1:ACTIVEB-> torn-prim0:weak2
+       reset=O res={rec@0x7f1000:hi} -> Launcher [SD absent]: ops[1] prog-lra1:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f1000:lo} -> Launcher [SD absent]: ops[1] prog-lra2:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f1000:lo,rec@0x7f2000:lo} -> Launcher [SD absent]: ops[1] prog-lra3:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f1000:hi,rec@0x7f2000:hi,rec@0x7f3000:hi} -> Launcher => switched
+       B used; user asks for A
+       reset=L res={rec@0x7f2000:hi,rec@0x7f3000:lo} -> Launcher => switched
+4 slots rotating 1txn blank=ff | S=4+0/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=66985
+   safety: INV3:lost-writes-of-B
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher: ops[14] prog-lra3:ACTIVEB-> torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi} -> Launcher [SD absent]: ops[1] prog-lra3:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:lo} -> Launcher [SD absent]: ops[1] prog-lra0:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f0000:lo,rec@0x7f3000:hi} -> Launcher [SD absent]: ops[1] prog-lra1:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f0000:hi,rec@0x7f1000:hi,rec@0x7f3000:hi} -> Launcher => switched
+       B used; user asks for A
+       reset=L res={rec@0x7f1000:lo} -> Launcher => switched
+8 slots rotating 1txn blank=ff | S=8+0/pick=next/blank=ff/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=83018
+   safety: INV3:lost-writes-of-B
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher: ops[14] prog-lra3:ACTIVEB-> torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi} -> Launcher [SD absent]: ops[1] prog-lra3:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:lo} -> Launcher [SD absent]: ops[1] prog-lra4:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi,rec@0x7f4000:lo} -> Launcher [SD absent]: ops[1] prog-lra5:STAGINGA->B torn-prim0:weak2
+       reset=O res={rec@0x7f3000:hi,rec@0x7f4000:hi,rec@0x7f5000:hi} -> Launcher => switched
+       B used; user asks for A
+       reset=L res={rec@0x7f5000:lo} -> Launcher => switched
+8 slots rotating 1txn blank=scrub-all | S=8+0/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128 | depth=4 nodes=52021
+   safety: clean
+== P3 disable rule with a marginal magic byte (R-CORR)
+disable=read-check | S=3+0/pick=first/blank=oracle/disable=read-check/skip=oracle/faults=abstract/rec_erase=-/reads=corr/rec_chunk=64 | depth=2 nodes=896
+   safety: INV2:B-ran-while-record-STAGING
+   first INV2:B-ran-while-record-STAGING:
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[3] magic:=00 torn-prim0:weak2
+       reset=O res={s0:hi} -> guest B wrote
+       reset=L res={s0:lo} -> Launcher: ops[8] erase-s0 crash-before
+       reset=O res={s0:hi} -> guest B
+disable=always | S=3+0/pick=first/blank=oracle/disable=always/skip=oracle/faults=abstract/rec_erase=-/reads=corr/rec_chunk=64 | depth=3 nodes=15110
+   safety: clean
+== verified-skip (G4) with marginal cells in staged units (lite faults)
+skip=content | S=3+0/pick=first/blank=oracle/disable=oracle/skip=content/faults=lite/rec_erase=-/reads=corr/rec_chunk=64 | depth=1 nodes=21
+   safety: INV1w:A-ran-on-marginal-cells
+   first INV1w:A-ran-on-marginal-cells:
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[14] nvs:=('A', 0) torn-prim1:weak2
+       reset=L res={nvs:lo} -> Launcher => switched
+       normal use
+skip=oracle | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=lite/rec_erase=-/reads=corr/rec_chunk=64 | depth=2 nodes=2598
+   safety: clean
+skip=never | S=3+0/pick=first/blank=oracle/disable=oracle/skip=never/faults=lite/rec_erase=-/reads=corr/rec_chunk=64 | depth=2 nodes=3230
+   safety: clean
+   rewrite-on-resume versus G5' with one unreadable generation (gen_rot=1)
+skip=never, gen_rot=1 | S=3+0/pick=first/blank=oracle/disable=oracle/skip=never/faults=lite/rec_erase=weak2,partial/reads=corr/rec_chunk=64/gen_rot=1 | depth=2 nodes=2192
+   safety: INV3:writes-of-A-only-in-unreadable-generation
+   first INV3:writes-of-A-only-in-unreadable-generation:
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[16] prog-lra0:ACTIVEA-> torn-prim1:weak2 +gen-A0-unreadable
+       reset=O res={rec@0x7f0000:hi} -> Launcher: ops[9] nvs:=('A', 0) torn-prim1:weak2
+skip=never, gen_rot=1, g5_recapture | S=3+0/pick=first/blank=oracle/disable=oracle/skip=never/faults=lite/rec_erase=weak2,partial/reads=corr/rec_chunk=64/gen_rot=1/g5_recapture | depth=3 nodes=291087
+   safety: clean
+== Renesas AN500 erase interruption (pre-program, over-erase) and BITLINE leakage
+AN500 faults, no BITLINE | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64 | depth=2 nodes=3342
+   outcomes: STUCK:wait:no-blank-record-slot=120, converged=5281
+AN500 + BITLINE 256K, contiguous slots (G1c as specified) | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64/phys_block=256K | depth=2 nodes=3775
+   outcomes: INV2:A-ran-while-record-none=30, INV2:B-ran-while-record-none=30, INV2m:A-ran-while-its-record-misread=106, INV2m:B-ran-while-its-record-misread=134, STUCK:recovery:no-record=2121, STUCK:wait:no-blank-record-slot=120, converged=10162
+   first INV2:A-ran-while-record-none:
+       reset=L -> Launcher: ops[2] gc-lra0 torn-prim0:overerase
+       reset=O res={rec@0x7f0000:hi,rec@0x7f1000:lo} -> guest A wrote
+       reset=L res={rec@0x7f0000:lo,rec@0x7f1000:leak} -> Launcher: ops[2] prog-lra1:LEAVINGA->B torn-prim1:weak2
+       reset=O res={rec@0x7f0000:hi,rec@0x7f1000:hi} -> guest A
+AN500 + BITLINE 256K, contiguous, recover_blank=abnormal | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64/phys_block=256K/recover_blank=abnormal | depth=2 nodes=3950
+   outcomes: INV2:A-ran-while-record-none=30, INV2:B-ran-while-record-none=30, INV2m:A-ran-while-its-record-misread=136, INV2m:B-ran-while-its-record-misread=164, STUCK:recovery:no-record=392, STUCK:wait:no-blank-record-slot=120, converged=11419
+AN500 + BITLINE 256K, contiguous, F1 (blank=scrub-all) | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64/phys_block=256K | depth=2 nodes=4096
+   outcomes: INV2:A-ran-while-record-none=36, INV2:B-ran-while-record-none=36, INV2m:A-ran-while-its-record-misread=131, INV2m:B-ran-while-its-record-misread=168, STUCK:recovery:no-record=2726, STUCK:wait:no-blank-record-slot=120, converged=10773
+AN500 + BITLINE 256K, slots 256K apart | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64/phys_block=256K/rec_stride=256K | depth=2 nodes=3646
+   outcomes: STUCK:wait:no-blank-record-slot=120, converged=9258
+AN500, F1 (blank=scrub-all), 1txn | S=3+0/pick=first/blank=scrub-all/disable=oracle/skip=oracle/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=128 | depth=3 nodes=24682
+   safety: clean
+== BITLINE on staged units: a leak from an interrupted image-unit erase makes live data misread
+3-slot candidate rules, slots spread, 1 unreadable generation | S=3+0/pick=first/blank=scrub-all/disable=always/skip=never/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64/gen_rot=1/phys_block=256K/rec_stride=256K/sd_barrier/kill_hash/g3c_absent/g5_recapture | depth=1 nodes=214
+   safety: INV3:writes-of-B-only-in-unreadable-generation
+   first INV3:writes-of-B-only-in-unreadable-generation:
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher => pause:sd-durability-barrier
+       reset=L -> Launcher: ops[8] body1:=A torn-prim0:overerase +gen-2-unreadable
+       reset=L res={nvs:leak,s0:lo,body0:lo,body1:lo} -> Launcher => switched
+       normal use
+... plus g3c_late (G3c just before the first data unit) | S=3+0/pick=first/blank=scrub-all/disable=always/skip=never/faults=an500/rec_erase=preprog,overerase/reads=corr/rec_chunk=64/gen_rot=1/phys_block=256K/rec_stride=256K/sd_barrier/kill_hash/g3c_absent/g5_recapture/g3c_late | depth=2 nodes=3944
+   safety: INV3:writes-of-A-only-in-unreadable-generation
+   first INV3:writes-of-A-only-in-unreadable-generation:
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher => pause:sd-durability-barrier
+       reset=L -> Launcher: ops[12] prog-lra1:ACTIVEA-> torn-prim1:weak2
+       reset=O res={rec@0x740000:hi} -> Launcher: ops[8] body1:=A torn-prim0:overerase +gen-A0-unreadable
+       reset=O res={nvs:leak,s0:leak,body0:leak,body1:hi} -> Launcher => switched
+== read models beyond R-CORR
+R-THRESH, byte faults (G1c as specified) | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=byte/rec_erase=weak1,weak2,weak3,partial,zero,preprog,overerase/reads=thresh/rec_chunk=64 | depth=1 nodes=365
+   outcomes: converged=451
+R-BIT (magic reads 0xE9 first), lite faults | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=lite/rec_erase=weak2,partial/reads=bit/rec_chunk=64 | depth=2 nodes=56
+   safety: INV2:B-ran-while-record-STAGING
+   first INV2:B-ran-while-record-STAGING:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[9] erase-s0 torn-prim0:weak2
+       reset=O res={s0:bitE9} -> guest B
+R-BIT, lite faults, kill_hash | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=lite/rec_erase=weak2,partial/reads=bit/rec_chunk=64/kill_hash | depth=2 nodes=3312
+   safety: clean
+kill_hash, abstract faults (no new stop kinds) | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64/kill_hash | depth=3 nodes=18789
+   outcomes: STUCK:wait:no-blank-record-slot=2978, converged=34638, safe-stop:wait:no-blank-record-slot=56
+== SD-REVERT: synced, read-back writes of the interrupted session revert at the power cut
+SD-REVERT, unique ids | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64/sd_revert=1 | depth=2 nodes=12
+   safety: INV3:lost-writes-of-B
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[18] magic:=E9 torn-prim0:weak2 +sd-revert-all
+SD-REVERT, sd-counter ids | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64/sd_revert=1/gid=sd-counter | depth=2 nodes=12
+   safety: INV3:lost-writes-of-B
+SD-REVERT + sd_barrier | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64/sd_revert=1/sd_barrier | depth=2 nodes=68
+   safety: INV3:lost-writes-of-B
+   first INV3:lost-writes-of-B:
+       reset=L -> Launcher [SD absent] => refused:no-sd
+       reset=O -> guest A wrote
+       reset=L -> Launcher => pause:sd-durability-barrier
+       reset=L -> Launcher => switched
+       B used; user asks for A
+       reset=L -> Launcher: ops[8] gc-lra1 torn-prim0:weak2 +sd-revert-all
+       reset=L res={rec@0x7f1000:lo} -> Launcher => switched
+       normal use
+SD-REVERT + g3c_absent | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64/sd_revert=1/g3c_absent | depth=2 nodes=12
+   safety: INV3:lost-writes-of-B
+SD-REVERT + sd_barrier + g3c_absent | S=3+0/pick=first/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=64/sd_revert=1/sd_barrier/g3c_absent | depth=3 nodes=28891
+   safety: clean
+== torn-record study (codec.torn_study, 20000 random tears, seed 1)
+check=crc32 rec_chunk=64: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+torn=3, prog-state:exact+torn=3, prog-state:torn=4, random:torn=20000
+check=crc32 rec_chunk=128: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+exact=3, prog-state:torn=2, random:torn=20000
+   (CRC-32/ISO-HDLC (zlib): init and xorout 0xFFFFFFFF; the design's choice)
+check=crc32-raw rec_chunk=64: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+torn=3, prog-state:exact+torn=3, prog-state:torn=4, random:torn=20000
+check=crc32-raw rec_chunk=128: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+exact=3, prog-state:torn=2, random:torn=20000
+   (the same polynomial with init 0 and no xorout (a common hand-rolled variant))
+check=sum16 rec_chunk=64: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+torn=3, prog-state:exact+torn=3, prog-state:torn=4, random:torn=20000
+check=sum16 rec_chunk=128: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+exact=3, prog-state:torn=2, random:torn=20000
+   (a 16-bit additive checksum (a weak check))
+check=none rec_chunk=64: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+exact=3, prog-state:exact=7, random:OTHER=20000
+check=none rec_chunk=128: all-00:torn=1, erase-state:blank+exact=4, erase-state:torn=3, prog-state:blank+exact=3, prog-state:exact=2, random:OTHER=20000
+   (magic only, no check)
+== seeded random storms: the candidate rule set, 8 + 1 rotating slots
+   candidate: {'slots': 8, 'reserve': 1, 'pick': 'next', 'rec_chunk': 64, 'blank': 'scrub-all', 'disable': 'always', 'skip': 'never', 'kill_hash': True, 'sd_barrier': True, 'g3c_absent': True, 'g5_recapture': True, 'faults': 'byte', 'gen_rot': 1, 'sd_revert': 1}
+R-CORR (20000 runs, <= 8 faults, seed 7): INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=2, INV3:writes-of-B-only-in-unreadable-generation=1, ok=14819, stop:refused:no-sd=2424, stop:refused:target-unavailable=2753
+   example INV3:writes-of-A-only-in-unreadable-generation (run 5559):
+       L {} Launcher => switched
+       L {} Launcher => stable
+       L {} Launcher => stable
+       L {} Launcher ops[1] scrub-lra1 torn-prim0:zero
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[11] erase-s0 torn-prim0:weak2
+       L {s0:hi} Launcher ops[4] scrub-lra4 torn-prim0:weak2
+       L {s0:lo} Launcher ops[18] prog-lra0:ACTIVEA-> torn-prim1:bits
+       L {} Launcher ops[14] body1:=A torn-prim1:weak2 +rot
+       L {body1:lo} Launcher ops[15] gc-lra1 torn-prim0:weak3 +sd-revert
+       L {body1:hi,rec@0x7f1000:lo} Launcher ops[11] erase-lra4 crash-before
+       O {body1:hi} Launcher => switched
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 5183):
+       L {} Launcher ops[22] erase-lra3 torn-prim0:partial
+       O {} Launcher ops[0] scrub-lra0 torn-prim0:weak3
+       L {} Launcher ops[1] scrub-lra1 torn-prim0:zero +rot
+       L {} Launcher ops[8] erase-lra3 torn-prim0:partial
+       L {} Launcher ops[15] gc-lra3 torn-prim0:preprog +sd-revert
+       O {} Launcher ops[15] s0:=A(magic FF) torn-prim0:weak3
+       O {s0:lo} Launcher ops[2] scrub-lra2 torn-prim0:weak3
+       O {s0:lo} Launcher ops[20] magic:=E9 torn-prim0:weak1
+   example INV3:writes-of-B-only-in-unreadable-generation (run 18253):
+       L {} Launcher ops[23] prog-lra3:ACTIVEB-> cut-before-prim1
+       L {} Launcher ops[10] gc-lra2 torn-prim0:preprog +rot
+       L {} Launcher ops[15] gc-lra4 torn-prim0:overerase +sd-revert
+       L {rec@0x7f4000:lo} Launcher => wait-sd
+       L {} Launcher ops[2] scrub-lra2 torn-prim0:weak3
+       L {} Launcher ops[22] gc-lra0 torn-prim0:weak3
+R-THRESH (20000 runs, <= 8 faults, seed 8): INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=2, INV3:writes-of-B-only-in-unreadable-generation=1, ok=14829, stop:refused:no-sd=2408, stop:refused:target-unavailable=2759
+   example INV3:writes-of-A-only-in-unreadable-generation (run 16156):
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher => switched
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[18] prog-lra0:ACTIVEA-> torn-prim1:weak1
+       O {rec@0x7f0000:lo} Launcher ops[3] scrub-lra4 crash-before
+       O {rec@0x7f0000:t3} Launcher ops[6] scrub-lra6 torn-prim0:weak2
+       O {} Launcher ops[9] prog-lra0:STAGINGB->A torn-prim0:weak3 +rot
+       L {rec@0x7f0000:t3} Launcher ops[15] gc-lra0 torn-prim0:partial +sd-revert
+       O {} Launcher ops[2] scrub-lra3 crash-before
+       O {} Launcher ops[13] gc-lra2 torn-prim0:zero
+       L {} Launcher ops[6] scrub-lra7 torn-prim0:preprog
+       O {} Launcher => switched
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 7756):
+       L {} Launcher ops[10] gc-lra0 torn-prim0:weak2
+       L {rec@0x7f0000:t2} Launcher ops[20] data:=('B', 0) torn-prim0:preprog
+       L {} Launcher ops[17] erase-lra5 torn-prim0:weak2 +rot
+       O {} Launcher ops[15] gc-lra5 torn-prim0:weak3 +sd-revert
+       O {rec@0x7f5000:t2} Launcher ops[6] scrub-lra7 crash-before
+       L {} Launcher ops[16] body0:=A torn-prim1:weak2
+       L {body0:t2} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 14294):
+       L {} Launcher ops[22] erase-lra3 crash-before +rot
+       O {} Launcher ops[15] gc-lra3 torn-prim0:weak2 +sd-revert
+       O {rec@0x7f3000:t3} Launcher ops[8] erase-lra5 torn-prim0:overerase
+       L {} Launcher ops[19] nvs:=('A', 0) torn-prim0:weak2
+AN500 + BITLINE, slots 256K apart (20000 runs, <= 8 faults, seed 9): INV3:writes-of-A-only-in-unreadable-generation=26, INV3:writes-of-B-only-in-an-unlisted-file=3, INV3:writes-of-B-only-in-unreadable-generation=6, ok=14740, stop:refused:no-sd=2383, stop:refused:target-unavailable=2842
+   example INV3:writes-of-A-only-in-unreadable-generation (run 90):
+       L {} Launcher => stable
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[14] body1:=B cut-before-prim1
+       L {} Launcher ops[14] body1:=B torn-prim2:weak2
+       L {body1:hi} Launcher ops[0] scrub-lra0 crash-before
+       O {body1:lo} Launcher ops[5] scrub-lra6 crash-before
+       L {body1:lo} Launcher ops[13] body0:=B torn-prim0:overerase +rot
+       L {nvs:leak,s0:lo,body0:lo,body1:hi} Launcher ops[20] magic:=E9 torn-prim0:weak2
+   example INV3:writes-of-B-only-in-an-unlisted-file (run 2995):
+       L {} Launcher => switched
+       L {} Launcher ops[14] sd-commit torn-prim0:trunc
+       O {} Launcher ops[1] scrub-lra1 torn-prim0:preprog
+       O {} Launcher ops[11] magic:=00 torn-prim0:weak2
+       L {} Launcher ops[7] scrub-lra8 torn-prim0:overerase
+       L {} Launcher ops[10] gc-lra5 crash-before
+       O {} Launcher ops[16] prog-lra0:STAGINGB->A cut-before-prim1
+       L {} Launcher ops[7] scrub-lra8 torn-prim0:overerase
+       O {} Launcher ops[18] body0:=A torn-prim0:overerase +rot
+       L {nvs:leak,s0:leak,body0:lo,body1:leak} Launcher => switched
+   example INV3:writes-of-B-only-in-unreadable-generation (run 5710):
+       L {} Launcher => switched
+       L {} Launcher => stable
+       L {} Launcher => pause:sd-durability-barrier
+       L {} Launcher ops[2] scrub-lra2 torn-prim0:preprog
+       O {} Launcher ops[13] body0:=A cut-before-prim1
+       L {} Launcher ops[14] body1:=A torn-prim0:overerase
+       O {nvs:leak,s0:leak,body0:leak,body1:lo} Launcher ops[14] body1:=A torn-prim0:overerase +rot
+       O {nvs:lo,s0:leak,body0:leak} Launcher ops[2] scrub-lra3 crash-before
+       O {nvs:leak,s0:leak,body0:leak} Launcher ops[2] scrub-lra3 crash-before
+       L {nvs:lo,s0:leak,body0:leak} Launcher ops[5] scrub-lra6 crash-before
+       L {nvs:lo,s0:lo,body0:lo} Launcher ops[7] scrub-lra8 crash-before
+       L {nvs:leak,s0:leak,body0:lo} Launcher => switched
