@@ -1,0 +1,94 @@
+[
+ {
+  "seed": 9,
+  "run": 4139,
+  "verdict": "INV3:writes-of-A-only-in-unreadable-generation",
+  "extra": {
+   "intent": "sd"
+  },
+  "mitigation": "intent_sd",
+  "mechanism": {
+   "faults": 1,
+   "leak_read": true,
+   "overerase": 1,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 0
+  },
+  "minimized": [
+   "('crash', 'L', {}, 'B', False, False, 'erase-body0', 21, 'torn-prim0:overerase', ('g', 'A0'), 'last')",
+   "('session', 'L', {9: 'leak'}, 'B', False, False)"
+  ]
+ },
+ {
+  "seed": 9,
+  "run": 11454,
+  "verdict": "INV3:writes-of-B-only-in-unreadable-generation",
+  "extra": {
+   "intent": "sd"
+  },
+  "mitigation": "intent_sd",
+  "mechanism": {
+   "faults": 3,
+   "leak_read": false,
+   "overerase": 0,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 0
+  },
+  "minimized": [
+   "('crash', 'L', {}, 'B', False, False, 'prog-lra3:ACTIVEB->', 31, 'torn-prim1:prefix', None, None)",
+   "('crash', 'O', {}, 'B', False, False, 'body1:=B', 22, 'cut-before-prim1', ('g', 'B0'), None)",
+   "('crash', 'L', {}, 'B', False, False, 'gc-lra4', 15, 'torn-prim0:preprog', None, 'all')",
+   "('session', 'L', {}, 'B', False, False)"
+  ]
+ },
+ {
+  "seed": 9,
+  "run": 15813,
+  "verdict": "INV3:writes-of-B-only-in-an-unlisted-file",
+  "extra": {
+   "intent": "sd"
+  },
+  "mitigation": "intent_sd",
+  "mechanism": {
+   "faults": 3,
+   "leak_read": false,
+   "overerase": 1,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 0
+  },
+  "minimized": [
+   "('crash', 'L', {}, 'B', False, False, 'prog-lra3:ACTIVEB->', 31, 'torn-prim1:weak2', ('g', 'B0'), None)",
+   "('crash', 'O', {1600: 4}, 'B', False, False, 'prog-lra3:STAGINGA->B', 9, 'cut-before-prim1', None, None)",
+   "('crash', 'L', {}, 'B', False, False, 'gc-lra3', 15, 'torn-prim0:overerase', None, 'last')",
+   "('session', 'L', {}, 'B', False, False)"
+  ]
+ },
+ {
+  "seed": 9,
+  "run": 16972,
+  "verdict": "INV3:writes-of-B-only-in-an-unlisted-file",
+  "extra": {
+   "intent": "sd"
+  },
+  "mitigation": "intent_sd",
+  "mechanism": {
+   "faults": 4,
+   "leak_read": false,
+   "overerase": 0,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 1
+  },
+  "minimized": [
+   "('crash', 'L', {}, 'B', False, False, 'prog-lra3:ACTIVEB->', 31, 'torn-prim1:prefix', None, None)",
+   "('session', 'O', {}, 'B', False, True)",
+   "('crash', 'L', {}, 'B', False, False, 'intent:=none', 21, 'torn-prim0:trunc', None, None)",
+   "('crash', 'L', {}, 'B', False, False, 'prog-lra6:ACTIVEB->', 26, 'torn-prim1:weak2', ('g', 'B0'), None)",
+   "('crash', 'L', {1792: 4}, 'B', False, False, 'gc-lra6', 15, 'torn-prim0:preprog', None, 'last')",
+   "('session', 'L', {}, 'B', False, False)"
+  ]
+ }
+]

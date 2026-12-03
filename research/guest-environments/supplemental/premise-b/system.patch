@@ -1,0 +1,137 @@
+--- a/harness/system.py
++++ b/harness/system.py
+@@ -67,6 +67,11 @@
+     # (looks erased + BITLINE leak when Policy.phys_block is set), plus 'lite'.
+     'an500': dict(rec_prog=('prefix', 'weak2'), rec_erase=('preprog', 'overerase'), magic=('bits', 'weak2'),
+                   unit_prog=('prefix', 'weak2'), unit_erase=('preprog', 'overerase'), sd=('trunc',)),
++    # VARIANT (2026-12-02): record-store faults only, with a 1-level torn erase -- the
++    # erase fault that turns a two-transaction torn record into blank-or-valid (see
++    # pbm.py slot).  No unit, magic or image faults, so deeper searches stay tractable.
++    'recs-w1': dict(rec_prog=('weak2',), rec_erase=('weak1',), magic=(), unit_prog=(), unit_erase=(), sd=('trunc',)),
++    'recs-w12': dict(rec_prog=('weak2',), rec_erase=('weak1', 'weak2'), magic=(), unit_prog=(), unit_erase=(), sd=('trunc',)),
+     # Every fault model nor.py implements.
+     'byte': dict(rec_prog=PROG_FAULTS, rec_erase=ERASE_FAULTS, magic=('bits', 'weak1', 'weak2', 'weak3'),
+                  unit_prog=PROG_FAULTS, unit_erase=ERASE_FAULTS, sd=('trunc',)),
+@@ -101,8 +106,15 @@
+                  rec_erase_faults=None, reads='corr', sd_faults=True, gen_rot=0, sd_revert=0,
+                  gid='unique', mutants=(), phys_block=0, rec_base=REC0, rec_stride=SECTOR,
+                  recover_blank='off', sd_barrier=False, kill_hash=False, g3c_absent=False,
+-                 g5_recapture=False, g3c_late=False):
+-        assert blank in ('oracle', 'ff', 'gc-all', 'scrub-all', 'erase-all') and pick in ('first', 'next')
++                 g5_recapture=False, g3c_late=False, firm='bump', premise_b=False):
++        assert blank in ('oracle', 'ff', 'gc-all', 'scrub-all', 'erase-all', 'tomb') and pick in ('first', 'next')
++        # VARIANT (2026-12-02 premise-B study): firm = how repersist firms the authoritative
++        # record: 'bump' (G1c: copy with seq+1 to a blank slot), 'same-seq' (copy verbatim,
++        # same seq, to a blank slot), 'inplace' (re-program the same bytes over the same slot,
++        # no erase).  premise_b = assume premise B as physics: torn states in which a record
++        # slot reads blank at one threshold and valid at another are excluded.
++        assert firm in ('bump', 'same-seq', 'inplace')
++        self.firm, self.premise_b = firm, premise_b
+         assert disable in ('oracle', 'always', 'read-check') and skip in ('oracle', 'content', 'never')
+         assert reads in ('corr', 'thresh', 'bit') and gid in ('unique', 'sd-counter')
+         self.slots, self.reserve, self.pick, self.nb = slots, reserve, pick, nb
+@@ -143,6 +155,8 @@
+         parts += ['g3c_absent'] if self.g3c_absent else []
+         parts += ['g5_recapture'] if self.g5_recapture else []
+         parts += ['g3c_late'] if self.g3c_late else []
++        parts += [f'firm={self.firm}'] if self.firm != 'bump' else []
++        parts += ['premise_b'] if self.premise_b else []
+         return '/'.join(parts)
+ 
+ 
+@@ -483,9 +497,22 @@
+ 
+     def magic_now(self):
+         return self.rd(S0, 1)[0]
++
++
++def tomb_op(ctx, i, tag):
++    """VARIANT 'tomb': retire slot i by programming all 128 bytes to 0x00 (no erase).
++    A fully programmed slot reads 0x00 at every threshold, so no hidden record under it
++    can ever read valid again; the slot is erased only when it is next allocated."""
++    ctx.known[i] = 'tomb'
++    return Op(f'{tag}-lra{i}', ctx.st.flash.transactions(rec_addr(ctx.pol, i), bytes(REC_SIZE)))
+ 
+ 
+ def scrub_others(ctx):
++    if ctx.pol.blank == 'tomb':
++        for i in range(ctx.pol.n):
++            if i != ctx.slot and ctx.known.get(i) not in ('tomb', 'erased') and not ctx.reads_valid(i):
++                yield tomb_op(ctx, i, 'tomb')
++        return
+     for i in range(ctx.pol.n):
+         if i != ctx.slot and ctx.holds(i) and not ctx.reads_valid(i):
+             prims = []
+@@ -502,9 +529,10 @@
+     Automatic sessions never use the reserve; an owner-confirmed session uses it only
+     when no ordinary slot is blank (the rule of PR #33's txn_model.blank_slot())."""
+     n = ctx.pol.n
+-    blanks = [i for i in range(ctx.pol.slots) if i != ctx.slot and ctx.is_blank(i)]
++    usable = ctx.is_blank if ctx.pol.blank != 'tomb' else (lambda i: not ctx.reads_valid(i))
++    blanks = [i for i in range(ctx.pol.slots) if i != ctx.slot and usable(i)]
+     if not blanks and ctx.owner:
+-        blanks = [i for i in range(ctx.pol.slots, n) if i != ctx.slot and ctx.is_blank(i)]
++        blanks = [i for i in range(ctx.pol.slots, n) if i != ctx.slot and usable(i)]
+     if not blanks:
+         return None
+     if ctx.pol.pick == 'next':
+@@ -513,6 +541,11 @@
+ 
+ 
+ def collect(ctx):
++    if ctx.pol.blank == 'tomb':
++        for i in range(ctx.pol.n):
++            if i != ctx.slot and ctx.known.get(i) not in ('tomb', 'erased') and ctx.reads_valid(i):
++                yield tomb_op(ctx, i, 'gctomb')
++        return
+     for i in range(ctx.pol.n):
+         if i != ctx.slot and ctx.gc_candidate(i):
+             yield Op(f'gc-lra{i}', [('erase', rec_sector(ctx.pol, i))])
+@@ -524,9 +557,18 @@
+ 
+ 
+ def write_record(ctx, rec, firm=False):
++    if firm and ctx.pol.firm == 'inplace':
++        # Re-program the authoritative record's own bytes over its slot: completes any
++        # weak 0 bits; no erase, no new slot, no seq change.
++        yield prog_op(f'reprog-lra{ctx.slot}', ctx.st.flash, rec_addr(ctx.pol, ctx.slot),
++                      codec.encode(ctx.R, ctx.pol.check))
++        ctx.known[ctx.slot] = 'programmed'
++        return
+     seq = ctx.seq + 1
+     m = ctx.manifest()
+     r = rec._replace(seq=seq, store_seq=m['sdseq'] if m else 0)
++    if firm and ctx.pol.firm == 'same-seq':
++        seq, r = ctx.seq, ctx.R          # a verbatim copy: same seq, same content
+     if not firm and r.state == 'STAGING' and r.tgt != r.env and gen_unreadable(ctx, r.gen):
+         raise ModelViolation(f'INV4:staging-references-unreadable-generation-of-{r.env}')
+     if 'copy_no_scrub' not in ctx.pol.mutants:
+@@ -987,6 +1029,19 @@
+     return None
+ 
+ 
++def violates_premise_b(st, pol):
++    """VARIANT: some record slot reads blank at one threshold and valid at another."""
++    ts = (1, LEVELS) if pol.reads != 'thresh' else range(1, LEVELS + 1)
++    for idx in st.flash.weak_sectors():
++        if not is_rec_sector(pol, idx):
++            continue
++        i = next(k for k in range(pol.n) if rec_sector(pol, k) == idx)
++        kinds = {codec.classify(st.flash.read(rec_addr(pol, i), REC_SIZE, t), pol.check)[0] for t in ts}
++        if {'blank', 'valid'} <= kinds:
++            return True
++    return False
++
++
+ def crash_variants(pol, sb, op):
+     """Every way power can fail during `op`: before it, between its primitives, or
+     inside one primitive under each enabled fault model."""
+@@ -998,6 +1053,8 @@
+         for f in prim_faults(pol, p):
+             s2 = base.copy()
+             tear_prim(s2, p, f)
++            if pol.premise_b and violates_premise_b(s2, pol):
++                continue                # excluded by the stated premise
+             yield f'torn-prim{j}:{f}', s2
+         apply_prim(base, p)
+ 

@@ -1,0 +1,25 @@
+[
+ {
+  "seed": 9,
+  "run": 15922,
+  "verdict": "INV3:writes-of-B-only-in-an-unlisted-file",
+  "extra": {
+   "refuse_torn": true
+  },
+  "mitigation": "refuse_torn",
+  "mechanism": {
+   "faults": 3,
+   "leak_read": false,
+   "overerase": 0,
+   "rot": 1,
+   "sd_revert": 1,
+   "sd_absent": 0
+  },
+  "minimized": [
+   "('crash', 'L', {}, 'B', False, False, 's0:=B(magic FF)', 17, 'torn-prim0:prefix', None, None)",
+   "('crash', 'O', {}, 'B', False, False, 'erase-lra4', 17, 'torn-prim0:preprog', ('g', 'B0'), None)",
+   "('crash', 'O', {}, 'B', False, False, 'gc-lra4', 15, 'crash-before', None, 'last')",
+   "('session', 'O', {}, 'B', False, False)"
+  ]
+ }
+]

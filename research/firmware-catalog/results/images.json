@@ -1,0 +1,3247 @@
+{
+ "version": 1,
+ "images": [
+  {
+   "file": "Launcher-m5stack-cardputer.bin",
+   "size": 1431680,
+   "sha256": "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "test",
+     "offset": "0x10000",
+     "size": "0x150000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x160000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1366144,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "idf-master-104-g43a8f6d-dirty",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.4-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x14d880",
+    "app_slot": "0x150000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x150000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x150000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x150000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x150000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "meshcore-cardputer-v0.5.0.bin",
+   "size": 1563936,
+   "sha256": "f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x340000",
+     "size": "0x330000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1498416,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x16dd20",
+    "app_slot": "0x170000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1e0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x170000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4c0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x170000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "bit_pirate_18_cardputer-adv.bin",
+   "size": 4127008,
+   "sha256": "822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x6000"
+    },
+    {
+     "label": "phy_init",
+     "type": "data",
+     "subtype": "phy",
+     "offset": "0xf000",
+     "size": "0x1000"
+    },
+    {
+     "label": "factory",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x400000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x410000",
+     "size": "0x3e0000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 4061472,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "8cabf2c",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.2-729-g87912cd291"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x3df920",
+    "app_slot": "0x3e0000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x450000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x3e0000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x730000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x3e0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x3e0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "Bruce-m5stack-cardputer.bin",
+   "size": 4564256,
+   "sha256": "b5609a1f96b07a6de6c3402b4b932467d1147277b6bb1d587ae1780e3f3146c6",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x6000"
+    },
+    {
+     "label": "factory",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x4e0000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x4f0000",
+     "size": "0x300000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 4498720,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "idf-master-104-g43a8f6d-dirty",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.4-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x44a520",
+    "app_slot": "0x450000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x4c0000",
+     "outcome": "layout-menu"
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x450000",
+     "outcome": "layout-menu"
+    }
+   }
+  },
+  {
+   "file": "Bruce-m5stack-cardputer.bin",
+   "size": 4166960,
+   "sha256": "e0a06966e601fecdb78470168b423690392f5ca14502a703588d4d14d0722033",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x6000"
+    },
+    {
+     "label": "factory",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x4e0000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x4f0000",
+     "size": "0x300000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 4101424,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "idf-master-104-g43a8f6d-dirty",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.4-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x3e9530",
+    "app_slot": "0x3f0000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x460000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x3f0000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x740000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x3f0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x3f0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "esp32_marauder_v1_21_0_20261120_m5cardputer_adv.bin",
+   "size": 1741376,
+   "sha256": "018968c04f1b23174b8ad0f42fbb50a675a762794a40275243ef8a33c452b78d",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 1741392,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "45c1b25",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.1-710-g8410210c9a"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x1a9240",
+    "app_slot": "0x1b0000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1b0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x1b0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x1b0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x1b0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "CARDPUTER_ADV.bin",
+   "size": 2433920,
+   "sha256": "2ef98f063470004d8e9a1241e2b4957f4358b266337f8921b21d31a4cda13732",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x6000"
+    },
+    {
+     "label": "phy_init",
+     "type": "data",
+     "subtype": "phy",
+     "offset": "0xf000",
+     "size": "0x1000"
+    },
+    {
+     "label": "factory",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x2f0000"
+    },
+    {
+     "label": "vfs",
+     "type": "data",
+     "subtype": "fat",
+     "offset": "0x300000",
+     "size": "0x500000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2368400,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "",
+     "project_name": "",
+     "idf_ver": "v5.4.2"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x242380",
+    "app_slot": "0x250000",
+    "data": [
+     {
+      "label": "vfs",
+      "subtype": "fat",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x2c0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x250000"
+      },
+      {
+       "label": "vfs",
+       "type": "data",
+       "subtype": "fat",
+       "offset": "0x5a0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x2c0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x250000"
+      },
+      {
+       "label": "vfs",
+       "type": "data",
+       "subtype": "fat",
+       "offset": "0x610000",
+       "size": "0x70000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "ESP32_GENERIC_S3-20260824-v1.29.0.bin",
+   "size": 1783296,
+   "sha256": "1dd9dcd27ba2d6a1cb7f7b49a063f46d3d807d68b0151161233920228285e300",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x6000"
+    },
+    {
+     "label": "phy_init",
+     "type": "data",
+     "subtype": "phy",
+     "offset": "0xf000",
+     "size": "0x1000"
+    },
+    {
+     "label": "factory",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x1f0000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1717776,
+    "chip": "esp32s3",
+    "header_flash_size": "4MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "",
+     "project_name": "",
+     "idf_ver": "v5.5.2"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x1a3600",
+    "app_slot": "0x1b0000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1b0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x1b0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x1b0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x1b0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "Picoware-Cardputer.bin",
+   "size": 2771424,
+   "sha256": "8f12dcbb238851a2945432afeadc4932d2d115f9de56cd94ddecab21a9a3edc1",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 2771440,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "",
+     "project_name": "",
+     "idf_ver": "v5.5.2-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x2a49e0",
+    "app_slot": "0x2b0000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x2b0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x2b0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x2b0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x2b0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "uiflow-a61a294-esp32s3-8mb-cardputeradv-v2.5.5-20261118.bin",
+   "size": 8384512,
+   "sha256": "4144d3a24022261f0210fc60b561493a8277fc2688790a7c219176927973147b",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x6000"
+    },
+    {
+     "label": "phy_init",
+     "type": "data",
+     "subtype": "phy",
+     "offset": "0xf000",
+     "size": "0x1000"
+    },
+    {
+     "label": "factory",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x541000"
+    },
+    {
+     "label": "sys",
+     "type": "data",
+     "subtype": "fat",
+     "offset": "0x551000",
+     "size": "0x100000"
+    },
+    {
+     "label": "vfs",
+     "type": "data",
+     "subtype": "fat",
+     "offset": "0x651000",
+     "size": "0x1ae000"
+    }
+   ],
+   "nvs_region": "content",
+   "app": {
+    "measured_size": 5051600,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "V2.5.5",
+     "project_name": "micropython",
+     "idf_ver": "v5.5.5-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x4d14d0",
+    "app_slot": "0x4e0000",
+    "data": [
+     {
+      "label": "sys",
+      "subtype": "fat",
+      "size": "0x100000",
+      "payload_copied": true
+     },
+     {
+      "label": "vfs",
+      "subtype": "fat",
+      "size": "0x70000",
+      "payload_copied": true
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x650000",
+     "outcome": "layout-menu"
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x650000",
+     "outcome": "layout-menu"
+    }
+   }
+  },
+  {
+   "file": "breezybox_cardputer.bin",
+   "size": 8323072,
+   "sha256": "a6f2338fe41f9477abd3dec73780ccf0197e7909e5b835316799f84f18b58248",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x6000"
+    },
+    {
+     "label": "phy_init",
+     "type": "data",
+     "subtype": "phy",
+     "offset": "0xf000",
+     "size": "0x1000"
+    },
+    {
+     "label": "breezybox",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x4e0000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x4f0000",
+     "size": "0x300000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2323840,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "v1.4.1",
+     "project_name": "breezybox_cardputer",
+     "idf_ver": "v5.5.2-729-g87912cd291"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x237580",
+    "app_slot": "0x240000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": true
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x2b0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x240000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x590000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x240000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x240000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "M5Nemo-v3.2.2-M5Cardputer.bin",
+   "size": 2324336,
+   "sha256": "90e65f8c83081bd08b64c7343b5b0e6d603f0f04feda17b2985f3278b1a1faac",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x300000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x310000",
+     "size": "0xe0000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x3f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2258800,
+    "chip": "esp32s3",
+    "header_flash_size": "4MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "ac45e2d",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.4.2-25-g858a988d6e"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x227770",
+    "app_slot": "0x230000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x2a0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x230000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x580000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x230000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x230000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "Evil-Cardputer-v1-5-9.bin",
+   "size": 4134208,
+   "sha256": "bf6b2718f48bb7f39b95f52f2fe6dd08a1f60b1f3156aeb6057fdb7d82387c5e",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x400000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x410000",
+     "size": "0x3e0000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 4068672,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.6 3572900934",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.6-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x3e1540",
+    "app_slot": "0x3f0000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x460000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x3f0000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x740000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x3f0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x3f0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "M5Apps_2.7_full.bin",
+   "size": 1517728,
+   "sha256": "04a87f9352ad402ede9a7f683ccd657dc6b2ff7339aa9b0895fe69f01c47348f",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "phy_init",
+     "type": "data",
+     "subtype": "phy",
+     "offset": "0x9000",
+     "size": "0x1000"
+    },
+    {
+     "label": "apps_nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0xa000",
+     "size": "0x4000"
+    },
+    {
+     "label": "apps_ota",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "apps_app",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x170000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1452208,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "2.7",
+     "project_name": "M5Apps",
+     "idf_ver": "v5.5.4-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x1628a0",
+    "app_slot": "0x170000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x170000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x170000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "PocketWUI.bin",
+   "size": 1491296,
+   "sha256": "d182bea6f030cf2aba23496e724553a6dfbc1ebea3f2dc9f2d7a9092f511e852",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 1491312,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "6671d0b",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.5"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x16c160",
+    "app_slot": "0x170000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x170000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x170000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "PocketWUI-full-flash.bin",
+   "size": 1556832,
+   "sha256": "67b0973098095ec0acf25e0b6daec368bda44af1adc6aab1c497f589b0290302",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x300000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x310000",
+     "size": "0x300000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x610000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1491312,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "6671d0b",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.5"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x16c160",
+    "app_slot": "0x170000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x170000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x170000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "nvs-manager-1.0.0-cardputer-launcher.bin",
+   "size": 591216,
+   "sha256": "720fd5c1658cb24c7f59b08305847ef3e1830f720bfeb3bdcf5935eee1f88509",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 591216,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "ee57070",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.5"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x90570",
+    "app_slot": "0xa0000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0xa0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0xa0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0xa0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0xa0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "nvs-manager-1.0.0-cardputer-full-ERASES-NVS.bin",
+   "size": 656752,
+   "sha256": "8b46c7317293a8dec2e992e2e7a47d42bc1962ea50e93b667e433c1c6cfed69e",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x300000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 591216,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "ee57070",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.5"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x90570",
+    "app_slot": "0xa0000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0xa0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0xa0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0xa0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0xa0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "meshtastic-adv-v1.1.2.factory.bin",
+   "size": 2274272,
+   "sha256": "b8a472815f21ae2636a3712e92bd8c1bd2aeb4569b4b3e3c5077f3657ac49c1a",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "font",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x340000",
+     "size": "0x230000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2208752,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x21b3e0",
+    "app_slot": "0x220000",
+    "data": [
+     {
+      "label": "font",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     },
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x300000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x220000"
+      },
+      {
+       "label": "font",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x570000",
+       "size": "0x70000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x5e0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x290000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x220000"
+      },
+      {
+       "label": "font",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x5e0000",
+       "size": "0x70000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "meshtastic-adv-cardputer-adv-merged.bin",
+   "size": 5671940,
+   "sha256": "533ad6667c5171211bb2d8357ae5ced37e78f1b994ab6ccadcbc658ffe1821a1",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "font",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x340000",
+     "size": "0x230000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2208752,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x21b3f0",
+    "app_slot": "0x220000",
+    "data": [
+     {
+      "label": "font",
+      "subtype": "spiffs",
+      "size": "0x230000",
+      "payload_copied": true
+     },
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x4c0000",
+     "outcome": "layout-menu"
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x450000",
+     "outcome": "layout-menu"
+    }
+   }
+  },
+  {
+   "file": "cardputer_adv_companion_ble-v1.0.0.bin",
+   "size": 1496464,
+   "sha256": "c6c54178c3647399ea198bc95eedc0a2cb05b48ccaba26c4473aaa13d26f3d2f",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x340000",
+     "size": "0x330000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1430944,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "v1.0.0",
+     "project_name": "cardputer_adv_companion_ble",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x15d590",
+    "app_slot": "0x160000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1d0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x160000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4b0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x160000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x160000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer_adv_dual-v1.0.0.bin",
+   "size": 3599072,
+   "sha256": "b349e1264076a418eae7e0ef1f9046f8b5a235c0fdd1c476916f46e266bf421d",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x200000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x210000",
+     "size": "0x200000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x410000",
+     "size": "0x3e0000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1027200,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "v1.0.0",
+     "project_name": "cardputer_adv_dual_standalone",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0xfac80",
+    "app_slot": "0x100000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x170000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x100000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x450000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x100000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x100000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer_adv_standalone-v1.0.0.bin",
+   "size": 1082128,
+   "sha256": "28e8894d276e134d3ab33811b58358e87c1302e5858ee2d3d0b842a9f0dea454",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x280000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x290000",
+     "size": "0x560000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1016592,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "v1.0.0",
+     "project_name": "cardputer_adv_standalone",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0xf8310",
+    "app_slot": "0x100000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "use-remaining",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x100000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x100000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x450000",
+       "size": "0x3b0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x100000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x100000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4c0000",
+       "size": "0x340000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer_adv_standalone_map-v1.0.0.bin",
+   "size": 1092704,
+   "sha256": "914f97aaf37f80bb2bb9bf9144c72c1266409e8d02adbb961a641ee9fb507f8e",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x280000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x290000",
+     "size": "0x560000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1027184,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "v1.0.0",
+     "project_name": "cardputer_adv_standalone_map",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0xfac60",
+    "app_slot": "0x100000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "use-remaining",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x100000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x100000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x450000",
+       "size": "0x3b0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x100000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x100000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4c0000",
+       "size": "0x340000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer_adv_companion_radio_ble-v1.17.1-2026.10.1.bin",
+   "size": 1426704,
+   "sha256": "99318001d2d94ff123ab2a300e411a8371505297d72d90dff6dba298d1a24aa1",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 1426720,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x15c510",
+    "app_slot": "0x160000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x160000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x160000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x160000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x160000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer_adv_companion_radio_ble-v1.17.1-2026.10.1-merged.bin",
+   "size": 1492240,
+   "sha256": "fead1e1c46b6097c3ce89c2181e4b463e57d96d263f12110812924433d915e36",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x340000",
+     "size": "0x330000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1426720,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x15c510",
+    "app_slot": "0x160000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1d0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x160000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4b0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x160000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x160000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "firmware_CapLoRa1262.bin",
+   "size": 8388608,
+   "sha256": "54e9dbf1e901f088ce56755b317a66d8609d41a8c2e635ca3f0c5e22407162b9",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x340000",
+     "size": "0x330000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1381184,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x151340",
+    "app_slot": "0x160000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1d0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x160000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4b0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x160000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x160000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer-standalone-launcher.bin",
+   "size": 2101248,
+   "sha256": "5ed50f0fcaa4cb372855060f06c7fb01a4887c70d70759cb09d4206319e5eec3",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x1f0000"
+    },
+    {
+     "label": "littlefs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x200000",
+     "size": "0x70000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1997680,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x1e7b70",
+    "app_slot": "0x1f0000",
+    "data": [
+     {
+      "label": "littlefs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x260000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x1f0000"
+      },
+      {
+       "label": "littlefs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x540000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x260000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x1f0000"
+      },
+      {
+       "label": "littlefs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x5b0000",
+       "size": "0x70000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer-standalone.bin",
+   "size": 2063200,
+   "sha256": "c014e32ea6ab538b496098a3dfd5bf3b30ef11b0f1d15b949cedbb8bb216d492",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x300000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x310000",
+     "size": "0x300000"
+    },
+    {
+     "label": "littlefs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x610000",
+     "size": "0x1e0000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1997680,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x1e7b60",
+    "app_slot": "0x1f0000",
+    "data": [
+     {
+      "label": "littlefs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x260000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x1f0000"
+      },
+      {
+       "label": "littlefs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x540000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x260000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x1f0000"
+      },
+      {
+       "label": "littlefs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x5b0000",
+       "size": "0x70000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer-rnode.bin",
+   "size": 1657888,
+   "sha256": "0b919534db6587529dae22cab366ed044b99c5ae79931f987e87df66ba0beaf7",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x340000",
+     "size": "0x330000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1592368,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x184c20",
+    "app_slot": "0x190000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x200000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x190000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4e0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x190000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x190000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer-full.bin",
+   "size": 5196832,
+   "sha256": "fdaccebd1ac94db2dd53bd767206215708560564f8c99ce35f21bf2bfb4cfc64",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "launcher",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x100000"
+    },
+    {
+     "label": "standalone",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x110000",
+     "size": "0x260000"
+    },
+    {
+     "label": "rnode",
+     "type": "app",
+     "subtype": "ota_2",
+     "offset": "0x370000",
+     "size": "0x260000"
+    },
+    {
+     "label": "littlefs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x5d0000",
+     "size": "0x220000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 446640,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "standalone",
+     "rnode"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x6d0b0",
+    "app_slot": "0x70000",
+    "data": [
+     {
+      "label": "littlefs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0xe0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x70000"
+      },
+      {
+       "label": "littlefs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x3c0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0xe0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x70000"
+      },
+      {
+       "label": "littlefs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x430000",
+       "size": "0x70000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "roro9stack-v0.36.0-factory.bin",
+   "size": 3052848,
+   "sha256": "3a7b12fe30087e80e15db3c70759529e28f34e78ec8a20b0d1c9076fe346d666",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x340000",
+     "size": "0x330000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2987328,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "v0.36.0",
+     "project_name": "roro9stack",
+     "idf_ver": "v6.1.1"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x2d9530",
+    "app_slot": "0x2e0000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x350000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x2e0000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x630000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x2e0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x2e0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin",
+   "size": 2690480,
+   "sha256": "7bb1532427c875445b16186b6139afa371f67ddbdc83ae5bfe4a9089c7883b74",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x4000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xd000",
+     "size": "0x2000"
+    },
+    {
+     "label": "phy_init",
+     "type": "data",
+     "subtype": "phy",
+     "offset": "0xf000",
+     "size": "0x1000"
+    },
+    {
+     "label": "factory",
+     "type": "app",
+     "subtype": "factory",
+     "offset": "0x10000",
+     "size": "0x400000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2624960,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "ADV-V0.2-5-g452db44",
+     "project_name": "cardputer-adv",
+     "idf_ver": "v5.4.2"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x280db0",
+    "app_slot": "0x290000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x290000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x290000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x290000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x290000"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

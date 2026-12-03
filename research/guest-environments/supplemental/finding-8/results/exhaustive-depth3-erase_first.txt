@@ -1,0 +1,3 @@
+== exhaustive (all outcomes), bitline-units config, depth=3
+erase_first                nodes= 307950  391.3s safety=clean | owner-stops(STUCK)=19053 converged=671542
+   stops: STUCK:wait:no-blank-record-slot=19053

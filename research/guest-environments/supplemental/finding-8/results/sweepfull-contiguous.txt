@@ -1,0 +1,9 @@
+== sweep, all outcomes by invariant family (depth=2)
+model, recs contiguous at 0x7F0000 | block=64K | none         nodes=24790 15s | INV2=216, INV2m=930 | STUCK=10892
+model, recs contiguous at 0x7F0000 | block=64K | erase_first  nodes=21155 12s | INV2=216, INV2m=930 | STUCK=9184
+model, recs contiguous at 0x7F0000 | block=1024K | none         nodes=24842 22s | INV2=216, INV2m=930, INV3=4660 | STUCK=13272
+model, recs contiguous at 0x7F0000 | block=1024K | erase_first  nodes=21155 15s | INV2=216, INV2m=930 | STUCK=10360
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=64K | none         nodes=24790 15s | INV2=216, INV2m=930 | STUCK=10892
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=64K | erase_first  nodes=21155 12s | INV2=216, INV2m=930 | STUCK=9184
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=1024K | none         nodes=24790 15s | INV2=216, INV2m=930 | STUCK=10892
+real table: slot 0x350000, data spiffs head 0x2E0000, recs 0x730000 contiguous | block=1024K | erase_first  nodes=21155 12s | INV2=216, INV2m=930 | STUCK=9184

@@ -1,0 +1,36 @@
+== recorded storm seed=9 runs=20000 mitigation=erase_first: 26s
+   INV3:writes-of-A-only-in-an-unlisted-file=2, INV3:writes-of-A-only-in-unreadable-generation=1, INV3:writes-of-B-only-in-an-unlisted-file=1, ok=14769, stop:refused:no-sd=2439, stop:refused:target-unavailable=2788
+run 5637: INV3:writes-of-A-only-in-an-unlisted-file replay=ok faults 8->4 steps 12->6 {'faults': 4, 'leak_read': False, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> session completes
+       reset=L res={} intent=A -> cut gc-lra4 torn-prim0:preprog
+       reset=O res={} intent=A -> cut erase-lra7 crash-before
+       reset=O res={} intent=A -> cut scrub-lra5 torn-prim0:overerase +rot ('g', 'A0')
+       reset=L res={} intent=A -> cut gc-lra7 torn-prim0:preprog +sd-revert-last
+       reset=L res={} intent=A -> session completes
+run 6636: INV3:writes-of-B-only-in-an-unlisted-file replay=ok faults 4->4 steps 7->6 {'faults': 4, 'leak_read': False, 'overerase': 0, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       A used, res={}
+       reset=L res={} intent=B -> session completes
+       reset=L res={} intent=B -> cut erase-lra4 torn-prim0:preprog
+       reset=O res={} intent=B -> cut scrub-lra8 crash-before +rot ('g', 'B0')
+       reset=L res={} intent=B -> cut gc-lra4 torn-prim0:preprog +sd-revert-last
+       reset=L res={} intent=B -> cut erase-lra0 crash-before
+run 17365: INV3:writes-of-A-only-in-an-unlisted-file replay=ok faults 7->3 steps 11->7 {'faults': 3, 'leak_read': False, 'overerase': 0, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> session completes
+       B used, res={}
+       reset=L res={} intent=A -> session completes
+       reset=L res={} intent=A -> cut s0:=A(magic FF) crash-before
+       reset=L res={} intent=A -> cut erase-lra0 crash-before +rot ('g', 'A0')
+       reset=O res={} intent=A -> cut gc-lra0 crash-before +sd-revert-last
+       reset=L res={} intent=A -> session completes
+run 18504: INV3:writes-of-A-only-in-unreadable-generation replay=ok faults 5->4 steps 8->6 {'faults': 4, 'leak_read': False, 'overerase': 1, 'rot': 1, 'sd_revert': 1, 'sd_absent': 0}
+       reset=L res={} intent=B -> session completes
+       reset=L res={} intent=A -> cut prog-lra5:STAGINGB->A torn-prim0:prefix
+       reset=O res={} intent=A -> cut erase-lra7 torn-prim0:preprog
+       reset=O res={} intent=A -> cut scrub-lra4 torn-prim0:preprog +rot ('g', 'A0')
+       reset=O res={} intent=A -> cut gc-lra7 torn-prim0:overerase +sd-revert-all
+       reset=O res={} intent=A -> session completes
+   classes (verdict, leak-read, overerase, rot, sd-revert, sd-absent): count
+   ('INV3:writes-of-A-only-in-an-unlisted-file', False, False, 1, 1, 0): 1
+   ('INV3:writes-of-A-only-in-an-unlisted-file', False, True, 1, 1, 0): 1
+   ('INV3:writes-of-A-only-in-unreadable-generation', False, True, 1, 1, 0): 1
+   ('INV3:writes-of-B-only-in-an-unlisted-file', False, False, 1, 1, 0): 1

@@ -1,0 +1,19 @@
+  451 holds            hidden-field         done   self.known
+  455 holds            oracle-call          blank  self.st.flash.pristine(rec_sector(self.pol, i)) [declared oracle]
+  461 reads_valid      hidden-field         done   self.known
+  467 is_blank         hidden-field         done   self.known
+  471 is_blank         oracle-call          blank  self.st.flash.pristine(rec_sector(self.pol, i)) [declared oracle]
+  475 gc_candidate     hidden-field         done   self.known
+  479 gc_candidate     oracle-call          blank  self.st.flash.pristine(rec_sector(self.pol, i)) [declared oracle]
+  496 scrub_others     hidden-field         done   ctx.known
+  519 collect          hidden-field         done   ctx.known
+  538 write_record     hidden-field         done   ctx.known
+  541 write_record     hidden-field         done   ctx.known
+  569 capture          hidden-field         prev   ctx.st.ver
+  599 source           oracle-call          unit   live(ctx.st.flash, ctx.res)
+  614 need_disable     fixed-threshold-read fault  fl.read(S0, 1, 1)
+  619 disabled_family  fixed-threshold-read fault  ctx.st.flash.read(S0, 1, 1) [declared oracle]
+  628 matches          fixed-threshold-read fault  fl.read(addr, len(want), 1) [declared oracle]
+  649 recover_blank    hidden-field         done   ctx.known
+  699 leave            oracle-call          unit   live(ctx.st.flash, ctx.res)
+  724 reverify         oracle-call          unit   live(fl, ctx.res)

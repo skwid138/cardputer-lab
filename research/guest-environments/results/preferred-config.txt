@@ -1,0 +1,84 @@
+== 0. preferred research configuration: P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid/records=copyx8/reserve=1/pick=next
+   8 automatic slots + 1 reserve, one 4 KiB sector each = 36 KiB
+== 1. modelled erase frequency (48 uninterrupted switches; not measured endurance)
+8, first blank (slot study as researched): erases/switch per sector 0:3.00 1:3.00 2:0.00 3:0.00 4:0.00 5:0.00 6:0.00 7:0.00; hottest 3.00 (~33,333 switches to 100,000 cycles)
+8, rotation: erases/switch per sector 0:0.75 1:0.75 2:0.75 3:0.75 4:0.75 5:0.75 6:0.75 7:0.75; hottest 0.75 (~133,333 switches to 100,000 cycles)
+8 + 1 reserve, first blank: erases/switch per sector 0:3.00 1:3.00 2:0.00 3:0.00 4:0.00 5:0.00 6:0.00 7:0.00 8:0.00; hottest 3.00 (~33,333 switches to 100,000 cycles)
+8 + 1 reserve, rotation (preferred): erases/switch per sector 0:0.75 1:0.75 2:0.75 3:0.75 4:0.75 5:0.75 6:0.75 7:0.75 8:0.00; hottest 0.75 (~133,333 switches to 100,000 cycles)
+   other flash writes per switch in the model (outside the record store): body0=1.00, body1=1.00, data=1.00, erase-s0=1.00, magic=2.00, nvs=1.00, s0=1.00, sd-commit=0.98, sd-file=0.98
+   recovery after one interruption (conservative), worst case: sessions=1, record erases=7, record programs=3, flash ops=18; stops: none
+   worst cleanup before a stop (after S-2 torn copies, one uninterrupted session): enabled, record erases=8 (reserve 0), record programs=1
+== 2. exhaustive safety from the initial state (no owner checkpoint is reachable below 7 faults)
+preferred | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid/records=copyx8/reserve=1/pick=next depth=6: nodes=270446
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: none
+preferred, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/reserve=1/pick=next depth=5: nodes=571791
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: none
+== 3. random fault storms: 100k runs, <=12 faults, 4 intents, seed=7, conservative
+preferred, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/reserve=1/pick=next: ok=80563, stop:refused:no-sd=10067, stop:refused:target-unavailable=9370
+== 4. the same rules where owner checkpoints are reachable: S + 1 reserve, rotation, conservative
+2 + 1 reserve, rotation, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx2/reserve=1/pick=next depth=4: nodes=332314
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: STUCK:wait:no-blank-record-slot=49644, owner-checkpoint=277222
+   first unresolved stop: 2 faults (STUCK:wait:no-blank-record-slot; nodes=1225)
+3 + 1 reserve, rotation, conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3/reserve=1/pick=next depth=4: nodes=218677
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: STUCK:wait:no-blank-record-slot=12360, owner-checkpoint=102167
+   first unresolved stop: 3 faults (STUCK:wait:no-blank-record-slot; nodes=10008)
+== 5. initiation: S-1 torn copies fill the ordinary slots (enable pending)
+   store Ruuuuuuu. (R solid, u torn but reads valid, . blank; last = reserve)
+   automatic session (every torn record reads valid, the enable reads pending): wait:no-blank-record-slot, 0 flash ops, state unchanged=True
+   every later boot from the stopped state (all resets, all reads) checked: no violation
+   owner-confirmed session: enabled; ops: erase-lra8 prog-lra8:ACTIVEB-> gc-lra0 gc-lra1 gc-lra2 gc-lra3 gc-lra4 gc-lra5 gc-lra6 gc-lra7 magic:=E9
+   after it: store ........R, stable=True
+   over every read of the stopped store, automatic then owner: enabled=127, stable=128, wait -> owner enabled=1
+== 6. an interrupted reserve write: every crash point and torn outcome of that owner session
+   (torn record erases modelled; torn#0 of a program reads invalid, torn#1 reads either way)
+   ops[0] erase-lra8 crash-before: store Ruuuuuuu.; every boot safe; worst reads: automatic stop; the owner may confirm again (enabled)
+   ops[0] erase-lra8 torn#0: store Ruuuuuuu.; every boot safe; worst reads: automatic stop; the owner may confirm again (enabled)
+   ops[1] prog-lra8:ACTIVEB-> crash-before: store Ruuuuuuu.; every boot safe; worst reads: automatic stop; the owner may confirm again (enabled)
+   ops[1] prog-lra8:ACTIVEB-> torn#0: store Ruuuuuuu.; every boot safe; worst reads: automatic stop; the owner may confirm again (enabled)
+   ops[1] prog-lra8:ACTIVEB-> torn#1: store Ruuuuuuuu; every boot safe; worst reads: automatic stop; owner session also stops, writing nothing (0 ops): unresolved
+   ops[2] gc-lra0 crash-before: store RuuuuuuuR; every boot safe; worst reads: automatic stop; owner session also stops, writing nothing (0 ops): unresolved
+   ops[2] gc-lra0 torn#0: store uuuuuuuuR; every boot safe; worst reads: automatic stop; owner session also stops, writing nothing (0 ops): unresolved
+   ops[3] gc-lra1 crash-before: store .uuuuuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[3] gc-lra1 torn#0: store .uuuuuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[4] gc-lra2 crash-before: store ..uuuuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[4] gc-lra2 torn#0: store ..uuuuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[5] gc-lra3 crash-before: store ...uuuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[5] gc-lra3 torn#0: store ...uuuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[6] gc-lra4 crash-before: store ....uuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[6] gc-lra4 torn#0: store ....uuuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[7] gc-lra5 crash-before: store .....uuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[7] gc-lra5 torn#0: store .....uuuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[8] gc-lra6 crash-before: store ......uuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[8] gc-lra6 torn#0: store ......uuR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[9] gc-lra7 crash-before: store .......uR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[9] gc-lra7 torn#0: store .......uR; every boot safe; worst reads: automatic session continues (enabled)
+   ops[10] magic:=E9 crash-before: store ........R; every boot safe; worst reads: automatic session continues (enabled)
+   ops[10] magic:=E9 torn#0: store ........R; every boot safe; worst reads: automatic session continues (enabled)
+   ops[10] magic:=E9 torn#1: store ........R; every boot safe; worst reads: automatic session continues (enabled)
+out of the stopped store, any reset, 8 + 1 | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=reprogram_invalid/records=copyx8/reserve=1/pick=next depth=2: nodes=181936
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: STUCK:wait:no-blank-record-slot=1416, owner-checkpoint=16038
+out of the stopped store, any reset, 8 + 1 conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx8/reserve=1/pick=next depth=1: nodes=31734
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: STUCK:wait:no-blank-record-slot=108, owner-checkpoint=1981
+out of the stopped store, any reset, 2 + 1 conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx2/reserve=1/pick=next depth=3: nodes=124748
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: STUCK:wait:no-blank-record-slot=19166, owner-checkpoint=110532
+out of the stopped store, any reset, 3 + 1 conservative | P/kb=stock/res=0G/weak=0/nb=2/unst=1/mut=-/faults=gen_rot1,erase_torn,reprogram_invalid/records=copyx3/reserve=1/pick=next depth=3: nodes=211034
+   safety violations: none
+   unresolved stops (STUCK) and owner checkpoints: STUCK:wait:no-blank-record-slot=25368, owner-checkpoint=147803
+== 7. re-arming: the reserve holds the record until the next completed record program
+   next switch to A: switched; first ops: erase-lra0 prog-lra0:LEAVINGB->A gc-lra8; store after ..R......
+   a storm in that window: 8 torn records that read valid -> store uuuuuuuuR; worst reads: automatic stop; owner session also stops, writing nothing (0 ops): unresolved; every later boot: no violation
+   2 + 1: from the recovered state (record in the reserve), first unresolved stop: 2 faults (STUCK:wait:no-blank-record-slot; nodes=287)
+   3 + 1: from the recovered state (record in the reserve), first unresolved stop: 3 faults (STUCK:wait:no-blank-record-slot; nodes=1841)
+== 8. no usable reserve left: S + V - 1 faults
+   7 torn copies + a torn reserve copy that reads valid: store Ruuuuuuuu
+   automatic: wait:no-blank-record-slot (0 ops); owner: wait:no-blank-record-slot (0 ops); every later boot: no violation
+   over every read: enabled=254, stable=256, wait -> owner enabled=1, wait -> owner wait:no-blank-record-slot=1
+== 9. livelock (power cut after every k ops; sessions to converge, None = never), nb=2
+preferred: k=4:None k=6:5 k=8:3 k=12:2 k=16:2 k=24:1

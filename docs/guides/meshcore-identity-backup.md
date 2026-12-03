@@ -2,7 +2,7 @@
 
 > **Status:**
 > - **L1 (read, MAC capture, security check) and L2 (offline verification) are validated** on the lab device (2026-11-30).
-> - **Restores have not yet been run as written.** The full-image rollback is exercised in the migration rehearsal (#5).
+> - **R1 (full restore) is validated once** on the lab device (2026-12-02, migration rehearsal Stage 7): behind `rgate`, the device became byte-identical to the backup, and the restored identity passed the [verification checklist](#verification-checklist-after-any-restore-or-migration) with the peer node ([record](../research/m5launcher-rehearsal-attempt-2.md)). R2 and R3 have not been run.
 >
 > Steps that read the device are non-destructive. Steps that **write** to the device are marked **WRITE** and need an explicit owner decision every time.
 
@@ -323,7 +323,7 @@ rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0
 rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
 ```
 
-**R3: into an M5Launcher layout.** Superseded by the [M5Launcher migration guide](m5launcher-migration.md): the identity is repacked into a dedicated 0x70000 `mcdata` partition with Espressif's `spiffsgen.py`, then written behind `pgate`. **Not yet run on hardware.**
+**R3: into an M5Launcher layout.** Superseded by the [M5Launcher migration guide](m5launcher-migration.md): the identity is repacked into a dedicated 0x70000 `mcdata` partition with Espressif's `spiffsgen.py`, then written behind `pgate`. **Rehearsed with a disposable identity** (migration guide Stage 6, 2026-12-02); not yet run with the real identity.
 
 **After any restore:**
 - esptool v5 verifies every write automatically [V] [9].

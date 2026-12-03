@@ -1,0 +1,17 @@
+# python 3.15.2; argv: exh --cfg 4+0 --depth 4 --faults recs-w1 --only 2txn,F1+2txn,tomb+2txn,epoch+2txn,uepoch+2txn,firm-same+2txn,G1c+premB2
+== exhaustive DFS, cfg=4+0, depth=4, faults=recs-w1  [model]
+2txn | S=4+0/pick=next/blank=ff/disable=oracle/skip=oracle/faults=recs-w1/rec_erase=weak1/reads=corr/rec_chunk=64 | depth=4 nodes=108906 time=89s
+   safety: clean; STUCK=13930; owner-checkpoint=0; converged=319439; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=13930, converged=319439
+   max work in one boot: 14 erases + 14 prog txns (9 record erases) -> <= 7.0 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 3 prog txns -> <= 2.5 s, status wait-sd
+F1+2txn | S=4+0/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=recs-w1/rec_erase=weak1/reads=corr/rec_chunk=64 | depth=4 nodes=58599 time=43s
+   safety: clean; STUCK=6208; owner-checkpoint=0; converged=140812; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=6208, converged=140812
+   max work in one boot: 14 erases + 14 prog txns (9 record erases) -> <= 7.0 s at max timings, status switched
+   max work in one boot ending in a stop: 5 erases + 3 prog txns -> <= 2.5 s, status wait-sd
+tomb+2txn | S=4+0/pick=next/blank=tomb/disable=oracle/skip=oracle/faults=recs-w1/rec_erase=weak1/reads=corr/rec_chunk=64 | depth=4 nodes=92090 time=77s
+   safety: clean; STUCK=3998; owner-checkpoint=0; converged=225308; safe-stops=0
+   outcomes: STUCK:wait:no-blank-record-slot=3998, converged=225308
+   max work in one boot: 8 erases + 26 prog txns (3 record erases) -> <= 4.1 s at max timings, status switched
+   max work in one boot ending in a stop: 1 erases + 11 prog txns -> <= 0.5 s, status wait-sd

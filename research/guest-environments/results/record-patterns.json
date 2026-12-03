@@ -1,0 +1,111 @@
+{
+ "version": 1,
+ "description": "Record-slot erases per uninterrupted A<->B switch, one period of the steady cycle [model]. Row = one switch; column k = record slot k; with a reserve, the last column is the reserve slot. Statements about the byte harness, not about silicon.",
+ "provenance": {
+  "date": "2026-12-02",
+  "harness": "research/guest-environments/harness/system.py (PR #36) SHA-256 3b3470f16a341dce52894da9669803fcf13c00e25e539e1d075f2cc63322aec0, at commit 2d4d8461670f9522a0cfd6b3c6d63f82988af8c6",
+  "dedup": "F1 + dedup rows: the same file plus supplemental/f1-dedup/system.patch (mutant f1_dedup)",
+  "method": "record_costs.measure(): 48 uninterrupted switches A<->B from the initial state, a guest run between switches; erases landing on record sectors per switch",
+  "generator": "research/guest-environments/supplemental/f1-dedup/record_patterns.py (PR #36)",
+  "python": "CPython 3.15.2, standard library only; deterministic"
+ },
+ "candidates": [
+  {
+   "key": "g1c-8+1-published",
+   "label": "G1c 8 + 1 as published (cleanup on true slot contents; premise B)",
+   "slots": 8,
+   "reserve": 1,
+   "pick": "next",
+   "policy": "S=8+1/pick=next/blank=oracle/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128",
+   "erases_per_switch": 6.0,
+   "hottest_slot_per_switch": 0.75,
+   "program_txns_per_switch": 3.0,
+   "period": [
+    [1, 2, 2, 1, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 1, 0, 0],
+    [2, 1, 0, 0, 0, 0, 1, 2, 0],
+    [0, 1, 2, 2, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 1, 2, 2, 1, 0],
+    [2, 2, 1, 0, 0, 0, 0, 1, 0],
+    [0, 0, 1, 2, 2, 1, 0, 0, 0],
+    [1, 0, 0, 0, 0, 1, 2, 2, 0]
+   ]
+  },
+  {
+   "key": "g1c-8+1-f1",
+   "label": "G1c 8 + 1 + F1 (scrub-all)",
+   "slots": 8,
+   "reserve": 1,
+   "pick": "next",
+   "policy": "S=8+1/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128",
+   "erases_per_switch": 14.0,
+   "hottest_slot_per_switch": 1.625,
+   "program_txns_per_switch": 3.0,
+   "period": [
+    [1, 3, 3, 2, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 3, 3, 2, 1, 1],
+    [3, 2, 1, 1, 1, 1, 1, 3, 1],
+    [1, 1, 3, 3, 2, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 3, 3, 2, 1],
+    [3, 3, 2, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 3, 3, 2, 1, 1, 1],
+    [2, 1, 1, 1, 1, 1, 3, 3, 1]
+   ]
+  },
+  {
+   "key": "g1c-8+1-f1-dedup",
+   "label": "G1c 8 + 1 + F1 + dedup",
+   "slots": 8,
+   "reserve": 1,
+   "pick": "next",
+   "policy": "S=8+1/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/mut=f1_dedup",
+   "erases_per_switch": 11.0,
+   "hottest_slot_per_switch": 1.25,
+   "program_txns_per_switch": 3.0,
+   "period": [
+    [1, 2, 2, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 2, 2, 1, 1, 1],
+    [2, 1, 1, 1, 1, 1, 1, 2, 1],
+    [1, 1, 2, 2, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 2, 2, 1, 1],
+    [2, 2, 1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 2, 2, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 1, 2, 2, 1]
+   ]
+  },
+  {
+   "key": "g1c-4+1-f1",
+   "label": "G1c 4 + 1 + F1 (scrub-all)",
+   "slots": 4,
+   "reserve": 1,
+   "pick": "next",
+   "policy": "S=4+1/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128",
+   "erases_per_switch": 10.0,
+   "hottest_slot_per_switch": 2.25,
+   "program_txns_per_switch": 3.0,
+   "period": [
+    [1, 3, 3, 2, 1],
+    [3, 3, 2, 1, 1],
+    [3, 2, 1, 3, 1],
+    [2, 1, 3, 3, 1]
+   ]
+  },
+  {
+   "key": "g1c-4+1-f1-dedup",
+   "label": "G1c 4 + 1 + F1 + dedup",
+   "slots": 4,
+   "reserve": 1,
+   "pick": "next",
+   "policy": "S=4+1/pick=next/blank=scrub-all/disable=oracle/skip=oracle/faults=abstract/rec_erase=weak2/reads=corr/rec_chunk=128/mut=f1_dedup",
+   "erases_per_switch": 7.0,
+   "hottest_slot_per_switch": 1.5,
+   "program_txns_per_switch": 3.0,
+   "period": [
+    [1, 2, 2, 1, 1],
+    [2, 2, 1, 1, 1],
+    [2, 1, 1, 2, 1],
+    [1, 1, 2, 2, 1]
+   ]
+  }
+ ]
+}
