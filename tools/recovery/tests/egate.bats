@@ -1,0 +1,487 @@
+#!/usr/bin/env bats
+# egate, the one-time erase gate for reclaimed flash, and echeck, its read-only post-erase
+# check (#50, owner decision B6). esptool and cardlab are stubs; jq, realpath and shasum are
+# real. The region rules themselves (reclaimed ranges, boundaries, post-erase bytes) are
+# cardlab's and are tested in tools/cardlab/tests/test_reclaim.py, which also runs egate and
+# echeck end to end with the real cardlab; these tests pin the gate around them. Fake values.
+
+LIB="$BATS_TEST_DIRNAME/../recovery.sh"
+FAKE_MAC="02:00:00:00:00:01"
+OTHER_MAC="02:00:00:00:00:02"
+SECURITY_DISABLED=$'Secure Boot: Disabled\nFlash Encryption: Disabled'
+GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs"}]}}'
+
+# A report as cardlab region plan/verify-erase prints it: [OFFSET [LENGTH [SOURCE_SHA]]].
+plan_json() {
+  local off="${1:-0x730000}" len="${2:-0xd0000}" src="${3:-$SRC_SHA}"
+  printf '{"version": 1, "passed": true, "source": {"sha256": "%s"}, "preerase": {"sha256": "%s"}, "reclaimed": [{"offset": "0x730000", "length": "0x70000", "source": "spiffs", "destination": "guest spiffs"}, {"offset": "0x7a0000", "length": "0x60000", "source": "spiffs", "destination": "unallocated"}], "erase": {"ranges": [{"offset": "%s", "length": "%s", "end": "0x800000", "last": "0x7fffff"}], "bytes": 851968}}\n' \
+    "$src" "$PRE_SHA" "$off" "$len"
+}
+
+setup() {
+  # shellcheck source=../recovery.sh
+  source "$LIB"
+  CALLS="$BATS_TEST_TMPDIR/calls.log"
+  : >"$CALLS"
+  BK="$BATS_TEST_TMPDIR/bk"
+  B="$BK/p1"
+  IMG="$B/flash.bin"
+  P="$BK/erase"
+  mkdir -m 700 "$BK" "$B" "$P"
+  printf '%s\n' "$FAKE_MAC" >"$B/mac.txt"
+  dd if=/dev/zero of="$IMG" bs=1048576 count=8 2>/dev/null
+  : >"$B/SHA256SUMS"
+  cp "$IMG" "$P/flash-current.bin"
+  printf '\x01' | dd of="$P/flash-current.bin" bs=1 seek=4096 conv=notrunc 2>/dev/null
+  PRE_SHA="$(shasum -a 256 <"$P/flash-current.bin" | cut -d' ' -f1)"
+  SRC_SHA="$(shasum -a 256 <"$IMG" | cut -d' ' -f1)"
+  RPHASE=migration
+  cat >"$BK/recovery-session.json" <<JSON
+{"version": 1, "kind": "cardputer-lab recovery session", "created_utc": "20261203T000000Z",
+ "phase": "migration", "device_mac": "$FAKE_MAC", "backup_dir": "$(realpath "$B")",
+ "image": "$(realpath "$IMG")", "image_sha256": "$SRC_SHA", "layout": "standalone"}
+JSON
+  RESIDENT=mcdata
+  RESIDENTSIZE=0x70000
+  GUEST=spiffs
+  GUESTSIZE=0x70000
+  ERASEOFF=0x730000
+  ERASELEN=0xd0000
+  PORT=/dev/null
+  ESP_READ_MAC_OUT="MAC:                $FAKE_MAC"
+  export B P IMG BK RPHASE RESIDENT RESIDENTSIZE GUEST GUESTSIZE ERASEOFF ERASELEN PORT
+
+  esp() {
+    echo "esp $*" >>"$CALLS"
+    case "$1" in
+      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
+      get-security-info) printf '%s\n' "${ESP_SECURITY_OUT-$SECURITY_DISABLED}" ;;
+      verify-flash)
+        [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
+        return "${ESP_VERIFY_RC:-0}"
+        ;;
+      erase-region) echo "ERASED $2 $3" ;;
+    esac
+  }
+  cardlab() {
+    echo "cardlab $*" >>"$CALLS"
+    case "$1 $2" in
+      "image verify") echo "$GOOD_VERIFY"; return "${CARDLAB_VERIFY_RC:-0}" ;;
+      "region plan") printf '%s\n' "${PLAN_JSON-$(plan_json)}"; return "${PLAN_RC:-0}" ;;
+      "region verify-erase") printf '%s\n' "${CHECK_JSON-$(plan_json)}"; return "${CHECK_RC:-0}" ;;
+    esac
+  }
+}
+
+erase() { egate && esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")"; }
+refute_erased() { ! grep -q 'erase-region' "$CALLS"; }
+refute_device() { ! grep -q '^esp ' "$CALLS"; }
+refute_range() { [ ! -e "$P/erase-offset.txt" ] && [ ! -e "$P/erase-length.txt" ]; }
+
+# --- egate ---
+
+@test "egate: erases exactly the planned range when every condition holds" {
+  run erase
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"egate: erasing 0x730000-0x7fffff (0xd0000 bytes): spiffs to guest spiffs, spiffs to unallocated"* ]]
+  [[ "$output" == *"EGATE-OK erase 0x730000 length 0xd0000"* ]]
+  grep -qx "esp erase-region 0x730000 0xd0000" "$CALLS"
+  [ "$(cat "$P/erase-offset.txt")" = 0x730000 ]
+  [ "$(cat "$P/erase-length.txt")" = 0xd0000 ]
+}
+
+@test "egate: plans on the bound image and the safety read with exactly the stated roles" {
+  run egate
+  [ "$status" -eq 0 ]
+  grep -qx "cardlab region plan $IMG $P/flash-current.bin --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000" "$CALLS"
+  # The plan runs before the device is touched.
+  [ "$(grep -n '' "$CALLS" | grep -m1 'region plan' | cut -d: -f1)" -lt "$(grep -n '' "$CALLS" | grep -m1 '^[0-9]*:esp ' | cut -d: -f1)" ]
+}
+
+@test "egate: a plan that fails or cannot run blocks the erase before the device is touched" {
+  for rc in 1 2; do
+    PLAN_RC=$rc
+    : >"$CALLS"
+    run erase
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"see $P/erase-plan.log"* ]]
+    refute_erased
+    refute_device
+    refute_range
+  done
+}
+
+@test "egate: a plan report that did not pass blocks the erase, whatever cardlab returned" {
+  PLAN_JSON="$(plan_json | jq -c '.passed = false')"
+  run erase
+  [ "$status" -ne 0 ]
+  refute_erased
+  refute_device
+  refute_range
+}
+
+@test "egate: a planned range other than exactly ERASEOFF and ERASELEN blocks the erase" {
+  local json
+  for json in "$(plan_json 0x740000)" "$(plan_json 0x730000 0xc0000)" \
+    "$(plan_json | jq -c '.erase.ranges += [{"offset": "0x7f0000", "length": "0x10000"}]')" \
+    "$(plan_json | jq -c '.erase.ranges = []')" "$(plan_json | jq -c 'del(.erase)')"; do
+    PLAN_JSON="$json"
+    : >"$CALLS"
+    run erase
+    [ "$status" -ne 0 ] || { echo "erased with: $json" >&2; return 1; }
+    [[ "$output" == *"not exactly one range at ERASEOFF of ERASELEN bytes"* ]]
+    refute_erased
+    refute_device
+    refute_range
+  done
+}
+
+@test "egate: ERASEOFF or ERASELEN not written as cardlab writes them blocks the erase" {
+  for case in 0x00730000 0X730000 7536640; do
+    ERASEOFF="$case"
+    : >"$CALLS"
+    run erase
+    [ "$status" -ne 0 ] || { echo "erased with ERASEOFF=$case" >&2; return 1; }
+    refute_erased
+  done
+  ERASEOFF=0x730000
+  ERASELEN=0xD0000
+  : >"$CALLS"
+  run erase
+  [ "$status" -ne 0 ]
+  refute_erased
+}
+
+@test "egate: a plan made on another source than the bound image blocks the erase" {
+  PLAN_JSON="$(plan_json 0x730000 0xd0000 "$(printf '%064d' 0)")"
+  run erase
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not exactly one range"* ]]
+  refute_erased
+  refute_device
+}
+
+@test "egate and echeck: every unset variable is refused by its own check, before anything runs" {
+  for var in B P IMG BK RPHASE RESIDENT RESIDENTSIZE GUEST GUESTSIZE ERASEOFF ERASELEN; do
+    : >"$CALLS"
+    run bash -c "source '$LIB'; unset $var; esp() { echo \"esp \$*\" >>'$CALLS'; }; cardlab() { echo cardlab >>'$CALLS'; }; (egate && esp erase-region 0x730000 0xd0000) || exit 1"
+    [ "$status" -eq 1 ] || { echo "egate accepted without $var" >&2; return 1; }
+    [[ "$output" == *"$var: parameter null or not set"* ]]
+    [ ! -s "$CALLS" ]
+  done
+  for var in P IMG RESIDENT RESIDENTSIZE GUEST GUESTSIZE; do
+    : >"$CALLS"
+    run bash -c "source '$LIB'; unset $var; cardlab() { echo cardlab >>'$CALLS'; }; (echeck '$P/flash-current.bin') || exit 1"
+    [ "$status" -eq 1 ] || { echo "echeck accepted without $var" >&2; return 1; }
+    [[ "$output" == *"$var: parameter null or not set"* ]]
+    [ ! -s "$CALLS" ]
+  done
+}
+
+@test "egate: every rollback condition of rgate still blocks the erase" {
+  local case
+  for case in no-mac-record short-read no-session other-source stale-phase other-device \
+    security-on read-mismatch backup-fails image-changes; do
+    rm -rf "$BATS_TEST_TMPDIR/saved" && cp -R "$BK" "$BATS_TEST_TMPDIR/saved"
+    (
+      case "$case" in
+        no-mac-record) rm "$B/mac.txt" ;;
+        short-read) head -c 4096 "$IMG" >"$P/flash-current.bin" ;;
+        no-session) rm "$BK/recovery-session.json" ;;
+        other-source) mkdir -m 700 "$BK/p0" && cp "$IMG" "$B/mac.txt" "$BK/p0/" && B="$BK/p0" && IMG="$B/flash.bin" ;;
+        stale-phase) RPHASE=daily ;;
+        other-device) ESP_READ_MAC_OUT="MAC:                $OTHER_MAC" ;;
+        security-on) ESP_SECURITY_OUT=$'Secure Boot: Enabled\nFlash Encryption: Disabled' ;;
+        read-mismatch) ESP_VERIFY_RC=1 ;;
+        backup-fails) CARDLAB_VERIFY_RC=1 ;;
+        image-changes) ESP_VERIFY_HOOK='printf x | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null' ;;
+      esac
+      # errexit does not apply inside a subshell tested with ||: every check exits itself.
+      : >"$CALLS"
+      run erase
+      [ "$status" -ne 0 ] || { echo "erased despite $case" >&2; exit 1; }
+      refute_erased || exit 1
+      refute_range || exit 1
+      case "$case" in
+        no-mac-record | short-read | no-session | other-source | stale-phase)
+          refute_device || exit 1
+          ! grep -q 'region plan' "$CALLS" || exit 1
+          ;;
+      esac
+      if [ "$case" = image-changes ]; then
+        [[ "$output" == *"is no longer the bound file with the bound SHA-256"* ]] || exit 1
+      fi
+    ) || { echo "failed: $case" >&2; return 1; }
+    rm -rf "$BK" && mv "$BATS_TEST_TMPDIR/saved" "$BK"
+  done
+}
+
+@test "egate: a pre-erase read changed during the device checks blocks the erase" {
+  # The verify-flash stub changes the read after the device has confirmed it.
+  ESP_VERIFY_HOOK='printf x | dd of="$P/flash-current.bin" bs=1 seek=8192 conv=notrunc 2>/dev/null'
+  run erase
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the pre-erase read changed after the plan; nothing was written"* ]]
+  refute_erased
+  refute_range
+}
+
+@test "egate: an earlier run's range never outlives a later failing run" {
+  run egate
+  [ "$status" -eq 0 ]
+  ESP_VERIFY_RC=1
+  : >"$CALLS"
+  run erase
+  [ "$status" -ne 0 ]
+  refute_erased
+  refute_range
+  kept="$(ls -d "$P/gate-history/"*-before-egate)"
+  [ "$(cat "$kept/erase-offset.txt")" = 0x730000 ]
+  [ "$(cat "$kept/erase-length.txt")" = 0xd0000 ]
+}
+
+@test "egate: evidence that cannot be set aside blocks the erase and drops an earlier range" {
+  run egate
+  [ "$status" -eq 0 ]
+  touch "$P/gate-history"
+  : >"$CALLS"
+  run erase
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing was written"* ]]
+  [ ! -s "$CALLS" ]
+  refute_range
+}
+
+@test "egate: a move failing partway drops both recorded values before anything runs" {
+  run egate
+  [ "$status" -eq 0 ]
+  mv() { # the move of erase-length.txt fails, after erase-offset.txt was set aside
+    case "$1" in
+      */erase-length.txt) return 1 ;;
+      *) command mv "$@" ;;
+    esac
+  }
+  : >"$CALLS"
+  run erase
+  unset -f mv
+  [ "$status" -ne 0 ]
+  [ ! -s "$CALLS" ]
+  refute_range
+}
+
+@test "egate: a second run keeps the first run's records byte for byte" {
+  run egate
+  [ "$status" -eq 0 ]
+  cp "$P/erase-plan.json" "$BATS_TEST_TMPDIR/first-plan.json"
+  PLAN_JSON="$(plan_json | jq -c '.run = 2')"
+  run egate
+  [ "$status" -eq 0 ]
+  kept="$(ls -d "$P/gate-history/"*-before-egate)"
+  cmp -s "$BATS_TEST_TMPDIR/first-plan.json" "$kept/erase-plan.json"
+  for f in erase-offset.txt erase-length.txt erase-plan.log session-now.json mac-now.txt \
+    backup-verify.json verify-current.log security-now.txt; do
+    [ -e "$kept/$f" ] || { echo "not kept: $f" >&2; return 1; }
+  done
+  grep -q '"run":2' "$P/erase-plan.json"
+}
+
+# --- echeck ---
+
+after_erase() {
+  run egate
+  [ "$status" -eq 0 ]
+  V="$BATS_TEST_TMPDIR/posterase"
+  mkdir -m 700 "$V"
+  cp "$P/flash-current.bin" "$V/flash-current.bin"
+  touch -t 209901010000 "$V/flash-current.bin" # read after the erase
+  : >"$CALLS"
+}
+
+@test "echeck: passes when the post-erase read is exactly the planned erase" {
+  after_erase
+  run echeck "$V/flash-current.bin"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged"* ]]
+  grep -qx "cardlab region verify-erase $IMG $P/flash-current.bin $V/flash-current.bin --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000" "$CALLS"
+  refute_device
+}
+
+@test "echeck: a post-erase read that is not exactly the planned erase fails" {
+  after_erase
+  for rc in 1 2; do
+    CHECK_RC=$rc
+    run echeck "$V/flash-current.bin"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"don't boot it"* ]]
+  done
+}
+
+@test "echeck: a check for another range, source or pre-erase read than egate planned fails" {
+  after_erase
+  local json
+  for json in "$(plan_json 0x740000)" "$(plan_json 0x730000 0xc0000)" \
+    "$(plan_json 0x730000 0xd0000 "$(printf '%064d' 0)")" \
+    "$(plan_json | jq -c '.preerase.sha256 = "'"$(printf '%064d' 1)"'"')" \
+    "$(plan_json | jq -c '.erase.ranges[0].last = "0x7ffffe"')"; do
+    CHECK_JSON="$json"
+    run echeck "$V/flash-current.bin"
+    [ "$status" -ne 0 ] || { echo "accepted: $json" >&2; return 1; }
+    [[ "$output" == *"not for the erase egate planned and recorded"* ]]
+  done
+}
+
+@test "echeck: recorded values changed after egate fail the check" {
+  after_erase
+  echo 0x740000 >"$P/erase-offset.txt"
+  touch -t 200001010000 "$P/erase-offset.txt"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not for the erase egate planned and recorded"* ]]
+  echo 0x730000 >"$P/erase-offset.txt"
+  echo 0xc0000 >"$P/erase-length.txt"
+  touch -t 200001010000 "$P/erase-offset.txt"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not for the erase egate planned and recorded"* ]]
+}
+
+@test "echeck: the pre-erase read, or a read older than the gate run, is not a post-erase read" {
+  after_erase
+  run echeck "$P/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be a new read"* ]]
+  touch -t 209901010000 "$P/flash-current.bin"
+  run echeck "$P/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be a new read"* ]]
+  touch -t 200001010000 "$V/flash-current.bin"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be a new read"* ]]
+  run echeck "$V/missing.bin"
+  [ "$status" -ne 0 ]
+  mkdir "$V/a-folder"
+  touch -t 209901010000 "$V/a-folder"
+  run echeck "$V/a-folder"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be a new read"* ]]
+  ! grep -q 'verify-erase' "$CALLS"
+}
+
+@test "echeck: after an egate run whose device checks failed, it fails" {
+  ESP_VERIFY_RC=1
+  run egate
+  [ "$status" -ne 0 ]
+  jq -e '.passed == true' "$P/erase-plan.json"
+  refute_range
+  cp "$P/flash-current.bin" "$BATS_TEST_TMPDIR/post.bin"
+  : >"$CALLS"
+  run echeck "$BATS_TEST_TMPDIR/post.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"holds no passed egate run"* ]]
+  ! grep -q 'verify-erase' "$CALLS"
+}
+
+@test "echeck: without a passed egate plan, or with a range file missing, it fails" {
+  run echeck "$P/flash-current.bin"
+  [ "$status" -ne 0 ]
+  after_erase
+  for f in erase-offset.txt erase-length.txt; do
+    mv "$P/$f" "$BATS_TEST_TMPDIR/$f"
+    run echeck "$V/flash-current.bin"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"holds no passed egate run"* ]]
+    mv "$BATS_TEST_TMPDIR/$f" "$P/$f"
+  done
+  jq -c '.passed = false' "$P/erase-plan.json" >"$P/plan.tmp" && mv "$P/plan.tmp" "$P/erase-plan.json"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"holds no passed egate run"* ]]
+  ! grep -q 'verify-erase' "$CALLS"
+}
+
+@test "echeck: a pre-erase read changed after egate planned the erase fails" {
+  after_erase
+  printf 'x' | dd of="$P/flash-current.bin" bs=1 seek=4096 conv=notrunc 2>/dev/null
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"changed after egate planned the erase"* ]]
+  ! grep -q 'verify-erase' "$CALLS"
+}
+
+@test "echeck: records that cannot be set aside block the check" {
+  after_erase
+  run echeck "$V/flash-current.bin"
+  [ "$status" -eq 0 ]
+  rm -rf "$P/gate-history"
+  touch "$P/gate-history"
+  : >"$CALLS"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing was written"* ]]
+  ! grep -q 'verify-erase' "$CALLS"
+}
+
+@test "echeck: a missing argument fails, and a second run keeps the first run's record" {
+  after_erase
+  run echeck
+  [ "$status" -ne 0 ]
+  run echeck "$V/flash-current.bin"
+  [ "$status" -eq 0 ]
+  cp "$P/erase-check.json" "$BATS_TEST_TMPDIR/first-check.json"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -eq 0 ]
+  cmp -s "$BATS_TEST_TMPDIR/first-check.json" "$P/gate-history/"*-before-echeck/erase-check.json
+  [ -e "$(ls -d "$P/gate-history/"*-before-echeck)/erase-check.log" ]
+}
+
+@test "egate: a new gate run sets aside echeck's records of the earlier erase" {
+  after_erase
+  run echeck "$V/flash-current.bin"
+  [ "$status" -eq 0 ]
+  run egate
+  [ "$status" -eq 0 ]
+  kept="$(ls -d "$P/gate-history/"*-before-egate | tail -1)"
+  [ -s "$kept/erase-check.json" ]
+  [ -e "$kept/erase-check.log" ]
+}
+
+# --- zsh, the owner's interactive shell ---
+
+@test "zsh: egate erases the planned range, echeck passes, and a wrong length erases nothing" {
+  if ! command -v zsh >/dev/null; then
+    [ -z "${REQUIRE_ZSH-}" ] || { echo "zsh is required in CI" >&2; return 1; }
+    skip "zsh not installed"
+  fi
+  plan_json >"$BATS_TEST_TMPDIR/plan.json"
+  cat >"$BATS_TEST_TMPDIR/egate.zsh" <<EOF
+source "$LIB"
+B="$B"; P="$P"; IMG="$IMG"; BK="$BK"; RPHASE=migration; PORT=/dev/null
+RESIDENT=mcdata; RESIDENTSIZE=0x70000; GUEST=spiffs; GUESTSIZE=0x70000; ERASEOFF=0x730000; ERASELEN=0xd0000
+esp() {
+  case "\$1" in
+    read-mac) print "MAC:                $FAKE_MAC" ;;
+    get-security-info) print 'Secure Boot: Disabled'; print 'Flash Encryption: Disabled' ;;
+    verify-flash) return 0 ;;
+    erase-region) print "ERASED \$2 \$3" ;;
+  esac
+}
+cardlab() {
+  case "\$1 \$2" in
+    "image verify") print '$GOOD_VERIFY' ;;
+    "region plan" | "region verify-erase") cat "$BATS_TEST_TMPDIR/plan.json" ;;
+  esac
+}
+egate && esp erase-region "\$(cat "\$P/erase-offset.txt")" "\$(cat "\$P/erase-length.txt")"
+cp "\$P/flash-current.bin" "$BATS_TEST_TMPDIR/post.bin" && touch -t 209901010000 "$BATS_TEST_TMPDIR/post.bin"
+echeck "$BATS_TEST_TMPDIR/post.bin"
+ERASELEN=0xc0000
+egate && esp erase-region "\$(cat "\$P/erase-offset.txt")" "\$(cat "\$P/erase-length.txt")"
+EOF
+  run zsh -f "$BATS_TEST_TMPDIR/egate.zsh"
+  [ "$(grep -c '^ERASED' <<<"$output")" = 1 ]
+  [[ "$output" == *"ERASED 0x730000 0xd0000"* ]]
+  [[ "$output" == *ECHECK-OK* ]]
+  [[ "$output" == *"not exactly one range at ERASEOFF of ERASELEN bytes"* ]]
+  [ ! -e "$P/erase-offset.txt" ]
+}

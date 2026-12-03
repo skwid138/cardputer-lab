@@ -30,6 +30,11 @@
 # Single app-slot writes (#48): fgate makes every rgate check, then checks one firmware
 # artifact against one app partition of the verified pre-write read (cardlab slot plan);
 # fcheck verifies the post-write read before anything boots.
+#
+# One-time sanitation of reclaimed flash (#50, B6): egate makes every rgate check, then plans
+# the erase of the flash the migration's layout reclaims (cardlab region plan, on the bound
+# standalone image and the verified pre-erase read) and records the one range the owner's
+# chained erase-region may use; echeck verifies the post-erase read before anything boots.
 
 CARDPUTER_FLASH_SIZE=8388608
 CARDPUTER_SPIFFS_OFFSET=0x670000
@@ -525,6 +530,103 @@ fcheck() {
     return 1
   fi
   echo "FCHECK-OK $SLOT holds the artifact; every other byte is unchanged"
+}
+
+# egate: the one-time erase gate for reclaimed flash (#50, owner decision B6). Erases the
+# flash the migration's new layout reclaims (the guest's new data partition and newly free
+# space that the standalone layout used for data), once, so it doesn't keep stale bytes of
+# the old node-data partition. It makes every rgate check: the rollback image IMG is the
+# standalone P1 that the recovery session binds for RPHASE, and $P/flash-current.bin is the
+# fresh, verified pre-erase read of the Launcher layout. Needs rgate's B, P, IMG, BK, RPHASE
+# and:
+#   RESIDENT RESIDENTSIZE  the resident data partition in the pre-erase read (mcdata, 0x70000)
+#   GUEST GUESTSIZE        the guest's new data partition, before its first use (spiffs, 0x70000)
+#   ERASEOFF ERASELEN      the one range the owner expects to erase, as cardlab writes it
+#                          (e.g. 0x730000 and 0xd0000)
+# cardlab region plan computes the reclaimed ranges on files only (IMG and the pre-erase
+# read): 4 KiB aligned, clear of the bootloader, the table and every retained partition, and
+# the guest holds no filesystem yet. The plan must be exactly one range, equal to ERASEOFF
+# and ERASELEN. After the device checks, the pre-erase read must still be the planned one.
+# Only then are $P/erase-offset.txt and $P/erase-length.txt written. The erase is:
+#   egate && esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")"
+# Never erase-flash, never --force. Then, before any boot and without resetting the device:
+# a new full read confirmed by verify-flash, and echeck on it. This removes stale data once;
+# it is not isolation between firmware.
+egate() {
+  : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" \
+    "${GUEST:?}" "${GUESTSIZE:?}" "${ERASEOFF:?}" "${ERASELEN:?}"
+  # As with fgate's offset: only this run's range may ever reach an erase.
+  if ! _keep_earlier egate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
+    backup-verify.json backup-verify.log session-now.json erase-plan.json erase-plan.log \
+    erase-offset.txt erase-length.txt erase-check.json erase-check.log; then
+    rm -f "$P/erase-offset.txt" "$P/erase-length.txt"
+    return 1
+  fi
+  _rollback_offline egate || return 1
+  if ! cardlab region plan "$IMG" "$P/flash-current.bin" --resident "$RESIDENT" \
+    --resident-size "$RESIDENTSIZE" --guest "$GUEST" --guest-size "$GUESTSIZE" \
+    >"$P/erase-plan.json" 2>"$P/erase-plan.log"; then
+    echo "egate: the layouts, the guest or the reclaimed ranges are not as required; see $P/erase-plan.log" >&2
+    return 1
+  fi
+  if ! jq -e --arg off "$ERASEOFF" --arg len "$ERASELEN" --arg sha "$(jq -r .image_sha256 "$P/session-now.json")" '
+      .passed == true and .source.sha256 == $sha and (.erase.ranges | length) == 1
+      and .erase.ranges[0].offset == $off and .erase.ranges[0].length == $len' \
+    "$P/erase-plan.json" >/dev/null 2>&1; then
+    echo "egate: the plan is not exactly one range at ERASEOFF of ERASELEN bytes (write them as cardlab does, e.g. 0x730000 and 0xd0000); see $P/erase-plan.json" >&2
+    return 1
+  fi
+  _rollback_device egate || return 1
+  if [ "$(_sha256_of "$P/flash-current.bin")" != "$(jq -r .preerase.sha256 "$P/erase-plan.json")" ]; then
+    echo "egate: the pre-erase read changed after the plan; nothing was written" >&2
+    return 1
+  fi
+  if ! jq -r '.erase.ranges[0].offset' "$P/erase-plan.json" >"$P/erase-offset.txt" ||
+    ! jq -r '.erase.ranges[0].length' "$P/erase-plan.json" >"$P/erase-length.txt"; then
+    rm -f "$P/erase-offset.txt" "$P/erase-length.txt"
+    return 1
+  fi
+  echo "egate: erasing $(jq -r '.erase.ranges[0] | "\(.offset)-\(.last) (\(.length) bytes)"' "$P/erase-plan.json"): $(jq -r '[.reclaimed[] | "\(.source) to \(.destination)"] | join(", ")' "$P/erase-plan.json")"
+  echo "EGATE-OK erase $(cat "$P/erase-offset.txt") length $(cat "$P/erase-length.txt")"
+}
+
+# echeck POSTREAD: the read-only check after an egate erase, before anything boots. POSTREAD
+# is a new full read taken after the erase (newer than egate's range record, not the
+# pre-erase read itself) and confirmed with verify-flash. Uses egate's variables. Passes only
+# when the pre-erase read egate planned on is unchanged, the check covers the very range egate
+# planned and recorded, that range is all 0xFF, and every other byte is unchanged.
+echeck() {
+  local post="${1:?usage: echeck POST_ERASE_READ}"
+  : "${P:?}" "${IMG:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" "${GUEST:?}" "${GUESTSIZE:?}"
+  _keep_earlier echeck erase-check.json erase-check.log || return 1
+  if [ ! -s "$P/erase-offset.txt" ] || [ ! -s "$P/erase-length.txt" ] ||
+    ! jq -e '.passed == true' "$P/erase-plan.json" >/dev/null 2>&1; then
+    echo "echeck: $P holds no passed egate run" >&2
+    return 1
+  fi
+  if [ "$(_sha256_of "$P/flash-current.bin")" != "$(jq -r .preerase.sha256 "$P/erase-plan.json")" ]; then
+    echo "echeck: $P/flash-current.bin changed after egate planned the erase" >&2
+    return 1
+  fi
+  if [ ! -f "$post" ] || [ "$post" -ef "$P/flash-current.bin" ] || ! [ "$post" -nt "$P/erase-offset.txt" ]; then
+    echo "echeck: $post must be a new read taken after the erase (not the pre-erase read)" >&2
+    return 1
+  fi
+  if ! cardlab region verify-erase "$IMG" "$P/flash-current.bin" "$post" --resident "$RESIDENT" \
+    --resident-size "$RESIDENTSIZE" --guest "$GUEST" --guest-size "$GUESTSIZE" \
+    >"$P/erase-check.json" 2>"$P/erase-check.log"; then
+    echo "echeck: the flash is not exactly the planned erase; don't boot it; see $P/erase-check.log" >&2
+    return 1
+  fi
+  if ! jq -e -s --arg off "$(cat "$P/erase-offset.txt")" --arg len "$(cat "$P/erase-length.txt")" '
+      .[0].erase == .[1].erase and .[0].source.sha256 == .[1].source.sha256
+      and .[0].preerase.sha256 == .[1].preerase.sha256
+      and .[1].erase.ranges[0].offset == $off and .[1].erase.ranges[0].length == $len' \
+    "$P/erase-plan.json" "$P/erase-check.json" >/dev/null 2>&1; then
+    echo "echeck: this check is not for the erase egate planned and recorded" >&2
+    return 1
+  fi
+  echo "ECHECK-OK $(cat "$P/erase-offset.txt") length $(cat "$P/erase-length.txt") is erased; every other byte is unchanged"
 }
 
 # r2check: preconditions for restoring only the SPIFFS partition (R2). Recomputes the

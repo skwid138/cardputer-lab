@@ -14,7 +14,10 @@ import base64
 import dataclasses
 import hashlib
 import json
+import os
 import random
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -642,3 +645,122 @@ def test_cli_usage_errors_exit_2(
         return
     code, _, text = run(capsys, *command, *roles)
     assert code == 2, text
+
+
+# --- the gate end to end: recovery.sh's egate and echeck with the real cardlab ---
+
+RECOVERY = Path(__file__).resolve().parents[2] / "recovery" / "recovery.sh"
+# Device commands are stubbed; the erase is simulated by moving the planned post-erase read
+# into place after egate, newer than egate's records (echeck refuses stale reads).
+GATE = """
+source "$RECOVERY" || exit 9
+cardlab() { "$PYTHON" -m cardlab "$@"; }
+esp() {
+  case "$1" in
+    read-mac) echo "MAC:                02:00:00:00:00:01" ;;
+    get-security-info) printf 'Secure Boot: Disabled\\nFlash Encryption: Disabled\\n' ;;
+    verify-flash) return 0 ;;
+    *) return 99 ;;
+  esac
+}
+egate || exit 1
+mv "$ERASED" "$POST" && touch -t 209901010000 "$POST" || exit 3
+echeck "$POST" || exit 2
+"""
+
+
+def gate_run(tmp_path: Path, source: bytes, preerase: bytes, post: bytes, **env: str) -> str:
+    """egate on PREERASE with SOURCE as the bound standalone rollback image (P1), then echeck
+    on POST, with the real cardlab and stubbed device commands."""
+    bk = tmp_path / "bk"
+    backup, work, read = bk / "p1", bk / "erase", bk / "posterase"
+    for folder in (bk, backup, work, read):
+        folder.mkdir(mode=0o700)
+    (backup / "flash.bin").write_bytes(source)
+    (backup / "mac.txt").write_text("02:00:00:00:00:01\n")
+    (backup / "SHA256SUMS").write_text(f"{sha(source)}  flash.bin\n")
+    session = {
+        "version": 1,
+        "kind": "cardputer-lab recovery session",
+        "created_utc": "20261203T000000Z",
+        "phase": "migration",
+        "device_mac": "02:00:00:00:00:01",
+        "backup_dir": str(backup.resolve()),
+        "image": str((backup / "flash.bin").resolve()),
+        "image_sha256": sha(source),
+        "layout": "standalone",
+    }
+    (bk / "recovery-session.json").write_text(json.dumps(session))
+    (work / "flash-current.bin").write_bytes(preerase)
+    (tmp_path / "erased.bin").write_bytes(post)
+    variables = {
+        "RECOVERY": str(RECOVERY),
+        "PYTHON": sys.executable,
+        "BK": str(bk),
+        "B": str(backup),
+        "IMG": str(backup / "flash.bin"),
+        "P": str(work),
+        "RPHASE": "migration",
+        "RESIDENT": "mcdata",
+        "RESIDENTSIZE": "0x70000",
+        "GUEST": "spiffs",
+        "GUESTSIZE": "0x70000",
+        "ERASEOFF": "0x730000",
+        "ERASELEN": "0xd0000",
+        "ERASED": str(tmp_path / "erased.bin"),
+        "POST": str(read / "flash-current.bin"),
+    }
+    variables.update(env)
+    proc = subprocess.run(
+        ["bash", "-c", GATE],
+        env=dict(os.environ, **variables),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return f"exit {proc.returncode}\n{proc.stdout}{proc.stderr}"
+
+
+def test_egate_and_echeck_pass_for_exactly_the_planned_erase(
+    tmp_path: Path, source: bytes, preerase: bytes
+) -> None:
+    out = gate_run(tmp_path, source, preerase, erased(preerase))
+    assert out.startswith("exit 0"), out
+    assert "erasing 0x730000-0x7fffff (0xd0000 bytes)" in out
+    assert "EGATE-OK erase 0x730000 length 0xd0000" in out
+    assert "ECHECK-OK" in out
+    work = tmp_path / "bk" / "erase"
+    assert (work / "erase-offset.txt").read_text() == "0x730000\n"
+    assert (work / "erase-length.txt").read_text() == "0xd0000\n"
+    assert FAKE_SECRET[:16].hex() not in out
+
+
+def test_echeck_refuses_an_erase_that_stopped_one_sector_short(
+    tmp_path: Path, source: bytes, preerase: bytes
+) -> None:
+    post = erased(preerase, [(RECLAIMED, RECLAIMED_END - SECTOR)])
+    out = gate_run(tmp_path, source, preerase, post)
+    assert out.startswith("exit 2"), out
+    assert "EGATE-OK" in out
+    assert "ECHECK-OK" not in out
+
+
+@pytest.mark.parametrize(
+    ("env", "guest_bytes"),
+    [
+        ({"ERASELEN": "0xc0000"}, None),
+        ({"ERASEOFF": "0x7a0000"}, None),
+        ({"GUESTSIZE": "0x60000"}, None),
+        ({}, littlefs_block(1) + littlefs_block(2)),
+    ],
+    ids=["other-length", "other-offset", "guest-size", "guest-used"],
+)
+def test_egate_refuses_before_recording_a_range(
+    tmp_path: Path, source: bytes, env: dict[str, str], guest_bytes: bytes | None
+) -> None:
+    preerase = preerase_image(source, guest_bytes=guest_bytes)
+    out = gate_run(tmp_path, source, preerase, erased(preerase), **env)
+    assert out.startswith("exit 1"), out
+    work = tmp_path / "bk" / "erase"
+    assert not (work / "erase-offset.txt").exists()
+    assert not (work / "erase-length.txt").exists()
