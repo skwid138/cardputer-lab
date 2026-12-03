@@ -63,9 +63,9 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
   - Partition Manager's screen alone is not proof.
 - **Keep MeshCore installed.** Never delete it, and never delete *all* apps.
 - **Never choose "Remove … data"** in Launcher. With no apps, or through that option, Launcher drops every data partition not named `spiffs`, including `mcdata`.
-- **Install only guests the [firmware catalog](../ecosystem/firmware-compatibility.md#guest-catalog-under-the-resident-layout) rates Safe or Conditional, at the version it lists, and follow its conditions.** An unlisted firmware or version is unassessed.
+- **Install only guests the [firmware catalog](../ecosystem/firmware-compatibility.md#at-a-glance) classes compatible, or compatible with conditions, at the exact asset and SHA-256 it lists, and keep their conditions.** Never install an incompatible or unassessed guest; an unlisted firmware, version or asset is unassessed.
   - **Never a guest that can reach `mcdata`** [V source, catalog]: one that mounts SPIFFS without a label (Marauder), writes filesystem images (arduino-esp32 3.3.2+ sends them to the first SPIFFS partition whatever the label), or rewrites the partition table (M5Apps).
-  - **BreezyBox formats `mcdata` if its own `spiffs` is missing.** While it is installed, never remove or rename `spiffs`.
+  - **Never BreezyBox (v1.4.1):** if its own `spiffs` is missing or won't mount and format, its fallback formats `mcdata`.
   - **Images that don't fit beside MeshCore** (Bruce 1.17, UIFlow2) always bring up the layout menu; Cancel it.
 - **Don't rely on Launcher's `/bkp` backups for `mcdata`.** Renamed partitions keep stale backup links, and `/bkp` has no integrity checks.
 - **Installing Launcher erases NVS.** BLE bonds are lost; re-pair the phone app afterwards.

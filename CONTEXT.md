@@ -45,6 +45,10 @@ _Avoid_: host, main app
 A firmware installed next to the resident in a Launcher app slot and swapped in and out from SD.
 _Avoid_: guest environment (the staged app-plus-data design in the B8 research), app (too vague)
 
+**Compatibility class**:
+How one exact guest release asset behaves beside the resident (compatible, compatible with conditions, incompatible or unassessed), always stated with how far it was validated; the firmware catalog defines both scales.
+_Avoid_: safe, unsafe (they hide what was checked)
+
 **Release binary**:
 A firmware file published by its upstream project, identified by version and digest.
 _Avoid_: firmware dump, a download of unknown origin (M5Burner/LauncherHub entries are sometimes dumps)
@@ -120,4 +124,5 @@ The proof that an identity survived a change: the node's public key is unchanged
 - **"Bruce's MeshCore"** referred to zbruceli MeshCore, which is unrelated to the **Bruce** firmware. Resolved: say **zbruceli MeshCore**.
 - **"backup"** was used for a **Flash image**, a **Config export**, and Launcher's `/bkp` partition copies. Resolved: always name which one.
 - **"companion"** meant two things: the MeshCore phone app/companion firmware (BLE link), and the charter's "infrastructure companion" (an offline homelab reference app). Resolved: say **MeshCore companion app**, or **infrastructure reference** for the lab app idea.
+- **"safe"** rated guests in the first catalog draft, but meant only "no mechanism found in source". Resolved: give the **Compatibility class** and its validation level.
 - **"spiffs"** is both a filesystem type and the default partition label; Launcher labels LittleFS partitions `spiffs` too. Resolved: say "label `spiffs`" or "SPIFFS filesystem" explicitly.
