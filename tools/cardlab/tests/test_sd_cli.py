@@ -26,6 +26,8 @@ from firmware_builders import (
 RESIDENT = merged_blob(app=app_blob(0xA00))
 GUEST = merged_blob()
 OTHER = merged_blob(app=app_blob(0x333))
+UNSAFE = merged_blob(app=app_blob(0x444))
+UNASSESSED = merged_blob(app=app_blob(0x555))
 PRIVATE_NAMES = ["wd-20261201-101010.csv", "my-private-notes.txt", "SPIFFS.spiffs.0.bin"]
 
 
@@ -46,7 +48,10 @@ def checks(report: dict[str, Any]) -> dict[str, bool]:
 def repo(tmp_path: Path) -> Path:
     guest = entry("guest", GUEST, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
     other = entry("other", OTHER, sd=False)  # catalogued, not wanted on the card
-    return write_manifest(tmp_path / "repo", manifest([guest, other], resident_blob=RESIDENT))
+    unsafe = entry("unsafe", UNSAFE, sd=False, verdict="unsafe")
+    unassessed = entry("unassessed", UNASSESSED, sd=False, verdict="unassessed")
+    guests = [guest, other, unsafe, unassessed]
+    return write_manifest(tmp_path / "repo", manifest(guests, resident_blob=RESIDENT))
 
 
 def put(root: Path, relative: str, data: bytes) -> Path:
@@ -302,14 +307,56 @@ def test_plan_on_a_full_card(
     assert code == 0
 
 
-def test_plan_can_name_entries_not_selected_for_the_card(
+@pytest.mark.parametrize(
+    ("ident", "blob", "reason"),
+    [
+        ("launcher", app_blob(0x900), "Launcher is flashed over USB"),
+        ("unsafe", UNSAFE, "its source assessment is unsafe"),
+        ("unassessed", UNASSESSED, "its source assessment is unassessed"),
+        ("other", OTHER, "sd = false in the manifest"),
+    ],
+)
+def test_plan_refuses_entries_that_must_not_go_on_the_card(
+    tmp_path: Path,
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    ident: str,
+    blob: bytes,
+    reason: str,
+) -> None:
+    """Review finding 2: named explicitly, these are blocked, never copied (cache or not)."""
+    root = card(tmp_path)
+    version = "v1.0"
+    cache = repo.parent.parent / "cache"
+    put(cache, f"{ident}/{version}/{ident}.bin", blob)
+    code, report, err = sd(capsys, repo, "plan", str(root), ident, "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {ident: "blocked"}
+    assert reason in report["actions"][0]["reason"]
+    assert checks(report)["selection_allowed"] is False
+    assert checks(report)["artifacts_available"] is True
+    assert f"BLOCKED /firmware/{ident}/{version}/{ident}.bin: {reason}" in err
+
+
+def test_a_refused_entry_already_on_the_card_is_still_refused(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = card(tmp_path)
-    cache = cache_with(repo, ("other", OTHER))
-    code, report, _ = sd(capsys, repo, "plan", str(root), "other", "--cache", str(cache))
+    put(root, "firmware/unsafe/v1.0/unsafe.bin", UNSAFE)  # copied there by hand, say
+    code, report, _ = sd(capsys, repo, "plan", str(root), "unsafe")
+    assert code == 1
+    assert actions(report) == {"unsafe": "blocked"}
+
+
+def test_default_plan_covers_only_entries_selected_for_the_card(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = card(tmp_path)
+    cache = cache_with(repo, ("other", OTHER), ("unsafe", UNSAFE))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
     assert code == 0
-    assert actions(report) == {"other": "copy"}
+    assert actions(report) == {"meshcore": "skip", "guest": "skip"}
+    assert checks(report)["selection_allowed"] is True
 
 
 @pytest.fixture

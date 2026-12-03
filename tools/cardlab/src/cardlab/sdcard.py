@@ -227,6 +227,19 @@ def status(root: Path, manifest: Manifest) -> dict[str, Any]:
     }
 
 
+def _refusal(manifest: Manifest, firmware: Firmware) -> str | None:
+    """Why a firmware must not go onto the card, whatever is cached: None when it may."""
+    role = manifest.role(firmware)
+    if role == "launcher":
+        return "Launcher is flashed over USB, never installed from the SD card"
+    verdict = firmware.assessment.verdict if firmware.assessment else None
+    if role == "guest" and verdict not in ("safe", "conditional"):
+        return f"its source assessment is {verdict}; only safe or conditional guests go on the card"
+    if not firmware.sd:
+        return "sd = false in the manifest; review it and set sd = true to plan it"
+    return None
+
+
 def free_space(root: Path) -> tuple[int, int]:
     """Free bytes for an unprivileged writer, and the allocation block size."""
     stats = os.statvfs(root)
@@ -252,12 +265,17 @@ def plan(
     actions: list[dict[str, Any]] = []
     copy_bytes = 0
     new_dirs: set[str] = set()
+    refused: list[str] = []
     for firmware in wanted:
         entry = by_key.get(firmware.key)
         state = entry["state"] if entry else "missing"
         path = "/" + firmware.sd_path
         action: dict[str, Any] = {"path": path, "id": firmware.id, "version": firmware.version}
-        if state == "verified":
+        if refusal := _refusal(manifest, firmware):
+            # Named explicitly or not, these are refused before anything about the card is.
+            action |= {"action": "blocked", "reason": refusal}
+            refused.append(path)
+        elif state == "verified":
             action |= {"action": "skip", "reason": "verified against the pinned SHA-256"}
         elif state in ("modified", "not-a-file", "ambiguous"):
             action |= {
@@ -293,9 +311,10 @@ def plan(
     ) + block * len(new_dirs)
     summary = _summary(inventory, library)
     conflicts = [a["path"] for a in actions if a["action"] == "conflict"]
-    blocked = [a["path"] for a in actions if a["action"] == "blocked"]
+    blocked = [a["path"] for a in actions if a["action"] == "blocked" and a["path"] not in refused]
     checks = [
         _check("no_conflicts", not conflicts, ", ".join(conflicts)),
+        _check("selection_allowed", not refused, ", ".join(refused)),
         _check("artifacts_available", not blocked, ", ".join(blocked)),
         _check("fits_free_space", needed <= free, f"needs about {needed} bytes, {free} free"),
     ]

@@ -163,6 +163,7 @@ uv run cardlab sd plan /path/to/staging bit-pirate
   - `copy`: from the cache, only if the cached file is verified;
   - `conflict`: a modified file, a non-file, an ambiguous name, or a file or symlink where a directory must be. Never overwritten or written through;
   - `blocked`: the artifact is missing from the cache or mismatched (`cardlab fw fetch` first).
+  - `blocked` (`selection_allowed` fails), checked before anything else: Launcher, which is flashed over USB; a guest whose verdict is `unsafe` or `unassessed`; an entry with `sd = false`, even when named. The manifest already refuses `sd = true` on such guests.
 
   It also estimates the space needed, rounding each file up to the filesystem's block size and adding a block per new directory, and compares it with the free space. **It never plans a delete.**
 - **Everything else is preserved and never opened:**
