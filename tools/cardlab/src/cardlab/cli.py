@@ -193,13 +193,47 @@ def _parser() -> argparse.ArgumentParser:
             "Report which regions differ. Passes only when both images pass verify on their "
             "own, are complete 8 MiB reads, have identical bootloader, partition table, apps "
             "and boot slot, and hold the same MeshCore identity. Messages, contacts and prefs "
-            "may differ."
+            "may differ.\n\n"
+            "For two reads of a Launcher layout, give the layout with --resident (and "
+            "--guest): both images are then verified with it, the guest is classified rather "
+            "than read as SPIFFS, MeshCore's files are compared in the resident only, and the "
+            "pass/fail conditions are listed as named checks. A boot-slot change still fails, "
+            "as its own check (boot_slot_identical)."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     compare.add_argument("first", type=Path)
     compare.add_argument("second", type=Path)
+    compare.add_argument(
+        "--resident",
+        type=_resident_label,
+        metavar="LABEL",
+        help="MeshCore's own data partition under Launcher (e.g. mcdata), as for verify",
+    )
+    compare.add_argument(
+        "--resident-size",
+        type=_size,
+        metavar="SIZE",
+        help="expected size of the resident partition, e.g. 0x70000 (needs --resident)",
+    )
+    compare.add_argument(
+        "--guest",
+        type=_label,
+        metavar="LABEL",
+        help="the guest's data partition (e.g. spiffs), as for verify (needs --resident)",
+    )
+    compare.add_argument(
+        "--guest-size",
+        type=_size,
+        metavar="SIZE",
+        help="expected size of the guest partition, e.g. 0x70000 (needs --guest)",
+    )
+    compare.add_argument(
+        "--guest-filesystem",
+        choices=["erased", "littlefs", "spiffs", "unformatted"],
+        help="what the guest partition must hold in both reads (needs --guest)",
+    )
 
     extract = _command(
         commands,
@@ -355,7 +389,31 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 deleted=args.deleted,
             )
         case ("image", "compare"):
-            return image.compare(_read(args.first), _read(args.second))
+            if args.resident is None:
+                for flag, value in (
+                    ("--resident-size", args.resident_size),
+                    ("--guest", args.guest),
+                ):
+                    if value is not None:
+                        raise _UsageError(f"{flag} needs --resident")
+            for flag, value in (
+                ("--guest-size", args.guest_size),
+                ("--guest-filesystem", args.guest_filesystem),
+            ):
+                if value is not None and args.guest is None:
+                    raise _UsageError(f"{flag} needs --guest")
+            if args.guest is not None and args.guest == args.resident:
+                raise _UsageError("--guest and --resident must name different partitions")
+            context = None
+            if args.resident is not None:
+                context = image.CompareContext(
+                    resident=args.resident,
+                    resident_size=args.resident_size,
+                    guest=args.guest,
+                    guest_size=args.guest_size,
+                    guest_filesystem=args.guest_filesystem,
+                )
+            return image.compare(_read(args.first), _read(args.second), context)
         case ("image", "extract-spiffs"):
             try:
                 report = transplant.extract(_read(args.image), args.partition, args.output)
