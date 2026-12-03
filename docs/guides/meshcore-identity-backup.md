@@ -2,7 +2,7 @@
 
 > **Status:**
 > - **L1 (read, MAC capture, security check) and L2 (offline verification) are validated** on the lab device (2026-11-30).
-> - **Restores have not yet been run as written.** The full-image rollback is exercised in the migration rehearsal (#5).
+> - **R1 (full restore) is validated** on the lab device (2026-12-02, migration rehearsal Stage 7): behind `rgate`, the device became byte-identical to the backup, and the restored identity passed the [verification checklist](#verification-checklist-after-any-restore-or-migration) with the peer node ([record](../research/m5launcher-rehearsal-attempt-2.md)). R2 and R3 have not been run.
 >
 > Steps that read the device are non-destructive. Steps that **write** to the device are marked **WRITE** and need an explicit owner decision every time.
 
