@@ -344,35 +344,52 @@ rbind() {
   echo "RBIND-OK phase $phase: $layout rollback image $(realpath "$IMG")"
 }
 
+# The checks every gate in front of a write to this device shares (rgate, fgate), split so a
+# gate can add its own offline checks before the device is touched. They use B, P, IMG, BK
+# and RPHASE; messages start with the gate's name.
+#
+# _rollback_offline GATE: the backup's MAC record, a complete safety read ($P/flash-current.bin)
+# and a recovery session binding exactly this source. Nothing touches the device.
+_rollback_offline() {
+  if [ ! -s "$B/mac.txt" ]; then
+    echo "$1: the backup has no MAC record ($B/mac.txt)" >&2
+    return 1
+  fi
+  if [ ! -f "$P/flash-current.bin" ] || [ "$(_file_size "$P/flash-current.bin")" != "$CARDPUTER_FLASH_SIZE" ]; then
+    echo "$1: the safety read is missing or not a complete 8 MiB image" >&2
+    return 1
+  fi
+  _session_check "$1" || return 1
+}
+
+# _rollback_device GATE: the connected device is the backup's, security is off, the safety
+# read equals its flash right now, and the bound rollback image still verifies with the
+# session's layout context.
+_rollback_device() {
+  macrec "$P/mac-now.txt" || return 1
+  if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
+    echo "$1: the connected device's MAC differs from the backup's" >&2
+    return 1
+  fi
+  security_ok "$P/security-now.txt" || return 1
+  if ! esp verify-flash 0x0 "$P/flash-current.bin" >"$P/verify-current.log" 2>&1; then
+    echo "$1: the safety read does not match the device's flash; take it again" >&2
+    return 1
+  fi
+  if ! _session_verify "$P/session-now.json" "$P/backup-verify.json" 2>"$P/backup-verify.log"; then
+    echo "$1: the backup image no longer verifies with the session's layout context; see $P/backup-verify.log" >&2
+    return 1
+  fi
+}
+
 # rgate: the restore gate. Needs B (backup dir), P (pre-restore dir), IMG (backup image),
 # BK (where the recovery session is) and RPHASE (the phase this operation belongs to).
 rgate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}"
   _keep_earlier rgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     backup-verify.json backup-verify.log session-now.json || return 1
-  if [ ! -s "$B/mac.txt" ]; then
-    echo "rgate: the backup has no MAC record ($B/mac.txt)" >&2
-    return 1
-  fi
-  if [ ! -f "$P/flash-current.bin" ] || [ "$(_file_size "$P/flash-current.bin")" != "$CARDPUTER_FLASH_SIZE" ]; then
-    echo "rgate: the safety read is missing or not a complete 8 MiB image" >&2
-    return 1
-  fi
-  _session_check rgate || return 1
-  macrec "$P/mac-now.txt" || return 1
-  if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
-    echo "rgate: the connected device's MAC differs from the backup's" >&2
-    return 1
-  fi
-  security_ok "$P/security-now.txt" || return 1
-  if ! esp verify-flash 0x0 "$P/flash-current.bin" >"$P/verify-current.log" 2>&1; then
-    echo "rgate: the safety read does not match the device's flash; take it again" >&2
-    return 1
-  fi
-  if ! _session_verify "$P/session-now.json" "$P/backup-verify.json" 2>"$P/backup-verify.log"; then
-    echo "rgate: the backup image no longer verifies with the session's layout context; see $P/backup-verify.log" >&2
-    return 1
-  fi
+  _rollback_offline rgate || return 1
+  _rollback_device rgate || return 1
   echo "rgate: rollback image $IMG, bound for phase $RPHASE ($(jq -r .layout "$P/session-now.json") layout)"
   echo GATE-OK
 }
