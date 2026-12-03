@@ -26,6 +26,7 @@ FLASH_SIZE = 8 * 1024 * 1024
 ESP32S3_CHIP_ID = 9
 _SUBTYPE_SPIFFS = 0x82
 _SUBTYPE_OTADATA = 0x00
+_OTADATA_MIN_SIZE = 0x2000  # two 4 KiB sectors, one esp_ota_select_entry_t each
 _SUBTYPE_FACTORY = 0x00
 _REGION_BOOTLOADER = (0x0, TABLE_OFFSET)
 _REGION_TABLE = (TABLE_OFFSET, TABLE_OFFSET + 0x1000)
@@ -412,7 +413,9 @@ def _verify_registry(
 @dataclass(frozen=True)
 class GuestExpectations:
     size: int | None = None
-    filesystem: str | None = None  # erased, littlefs, spiffs, unformatted or ambiguous
+    # erased, littlefs, spiffs or unformatted; "ambiguous" is what a read may *hold*, and as a
+    # requirement it matches nothing (owner decision A4).
+    filesystem: str | None = None
     sha256: str | None = None  # the guest's bytes when a later read must find them unchanged
 
 
@@ -467,7 +470,7 @@ def _verify_guest(
     checks.append(Check("guest_no_overlap", inside and not overlapping, detail))
     found = report["guest"]["filesystem"]
     if expected.filesystem is not None:
-        matches = found == expected.filesystem
+        matches = found == expected.filesystem and found != "ambiguous"
         checks.append(Check("guest_filesystem", matches, "" if matches else f"found {found}"))
     if expected.sha256 is not None:
         same = report["guest"]["sha256"] == expected.sha256
@@ -845,6 +848,9 @@ def _boots_expected_app(blob: bytes, table: PartitionTable | None, app: str) -> 
     otadata = [p for p in table.partitions if (p.type, p.subtype) == (0x01, _SUBTYPE_OTADATA)]
     if len(otadata) != 1:
         return Check(name, False, f"{len(otadata)} otadata partitions in b")
+    if otadata[0].size < _OTADATA_MIN_SIZE:
+        # The bootloader's read_otadata fails on it, and the device resets instead of booting.
+        return Check(name, False, "b's otadata partition is smaller than two 4 KiB sectors")
     selection = select_boot_slot(_slice(blob, otadata[0]), ota_slot_count=len(slots))
     if selection.valid_entries == 0 or selection.slot is None:
         return Check(name, False, "b's otadata has no valid entry, so it selects no app")

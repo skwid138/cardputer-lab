@@ -53,7 +53,7 @@ def select_boot_slot(otadata: bytes, *, ota_slot_count: int) -> OtaSelection:
     best = max(seq for seq, _ in valid)
     pending = any(state == PENDING_VERIFY for seq, state in valid if seq == best)
     return OtaSelection(
-        slot=(best - 1) % ota_slot_count,
+        slot=((best - 1) & _ERASED) % ota_slot_count,  # uint32_t arithmetic, as ESP-IDF
         sequence=best,
         valid_entries=len(valid),
         pending_verify=pending,

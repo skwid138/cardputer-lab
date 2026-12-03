@@ -325,6 +325,19 @@ def test_a_duplicated_app_label_selects_nothing(
     assert check_detail(report) == "2 partitions labelled bitpir in b"
 
 
+def test_an_otadata_partition_smaller_than_two_sectors_selects_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ESP-IDF's bootloader refuses such an otadata outright (read_otadata fails, then reset),
+    # even though its first entry would select bitpir here.
+    a = read(tmp_path, "a.bin", APP0_BOOTS)
+    b = read(tmp_path, "b.bin", (2, None))
+    with_table(b, rewritten(LAUNCHER_ENTRIES, "otadata", size=0x1000))
+    code, report, _ = compare(capsys, a, b, *expect("bitpir"))
+    assert code == 1
+    assert check_detail(report) == "b's otadata partition is smaller than two 4 KiB sectors"
+
+
 def test_an_unreadable_second_table_selects_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -389,3 +402,13 @@ def test_an_ambiguous_guest_is_reported_by_compare_and_fails_a_required_filesyst
     # Read-only: the ambiguity is left as it is, never resolved by writing anything.
     assert sorted(tmp_path.iterdir()) == sorted(before)
     assert all(path.read_bytes() == blob for path, blob in before.items())
+
+
+def test_the_library_never_accepts_ambiguous_as_a_required_filesystem(tmp_path: Path) -> None:
+    # The CLI's choices already exclude it; the library must not let it through either.
+    blob = launcher_read(tmp_path, "a.bin", guest=AMBIGUOUS_GUEST).read_bytes()
+    report = image.verify(
+        blob, image_name="a.bin", resident="mcdata", guest="spiffs", guest_filesystem="ambiguous"
+    )
+    assert report["guest"]["filesystem"] == "ambiguous"
+    assert [c["name"] for c in report["checks"] if not c["passed"]] == ["guest_filesystem"]

@@ -63,3 +63,10 @@ def test_a_selected_entry_pending_verification_is_flagged(
     selection = select_boot_slot(otadata(sequences, states=states), ota_slot_count=2)
     assert selection.slot == (max(sequences) - 1) % 2
     assert selection.pending_verify is pending
+
+
+@pytest.mark.parametrize(("slots", "expected"), [(2, 1), (3, 0), (5, 0), (6, 3)])
+def test_sequence_zero_wraps_as_the_bootloader_does(slots: int, expected: int) -> None:
+    # ESP-IDF computes (uint32_t)(seq - 1) % count, so seq 0 maps from 0xFFFFFFFF.
+    selection = select_boot_slot(otadata((0, None)), ota_slot_count=slots)
+    assert selection.slot == expected
