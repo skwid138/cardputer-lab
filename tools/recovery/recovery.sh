@@ -24,6 +24,10 @@
 # guards against operator mistakes (P0 selected while P1 is authoritative, a binding left
 # from an earlier phase, the wrong layout context). It is not an authorization mechanism or
 # a security boundary: anyone who can run these helpers can rebind.
+#
+# Single app-slot writes (#48): fgate makes every rgate check, then checks one firmware
+# artifact against one app partition of the verified pre-write read (cardlab slot plan);
+# fcheck verifies the post-write read before anything boots.
 
 CARDPUTER_FLASH_SIZE=8388608
 CARDPUTER_SPIFFS_OFFSET=0x670000
@@ -392,6 +396,81 @@ rgate() {
   _rollback_device rgate || return 1
   echo "rgate: rollback image $IMG, bound for phase $RPHASE ($(jq -r .layout "$P/session-now.json") layout)"
   echo GATE-OK
+}
+
+# fgate: the application-slot write gate (#48). Writes one firmware artifact into one app
+# partition, and only on a device whose rollback image is bound and verified: it makes every
+# rgate check. Needs rgate's B, P, IMG, BK and RPHASE ($P/flash-current.bin is the fresh
+# pre-write read), and:
+#   FW        the artifact: exactly one ESP32-S3 app image (not a merged full-flash image)
+#   FWSHA     its expected SHA-256, from the pinned release
+#   SLOT SLOTSUB SLOTOFF SLOTSIZE  the exact target app partition as the pre-write read's
+#             table holds it: label, subtype (e.g. ota_0), offset and size (e.g. 0x170000)
+# cardlab slot plan checks, on files only, the target, the artifact and the sectors the write
+# really erases (inside the slot, clear of the bootloader, the table and every other
+# partition). The write is:
+#   fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "$(cat "$P/slot-offset.txt")" "$FW"
+# Then, before any boot: a full read confirmed by verify-flash, and fcheck on that read.
+# fgate protects the flashing operation, not what the installed firmware does at run time.
+fgate() {
+  : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}" "${FW:?}" "${FWSHA:?}" "${SLOT:?}" \
+    "${SLOTSUB:?}" "${SLOTOFF:?}" "${SLOTSIZE:?}"
+  # As with pgate's offset: only this run's slot-offset.txt may ever reach a write.
+  if ! _keep_earlier fgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
+    backup-verify.json backup-verify.log session-now.json slot-plan.json slot-plan.log \
+    slot-offset.txt slot-check.json slot-check.log; then
+    rm -f "$P/slot-offset.txt"
+    return 1
+  fi
+  _rollback_offline fgate || return 1
+  if ! cardlab slot plan "$P/flash-current.bin" --label "$SLOT" --subtype "$SLOTSUB" \
+    --offset "$SLOTOFF" --size "$SLOTSIZE" --artifact "$FW" --artifact-sha256 "$FWSHA" \
+    >"$P/slot-plan.json" 2>"$P/slot-plan.log"; then
+    echo "fgate: the target slot, the artifact or the write range is not as stated; see $P/slot-plan.log" >&2
+    return 1
+  fi
+  if ! jq -e --arg off "$SLOTOFF" '.passed == true and .write.offset == $off' "$P/slot-plan.json" >/dev/null 2>&1; then
+    echo "fgate: the planned write does not start at SLOTOFF (write it as cardlab does, e.g. 0x170000)" >&2
+    return 1
+  fi
+  _rollback_device fgate || return 1
+  if ! jq -r .write.offset "$P/slot-plan.json" >"$P/slot-offset.txt"; then
+    rm -f "$P/slot-offset.txt"
+    return 1
+  fi
+  echo "fgate: $(jq -r '"\(.write.length) bytes at \(.write.offset), erasing to \(.write.erase_end)"' "$P/slot-plan.json") in $SLOT"
+  echo "FGATE-OK $SLOT at $(cat "$P/slot-offset.txt")"
+}
+
+# fcheck POSTREAD: the read-only check after an fgate write, before anything boots. POSTREAD
+# is a full read taken after the write and confirmed with verify-flash. Uses fgate's
+# variables. Passes only when the pre-write read fgate planned on is unchanged, the check
+# covers the very write fgate planned (target, range and artifact), the slot holds exactly
+# FW, the rest of the erased sectors are 0xFF, and every other byte is unchanged.
+fcheck() {
+  local post="${1:?usage: fcheck POST_WRITE_READ}"
+  : "${P:?}" "${FW:?}" "${FWSHA:?}" "${SLOT:?}" "${SLOTSUB:?}" "${SLOTOFF:?}" "${SLOTSIZE:?}"
+  _keep_earlier fcheck slot-check.json slot-check.log || return 1
+  if [ ! -s "$P/slot-offset.txt" ] || ! jq -e '.passed == true' "$P/slot-plan.json" >/dev/null 2>&1; then
+    echo "fcheck: $P holds no passed fgate run" >&2
+    return 1
+  fi
+  if [ "$(_sha256_of "$P/flash-current.bin")" != "$(jq -r .prewrite.sha256 "$P/slot-plan.json")" ]; then
+    echo "fcheck: $P/flash-current.bin changed after fgate planned the write" >&2
+    return 1
+  fi
+  if ! cardlab slot verify-write "$P/flash-current.bin" "$post" --label "$SLOT" \
+    --subtype "$SLOTSUB" --offset "$SLOTOFF" --size "$SLOTSIZE" --artifact "$FW" \
+    --artifact-sha256 "$FWSHA" >"$P/slot-check.json" 2>"$P/slot-check.log"; then
+    echo "fcheck: the flash is not exactly the planned write; don't boot it; see $P/slot-check.log" >&2
+    return 1
+  fi
+  if ! jq -e -s '.[0].write == .[1].write and .[0].target == .[1].target
+      and .[0].artifact.sha256 == .[1].artifact.sha256' "$P/slot-plan.json" "$P/slot-check.json" >/dev/null 2>&1; then
+    echo "fcheck: this check is not for the write fgate planned (target, range or artifact differ)" >&2
+    return 1
+  fi
+  echo "FCHECK-OK $SLOT holds the artifact; every other byte is unchanged"
 }
 
 # r2check: preconditions for restoring only the SPIFFS partition (R2). Recomputes the
