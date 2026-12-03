@@ -40,7 +40,9 @@ uv run cardlab spiffs verify /private/dir/mcdata.spiffs.bin --against IMAGE --pa
 uv run cardlab table show TABLE_DUMP_OR_IMAGE
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix 1a2b3c4d
 uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000
-uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleting bitpir
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --guest spiffs --guest-filesystem littlefs --guest-sha256 DIGEST
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleting bitpir --deleting-spiffs-link spiffs
+uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --deleted bitpir
 ```
 
 - **`image extract-spiffs`** writes a partition's files into a **new** 0700 directory (files 0600).
@@ -62,14 +64,32 @@ uv run cardlab image verify IMAGE --resident mcdata --resident-size 0x70000 --de
     - the MeshCore identity is in it.
   - The label may not be `spiffs`: Launcher installs and LittleFS guests use that label, so a partition with it is never MeshCore's alone.
   - `--resident` also fails if Launcher's app registry links the resident to any app, because deleting that app would erase it.
-    - The registry is read from NVS by an **allow-listed** reader (`cardlab.nvs`). It decodes only written `l_apps` link entries; Wi-Fi credentials, Bluetooth keys and erased records are never decoded.
+    - The registry is read from NVS by an **allow-listed** reader (`cardlab.nvs`). It decodes only written `l_apps` registry entries; Wi-Fi credentials, Bluetooth keys and erased records are never decoded.
+    - The reader is **fail-closed**. It reports problems, naming only pages, slots and registry keys, when:
+      - a page or entry is damaged and its namespace can't be known;
+      - a registry copy is undecodable or torn, or copies disagree;
+      - the namespace is ambiguous;
+      - there isn't exactly one `nvs` partition.
+    - Any such problem fails `launcher_registry_established` and every check that relies on the registry. Uncertainty never reads as "no links".
     - Its tests mix the registry with synthetic secret-bearing records, including value bytes forged to look like registry entries.
   - **`--guest LABEL`** (with optional **`--guest-size`**) is for the checkpoint after a guest's install, before its first storage use.
     - It requires exactly one `data/spiffs` partition with that label, above the resident, overlapping nothing.
-    - Its contents (`erased`, `littlefs`, `spiffs`, `unformatted`) are reported, not judged, because Launcher never erases a new data partition.
-  - **`--deleting APP`** checks, before the app is deleted in Launcher, that the delete neither erases nor moves the resident.
+    - Its contents and SHA-256 are reported, not judged, because Launcher never erases a new data partition. The contents are classified by **signature only**:
+      - `erased` (all 0xFF);
+      - `littlefs` (a LittleFS v2 superblock magic at its place in block 0 or 1);
+      - `spiffs` (SPIFFS block magic valid for this partition's size);
+      - `unformatted` (neither; for example stale bytes, or block headers left by an older, differently sized SPIFFS volume);
+      - `ambiguous` (both a LittleFS superblock and valid SPIFFS magic).
+    - Residual SPIFFS headers never mask a LittleFS superblock (#37).
+    - **`--guest-filesystem KIND`** requires those contents, e.g. `littlefs` once the guest has saved data. `ambiguous` matches no KIND, so the check fails closed.
+    - **Recognition is not integrity:** `littlefs` means the superblock signature is there. It doesn't mean the filesystem is intact or would mount, and nothing else in it is parsed. Byte-level persistence is `--guest-sha256`'s job, and whether the guest can still load its data is a hardware check.
+    - Data partitions other than the named guest are still read as SPIFFS. A guest's LittleFS over residual SPIFFS headers therefore fails `data_partition_<label>_magic` when `--guest` isn't given (fails closed).
+    - **`--guest-sha256 DIGEST`** requires the guest's bytes to equal an earlier report's `guest.sha256`. This is how a final read proves the guest's data persisted, rather than merely that a filesystem is there.
+  - **`--deleting APP --deleting-spiffs-link LABEL|none`** checks, before the app is deleted in Launcher, that the delete neither erases nor moves the resident.
+    - The registry must be established and must hold exactly the expected association: APP registered, its data link `LABEL` (or none), no FAT links.
     - It replays Launcher 3.0.0's delete: the app, its FAT links, and its data link unless that is `spiffs`.
     - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
+  - **`--deleted APP`** checks, after a delete, that no partition carries APP's label and that the established registry holds none of its keys.
 
 ## Output contract
 

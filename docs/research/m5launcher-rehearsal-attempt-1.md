@@ -90,6 +90,18 @@ This is the collision the [B8 research](guest-environments.md) predicted for a s
   - `::test_rehearsal_1_layout_passes_a_plain_verify` (documents the gap);
   - `tools/recovery/tests/pgate.bats` "rehearsal attempt 1's layout".
 
+## SD card evidence (2026-12-01)
+
+A one-time, read-only forensic image of the lab SD card was taken after attempt 1 and verified against a digest of the card itself. It is kept privately; it is not a routine step.
+
+What it shows:
+- **Firmware:** the SD copies of MeshCore v0.5.0 and Bit Pirate v1.8 match the pinned digests [HW].
+- **Launcher's backup index:** `/bkp/backupData.json` lists both apps, each with one SPIFFS data partition labelled `spiffs` and an empty backup path. **No backup files exist** [HW].
+  - This confirms "no Launcher backup existed to restore" above.
+  - It means attempt 2's delete will show the "Backup data for …?" prompt, because automatic backup is on and the index lists a data partition [V `app_registry.cpp:436-452`].
+  - A reinstall can't show "Previous backup found. Restore?", which needs an existing backup file [V `sd_functions.cpp:669-689`].
+- **Nothing else on the card bears on the failure.** It holds only the two firmware files, the backup index and Launcher's settings file. The settings file was inspected by key name and type only; it holds Wi-Fi fields and device-keyed entries, so treat it as private.
+
 ## Open questions
 
 - [?] Exactly how Partition Manager was left after the rename. The owner believes Apply Changes was not chosen; the exit path isn't known. This doesn't change the fix.
