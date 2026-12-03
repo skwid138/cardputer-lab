@@ -11,8 +11,10 @@ from pathlib import Path
 
 import pytest
 from test_cli import (
+    FAKE_EXPANDED,
     FAKE_PUBLIC,
     LITTLEFS_SUPERBLOCK,
+    SPIFFS_SIZE,
     assert_no_secrets,
     failed_checks,
     layout_image,
@@ -29,7 +31,19 @@ from test_compare_context import (
     other_identity,
 )
 
+from spiffs_builder import SpiffsBuilder
+
 AMBIGUOUS = "identity_partition_unambiguous"
+UNIQUE = "identity_file_unique"
+
+
+def two_identity_files(first: bytes) -> bytes:
+    """One volume holding two objects named /identity/_main.id; the second is the node's."""
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/identity/_main.id", first)
+    builder.add_file("/identity/_main.id", FAKE_PUBLIC + FAKE_EXPANDED)
+    builder.add_file("/msgs", b"hello")
+    return builder.build()
 
 
 def layout_read(tmp_path: Path, name: str, data: list[tuple[str, int, bytes]]) -> Path:
@@ -160,6 +174,44 @@ def test_a_second_read_that_gained_a_spiffs_partition_leaves_the_identity_uncomp
     assert code == 1
     assert report["identity_identical"] is None
     assert report["b"]["failed_checks"] == [AMBIGUOUS]
+
+
+@pytest.mark.parametrize(
+    ("a_data", "b_data", "failing"),
+    [
+        (two_identity_files(other_identity()), two_identity_files(FAKE_PUBLIC * 3), ("a", "b")),
+        (node_spiffs(), two_identity_files(other_identity()), ("b",)),
+        (two_identity_files(other_identity()), node_spiffs(), ("a",)),
+    ],
+    ids=["both-reads", "second-read-only", "first-read-only"],
+)
+def test_two_identity_files_in_one_volume_leave_the_identity_uncompared(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    a_data: bytes,
+    b_data: bytes,
+    failing: tuple[str, ...],
+) -> None:
+    # Which of two same-named files the firmware opens depends on its lookup order, so
+    # neither is judged, even where the last copies (what a last-wins reader sees) agree.
+    a = layout_read(tmp_path, "a", [("spiffs", 0x2E0000, a_data)])
+    b = layout_read(tmp_path, "b", [("spiffs", 0x2E0000, b_data)])
+    code, report, _ = compare(capsys, a, b)
+    assert code == 1
+    assert report["identity_identical"] is None
+    for side in ("a", "b"):
+        assert report[side]["failed_checks"] == ([UNIQUE] if side in failing else [])
+
+
+def test_verify_fails_two_identity_files_in_one_volume(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = layout_image(tmp_path, [("spiffs", 0x2E0000, two_identity_files(other_identity()))])
+    code, report, _ = run(capsys, "image", "verify", str(image))
+    assert code == 1
+    assert failed_checks(report) == {UNIQUE}
+    detail = next(c["detail"] for c in report["checks"] if c["name"] == UNIQUE)
+    assert detail == "2 identity files in spiffs"
 
 
 # --- verify: the same rule ---
