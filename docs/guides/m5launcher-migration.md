@@ -1,13 +1,11 @@
 # M5Launcher migration: resident MeshCore plus one guest (Cardputer ADV)
 
-> **Status: DRAFT.**
+> **Status: rehearsal complete; real migration (Stage 8) not yet run.**
 > - The tooling and gates are tested offline: `tools/cardlab`, plus bats tests for `tools/recovery`.
-> - **Rehearsal attempt 1 (2026-12-01):**
->   - Stages 1 and 2 passed on hardware.
->   - Stage 3's rename was never written to flash: this guide omitted **Apply Changes**. Bit Pirate's install then shared MeshCore's partition, and the disposable identity was lost.
->   - See [the findings](../research/m5launcher-rehearsal-attempt-1.md).
->   - Stages 3–4 below are corrected, and checkpoint reads were added. Nothing from Stage 3 on has passed on hardware yet.
-> - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time.
+> - **Rehearsal attempt 1 (2026-12-01)** failed at Stage 3/4: this guide omitted **Apply Changes**, so the rename was never written, Bit Pirate's install shared MeshCore's partition, and the disposable identity was lost ([findings](../research/m5launcher-rehearsal-attempt-1.md)).
+> - **The rehearsal passed Stages 1–7 on hardware** with a disposable identity (Stages 1–2 in attempt 1; Stages 3–7 in attempt 2, 2026-12-02, continuing from attempt 1's device state), then restored the pre-migration read byte for byte and verified the real identity on the mesh ([record](../research/m5launcher-rehearsal-attempt-2.md)). The stages below include its corrections.
+> - Validated once, on one device, with the pinned versions only. It shows these versions coexist in this layout; it is not isolation or protection against other firmware.
+> - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)).
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 
 **Owner decisions (2026-11-30):**
@@ -16,7 +14,7 @@
 - **Packing:** the identity is repacked with Espressif's `spiffsgen.py`.
 - **Rehearsal first:** a disposable identity, including a real full-image rollback, before the real identity moves.
 
-Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]** needs physical validation.
+Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]** needs physical validation · **[HW✓]** observed on the device in the rehearsal.
 
 ## Why this layout works
 
@@ -69,17 +67,18 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
 
 ## Radio, Cap and antenna
 
-- **The rehearsal (Stages 1–6) runs with the Cap removed. No RF at all.**
+- **The rehearsal (Stages 1–6) runs with the Cap removed: no LoRa radio at all** (Bluetooth still runs).
   - Without the radio, zbruceli MeshCore still boots, loads or creates its identity and runs its UI.
   - It neither receives nor transmits (`src/main.cpp:265-308` @ `a06ed3a`) [V].
 - **All download-mode steps** (reads and writes) are done **with the Cap removed**, as M5's Mesh Kit guidance recommends [S].
 - **Attach or remove the Cap only while unpowered:** switch the Cardputer off and unplug USB first.
-- **Before any step that transmits** (the Stage 7 checklist, and Stage 8 steps 8g and 8h):
+- **Before any step that transmits** (the Stage 7 checklist, and Stage 8 step 8i):
   - attach the Cap **with an antenna connected**; never let the radio run without one;
   - power on, and in MeshCore's settings **confirm the frequency is inside 902–928 MHz** (the US preset the real node uses) before sending anything;
   - keep test traffic to the checklist's few messages.
   - The 915 MHz RP-SMA antenna is preferred. The kit antenna (labelled 868 MHz) works with some loss [I].
 - **Remove the Cap again, while unpowered,** before the next download-mode step.
+- **Check Bluetooth (the MeshCore companion app) with the Cap fitted** and its antenna connected. In rehearsal attempt 2, on standalone MeshCore with the Cap removed, the phone appeared to connect but synchronisation failed; after powering off and fitting the Cap it connected and synchronised normally, without re-pairing [HW✓]. The cause is not established; a likely explanation [I] is that this firmware processes companion frames only when the radio initialised (`src/main.cpp:294-298` @ `a06ed3a`).
 
 ## Pinned artifacts
 
@@ -98,9 +97,11 @@ Use the identity runbook's [session setup](meshcore-identity-backup.md#session-s
 FW="$REPO/.cache/firmware"
 LAUNCHER="$FW/launcher-3.0.0/Launcher-m5stack-cardputer.bin"
 P0="$BK/PREMIGRATION_DIR_NAME"
+SPIFFSGEN="$BK/tools/spiffsgen-38eeba2/spiffsgen.py"
 ```
 
 - **`P0`** is the verified pre-migration read. It holds `flash.bin`, `SHA256SUMS` and `mac.txt`, and is the rollback image for the rehearsal.
+- **`SPIFFSGEN`** is the private, pinned copy of Espressif's `spiffsgen.py` (Stage 0 step 3).
 - **`P1`** (Stage 8a) replaces it for the real migration.
 - **`BK`:** set it in the runbook's setup to wherever your backups live.
 
@@ -111,11 +112,11 @@ Used after every on-device layout change. Download mode, Cap removed. Replace `X
 ```sh
 PORT=/dev/cu.usbmodemXXXX
 C="$BK/$(date +%Y%m%d-%H%M%S)-checkpoint"
-mkdir -m 700 "$C" && esp read-flash 0 ALL "$C/flash-current.bin" && esp verify-flash 0x0 "$C/flash-current.bin" && cardlab table show "$C/flash-current.bin" > "$C/table.json" && jq -r '.partitions[] | "\(.label) \(.type)/\(.subtype) \(.offset) \(.size)"' "$C/table.json" && cardlab image verify "$C/flash-current.bin" --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix XXXXXXXX > "$C/verify.json" && echo CHECKPOINT-OK
+mkdir -m 700 "$C" && macrec "$C/mac.txt" && cmp -s "$P0/mac.txt" "$C/mac.txt" && security_ok "$C/security.txt" && esp read-flash 0 ALL "$C/flash-current.bin" && esp verify-flash 0x0 "$C/flash-current.bin" && cardlab table show "$C/flash-current.bin" > "$C/table.json" && jq -r '.partitions[] | "\(.label) \(.type)/\(.subtype) \(.offset) \(.size)"' "$C/table.json" && cardlab image verify "$C/flash-current.bin" --resident mcdata --resident-size 0x70000 --expect-pubkey-prefix XXXXXXXX > "$C/verify.json" && echo CHECKPOINT-OK
 jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
 ```
 
-- The steps are chained with `&&`, so a failed read, `verify-flash` mismatch or table error stops the chain before `CHECKPOINT-OK` can print.
+- The steps are chained with `&&`, so a different device, enabled security, a failed read, a `verify-flash` mismatch or a table error stops the chain before `CHECKPOINT-OK` can print.
 - *Expect:*
   - `Verification successful (digest matched)`;
   - the table listing;
@@ -150,6 +151,25 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
     - Then replays Launcher 3.0.0's delete on this read: what it erases (the app, its FAT links, and its data link unless that is `spiffs`), then compaction.
     - Fails unless `mcdata` is neither erased nor moved.
   - **After deleting an app:** `--deleted APP`. Fails unless no partition carries its label and the established registry holds none of its keys (Launcher removes all four).
+- **Comparing two reads of a Launcher layout.** Account for every difference between consecutive reads; each step below says what may change.
+  - `cardlab image compare OLD NEW` reports each region (`DIFF partition:…`), and those lines are reliable.
+  - Its overall result **ends `FAILED` on Launcher layouts with a LittleFS guest** until [#39](https://github.com/skwid138/cardputer-lab/issues/39): it judges the guest as SPIFFS (both reads fail identically), and it fails on any boot-slot change, which every launch makes. Don't treat that `FAILED` as a verdict, and on Launcher layouts never put `compare` inside an `&&` chain (two standalone reads, as in Stage 7c, are fine).
+  - The verdict comes from `cardlab image verify` with the roles above, plus a byte comparison where a step gives one.
+  - Expected after one app launch with no Bluetooth bonds stored: `otadata`, and in NVS only `launcher/last_app`, the `l_bonds/owner` tag and PHY calibration (`phy`). Once a phone is paired, a launch that changes the owning app also moves bond records between `nimble_bond` and `l_bonds` [V `ble_bonds.cpp:100-180`]. `mcdata` and the guest must be unchanged unless the step says the app may write.
+
+## Owner-operated gated writes
+
+Every host **WRITE** is run by the owner as one chained command, after the agent has run the same gates read-only. Rehearsal attempt 2 used this for Stages 6 and 7.
+
+1. **The agent checks first, read-only:** the gate on its own (`pgate`, or `rgate` with its safety read), the target offset, the image or volume checksums and permissions.
+2. **The owner runs one pasted block,** with every step joined by `&&`: `umask 077`, the session variables, a new evidence folder, **the gate again**, any extra target check, the write with its log saved to that folder, then a short summary (`grep` of "Wrote", "Hash of data verified", "Staying in bootloader"). A failed gate or check writes nothing.
+3. **The device stays in download mode:** `esp` passes `--after no-reset`.
+4. **The agent verifies read-only** before anything boots (each stage lists what), then gives the boot instructions.
+
+- Why: the gate runs again in the same command, immediately before the write, with no manual step in between, and the owner keeps every destructive step in their own hands.
+- That keeps the gap between check and write to seconds, but it isn't atomic. Each `esp` call opens its own connection, so a reset, a port change or a power loss in that gap would go unnoticed until the post-write verification. That is one reason every write is verified read-only before anything boots.
+- If any line is missing from the summary, stop and report. **Never retry a write or start a restore automatically.**
+- Pasted blocks contain no comments and quote every variable (zsh-safe). The guide's blocks use session variables (`R6`, `X`, `F`, `P0`, `P1`, `PORT`); the block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state.
 
 ## Stage 0: prerequisites
 
@@ -169,11 +189,17 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
    ```
 
    *Expect:* the three digests in the table above.
-3. **Get `spiffsgen.py`** for Stages 6 and 8 (the owner runs it):
+3. **Get `spiffsgen.py`** for Stages 6 and 8 (the owner runs it), into its own private folder:
 
    ```sh
-   curl -fsSL -o /tmp/spiffsgen-v4.4.7.py https://raw.githubusercontent.com/espressif/esp-idf/38eeba213aa695aabfd6d89aa9f5078dbe5a94c3/components/spiffs/spiffsgen.py
+   mkdir -p "$BK/tools" && mkdir -m 700 "$(dirname "$SPIFFSGEN")"
+   curl -fsSL -o "$SPIFFSGEN" https://raw.githubusercontent.com/espressif/esp-idf/38eeba213aa695aabfd6d89aa9f5078dbe5a94c3/components/spiffs/spiffsgen.py
+   echo "5779792a4d98a12383233267511735769a201b5c2c79b582186a40c22b7c6466  $SPIFFSGEN" | shasum -a 256 -c && chmod 400 "$SPIFFSGEN"
    ```
+
+   - *Expect:* `…: OK`.
+   - Not `/tmp`: macOS clears it, and in rehearsal attempt 2 the earlier copy was gone by Stage 6. Not inside the repository either.
+   - `cardlab spiffs pack` refuses any other digest and runs the script isolated (`python -I`).
 
 4. **Prepare the SD card (WRITE to the SD card; needs approval).** With the card mounted on the Mac:
 
@@ -261,6 +287,7 @@ echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHE
      - Bit Pirate's filesystem: byte-for-byte unchanged since the profile was saved.
 8. Last, boot Bit Pirate and load the saved profile.
    - *Expect:* it is listed and loads [HW]. This confirms that the app can still read what the bytes preserve.
+   - Attempt 2: the profile loaded, but an ESP-IDF core dump naming Bit Pirate v1.8 was written during that run (cause not decoded; deferred). Stage 6a's fresh read captures such changes.
 - *Optional research timing* (issue #9): time a Partition Manager backup and restore of Bit Pirate's `spiffs` to SD.
 
 ### Attempt 2: continue from attempt 1's device state (Path A, owner-approved 2026-12-01)
@@ -345,69 +372,161 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R1/verify.json"
 
 Extract, repack with Espressif's tool, check, then write the repacked volume back over `mcdata`. Every secret file stays in a 0700 directory outside the repository.
 
+**6a. Take a fresh rollback read (read-only).** The Stage 5 read is stale as soon as any app boots after it, and Stage 4 step 8 boots Bit Pirate: every launch rewrites `otadata` and NVS, and a crash writes `coredump` (attempt 2 found a Bit Pirate core dump here). `pgate` would refuse a stale read anyway. Download mode, Cap removed:
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+R6="$BK/$(date +%Y%m%d-%H%M%S)-stage6-rollback"
+mkdir -m 700 "$R6" && macrec "$R6/mac.txt" && cmp -s "$P0/mac.txt" "$R6/mac.txt" && security_ok "$R6/security.txt" && esp read-flash 0 ALL "$R6/flash-current.bin" && esp verify-flash 0x0 "$R6/flash-current.bin" && cardlab image verify "$R6/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-pubkey-prefix XXXXXXXX > "$R6/verify.json" && echo CHECKPOINT-OK
+```
+
+- *Expect:* `CHECKPOINT-OK`.
+- The guest digest isn't a gate here: loading the profile may legitimately write. Compare `jq -r .guest.sha256 "$R6/verify.json"` with the recorded digest and note the result (attempt 2: unchanged). Use this read's digest from now on.
+- Against the Stage 5 read (`R1`), account for every difference ([comparing reads](#checkpoint-read-read-only)). `mcdata` must be byte-identical.
+- **`R6` is the Stage 6 rollback point.** Don't boot anything until the write is verified.
+
+**6b. Extract, pack and verify** (host only; **the owner runs `spiffs pack`**):
+
 ```sh
 X="$BK/$(date +%Y%m%d-%H%M%S)-rehearsal-pack"
 mkdir -m 700 "$X"
-cardlab image extract-spiffs "$R1/flash-current.bin" --partition mcdata --output "$X/files"
-cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from "$X/files" --size 0x70000 --output "$X/mcdata.spiffs.bin"
-cardlab spiffs verify "$X/mcdata.spiffs.bin" --against "$R1/flash-current.bin" --partition mcdata --expect-size 0x70000
+cardlab image extract-spiffs "$R6/flash-current.bin" --partition mcdata --output "$X/files"
+cardlab spiffs pack --spiffsgen "$SPIFFSGEN" --from "$X/files" --size 0x70000 --output "$X/mcdata.spiffs.bin"
+cardlab spiffs verify "$X/mcdata.spiffs.bin" --against "$R6/flash-current.bin" --partition mcdata --expect-size 0x70000
 ```
 
 - *Expect:* `extract-spiffs` reports the file count; `pack` reports `matches_source: true`; `verify` ends with `passed`.
-- **The owner runs `spiffs pack`.**
 
-**WRITE (needs approval):** device still in download mode.
+**6c. WRITE (needs approval; [owner-operated](#owner-operated-gated-writes)).** The device is still in download mode and untouched since 6a. After the agent's read-only `pgate` passes, the owner runs:
 
 ```sh
-B="$P0"
-P="$R1"
-SRC="$P/flash-current.bin"
-SRCPART=mcdata
-PART=mcdata
-PARTSIZE=0x70000
-VOL="$X/mcdata.spiffs.bin"
-pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
+umask 077 &&
+B="$P0" && P="$R6" && SRC="$P/flash-current.bin" && SRCPART=mcdata && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
+W="$BK/$(date +%Y%m%d-%H%M%S)-stage6-write" && mkdir -m 700 "$W" &&
+pgate &&
+[ "$(cat "$P/part-offset.txt")" = "0x2e0000" ] &&
+esp write-flash "$(cat "$P/part-offset.txt")" "$VOL" > "$W/write-flash.log" 2>&1 &&
+echo WRITE-COMPLETED &&
+grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 ```
 
+- *Expect:* `PGATE-OK mcdata at 0x2e0000`, `WRITE-COMPLETED`, "Wrote 458752 bytes … at 0x002e0000", "Hash of data verified.", "Staying in bootloader." The write prints nothing while it runs; don't interrupt it.
 - **What `pgate` proves first:**
   - it's this device, and security is off;
-  - `R1` still matches the flash (it is the rollback point);
+  - `R6` still matches the flash (it is the rollback point);
   - the table is valid for 8 MiB flash, using Launcher's rules: aligned, in bounds, clear of the bootloader and table area, no overlaps;
   - `mcdata` is the first **and** lowest-offset SPIFFS partition, exactly `PARTSIZE`;
   - the volume is exactly `PARTSIZE` and holds exactly `mcdata`'s files.
 - **Source binding:** in the rehearsal, `SRC` must be `$P/flash-current.bin`, the device's own current contents. So the identity written back is the one already on it.
-- **Then power-cycle and boot MeshCore.** *Expect:* the same disposable ID, the inbox, no onboarding. This proves MeshCore accepts a spiffsgen-packed volume [HW].
+
+**6d. Post-write verification (read-only, before any boot).** Replace `GUESTDIGEST` with 6a's guest digest:
+
+```sh
+V="$BK/$(date +%Y%m%d-%H%M%S)-stage6-postwrite"
+mkdir -m 700 "$V" && esp verify-flash 0x2e0000 "$VOL" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cardlab image verify "$V/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --guest-sha256 GUESTDIGEST --expect-pubkey-prefix XXXXXXXX > "$V/verify.json" && cardlab spiffs verify "$VOL" --against "$V/flash-current.bin" --partition mcdata --expect-size 0x70000 > "$V/spiffs-verify.json" && python3 -I -c 'import sys; a, b, v = (open(p, "rb").read() for p in sys.argv[1:4]); s, e = 0x2E0000, 0x350000; sys.exit(0 if a[:s] == b[:s] and a[e:] == b[e:] and b[s:e] == v else 1)' "$R6/flash-current.bin" "$V/flash-current.bin" "$VOL" && echo POSTWRITE-OK
+```
+
+- *Expect:* two `Verification successful (digest matched)` lines and `POSTWRITE-OK`.
+- That proves: `mcdata` holds exactly the volume, **every byte outside `mcdata` is unchanged** since `R6`, the identity and the four files are intact, and the guest is unchanged.
+- `compare` against `R6` ends `FAILED` here ([#39](https://github.com/skwid138/cardputer-lab/issues/39)); its only `DIFF` should be `partition:mcdata`.
+
+**6e. Boot MeshCore from the packed volume [HW].** Power off, then power on without holding G0.
+- Press **Enter** at Launcher's start screen (otherwise it starts the selected app, Bit Pirate), then MeshCore's tile → **Launch**.
+- *Expect:* the startup splash, then the **same** disposable ID, the inbox, and no onboarding. This proves MeshCore accepts a spiffsgen-packed volume.
+- **If onboarding appears, don't complete it.** Power off and report.
+
+**6f. Post-boot read: the pre-Stage-7 rollback point (read-only).** Download mode; a [checkpoint read](#checkpoint-read-read-only) with the disposable prefix plus `--guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --guest-sha256 GUESTDIGEST`.
+- *Expect:* `CHECKPOINT-OK`. Against 6d's read: `otadata` (one launch) and NVS bookkeeping only.
+- Then `cardlab spiffs verify "$VOL" --against "$C/flash-current.bin" --partition mcdata --expect-size 0x70000` must pass: the boot only checks the identity, so MeshCore should have saved nothing (attempt 2: `mcdata` byte-identical). **If it fails, stop and report**; don't continue to Stage 7 until the difference is explained, and never if the identity file changed.
+- **This read (`F="$C"`) is the pre-Stage-7 rollback point** that Stage 7's safety read must equal. Don't boot again before Stage 7.
 
 ### Stage 7: exercise the full-image rollback (WRITE)
 
-Restore `P0` exactly as a real recovery would (runbook R1):
+Restore `P0` exactly as a real recovery would (runbook R1), with one extra gate: **the safety read must equal the rollback point `F` byte for byte**, which shows the flash hasn't changed since `F` was verified (up to the gate; [owner-operated gated writes](#owner-operated-gated-writes) says what a gate can't cover).
+
+**7a. Preparation (read-only, agent).**
+- `(cd "$P0" && shasum -a 256 -c SHA256SUMS)` and `cardlab image verify "$P0/flash.bin" --sha256sums "$P0/SHA256SUMS"` (the check `rgate` repeats).
+- `cardlab image compare "$P0/flash.bin" "$F/flash-current.bin"` lists what the restore changes. *Expect:* `FAILED`, because the layouts and identities differ. That is the reason for the restore. Run it on its own, never in an `&&` chain.
+
+**7b. WRITE (needs approval; [owner-operated](#owner-operated-gated-writes)).** Download mode, Cap removed, untouched since 6f:
 
 ```sh
-PORT=/dev/cu.usbmodemXXXX
-B="$P0"
-IMG="$P0/flash.bin"
-P="$BK/$(date +%Y%m%d-%H%M%S)-rollback"
-mkdir -m 700 "$P"
-esp read-flash 0 ALL "$P/flash-current.bin"
-cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
-rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
+umask 077 &&
+B="$P0" && IMG="$B/flash.bin" &&
+P="$BK/$(date +%Y%m%d-%H%M%S)-stage7-restore" && mkdir -m 700 "$P" && echo "$P" &&
+(cd "$B" && shasum -a 256 -c SHA256SUMS) > "$P/p0-sha256sums-check.txt" 2>&1 &&
+esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
+cmp -s "$F/flash-current.bin" "$P/flash-current.bin" &&
+echo SAFETY-READ-EQUALS-ROLLBACK-POINT &&
+rgate &&
+esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG" > "$P/write-flash.log" 2>&1 &&
+echo WRITE-COMPLETED &&
+grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
 
-- *Expect:* `compare` ends with `FAILED`. That is expected, because the layouts differ. Then `GATE-OK` and a verified write.
-- **Power-cycle** (Cap still removed). *Expect:* standalone MeshCore with the **real** My ID, and no onboarding.
+- *Expect:* the folder path, `SAFETY-READ-EQUALS-ROLLBACK-POINT`, `GATE-OK`, `WRITE-COMPLETED`, "Wrote 8388608 bytes … at 0x00000000", "Hash of data verified.", "Staying in bootloader."
+- **No `SAFETY-READ-…` line** means the safety read failed or differs from `F`. Nothing was written; take a new checkpoint before deciding anything.
+- The write prints nothing while it runs (attempt 2: about 23 s for 8 MiB). **Don't interrupt it or unplug the device**; wait for the summary.
+
+**7c. Post-restore verification (read-only, before booting):**
+
+```sh
+V="$BK/$(date +%Y%m%d-%H%M%S)-stage7-postwrite"
+mkdir -m 700 "$V" && macrec "$V/mac.txt" && cmp -s "$P0/mac.txt" "$V/mac.txt" && security_ok "$V/security.txt" && esp verify-flash 0x0 "$P0/flash.bin" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cmp "$P0/flash.bin" "$V/flash-current.bin" && cardlab image compare "$P0/flash.bin" "$V/flash-current.bin" > "$V/compare.json" && echo RESTORE-OK
+```
+
+- *Expect:* `RESTORE-OK`: the whole flash verifies against `P0`, and a fresh read is byte-identical to it (`compare` reports `identical: true`).
+
+**7d. Boot and verify [HW].**
+- **Power-cycle** (Cap still removed). *Expect:* standalone MeshCore **without Launcher**, with the **real** My ID, the original contacts, channels and settings, and no onboarding. If onboarding appears, don't complete it; power off and report.
 - **Prepare the radio:** switch off and unplug, attach the Cap with an antenna, then power on. Confirm the frequency is inside 902–928 MHz (see [Radio, Cap and antenna](#radio-cap-and-antenna)).
+- **Check Bluetooth now, with the Cap fitted:** the companion app connects and synchronises without re-pairing (the restore brings back the original bond).
 - **Run the runbook's [verification checklist](meshcore-identity-backup.md#verification-checklist-after-any-restore-or-migration) with the T114:**
   - same My ID;
   - DMs delivered both ways;
   - the private channel works [HW].
 - **Then** switch off, unplug, and remove the Cap.
 
+**7e. Final restored-state read (read-only).** Download mode; runbook L1 into a new directory, then `cardlab image verify` with the **real** prefix and `cardlab image compare "$P0/flash.bin" <new read>`.
+- *Expect:* `verify` passes and `compare` **passes**, with `DIFF` only in data partitions: new messages, contacts auto-added from received adverts, and their advert blobs (`/bl/…`). Bootloader, table, apps and the identity file are identical.
+- Any other difference: stop and report.
+- Attempt 2: only the SPIFFS data partition changed; NVS stayed identical.
+
+### Emergency rollback (WRITE)
+
+When the device no longer matches any verified read (onboarding after a write, a boot loop, a guest that overwrote `mcdata`), Stage 7b's equality gate can't pass, by design. Use runbook R1 directly, [owner-operated](#owner-operated-gated-writes). **It is a separate WRITE with its own approval:** never covered by the approval of the step that failed, and never started automatically. The safety read is kept as evidence; nothing in it is restored.
+
+**Select the rollback source first.** The block's first line names it, and the block stops until that line holds the source's literal folder path:
+- **rehearsal (Stages 1–7): `P0`;**
+- **real migration, from 8a on: `P1`.** Not `P0`: it is also a valid image of this device, so `rgate` would accept it, but restoring it would discard everything saved since `P0`.
+
+```sh
+umask 077 &&
+RB=SELECT_P0_OR_P1_FOLDER &&
+[ -f "$RB/flash.bin" ] && [ -s "$RB/mac.txt" ] &&
+B="$RB" && IMG="$B/flash.bin" &&
+P="$BK/$(date +%Y%m%d-%H%M%S)-emergency-restore" && mkdir -m 700 "$P" && echo "$P" &&
+echo "$B" > "$P/rollback-source.txt" && echo "ROLLBACK-SOURCE $B" &&
+(cd "$B" && shasum -a 256 -c SHA256SUMS) > "$P/rollback-sha256sums-check.txt" 2>&1 &&
+esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
+rgate &&
+esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG" > "$P/write-flash.log" 2>&1 &&
+echo WRITE-COMPLETED &&
+grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
+```
+
+- *Expect:* the folder path, `ROLLBACK-SOURCE` with the selected folder (also recorded in `rollback-source.txt`), `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- **Fails closed:** left unselected, or set to a folder without `flash.bin` and `mac.txt`, the chain stops before creating a folder or touching the device. `RB` is set on the block's own first line, so it never inherits a value left in the shell by an earlier step.
+- `rgate` then makes its usual checks against the selected source ([Stage 1](#stage-1-install-launcher-write)): this device, security off, a complete safety read that matches the flash, and an image that verifies against its `SHA256SUMS`.
+- Checkpoint folders (`C`, `F`, `R1`–`R4`, `R6`) are not rollback images: they hold `flash-current.bin`, not `flash.bin`, so the first check stops the block. A Launcher-layout read would also fail `rgate` (8g).
+- Then 7c's verification with the selected folder in place of `P0`, and 7d's boot checks. The rollback has succeeded only when that verification passes ([below](#if-something-goes-wrong)).
+
 ## Real migration
 
 Run this only after the rehearsal succeeded, including the Stage 7 rollback. The Cap is removed and the device powered off unless a step says otherwise.
 
 **8a. Take a fresh read, `P1` (read-only).**
-- Follow runbook L1 into a new directory. That writes `flash.bin`, `SHA256SUMS`, `mac.txt` and `verify.json`, with `macrec`, `security_ok` and `verify-flash`.
+- Follow runbook L1 into a new directory, **but skip its step 4 (the boot)**: stay in download mode, so `P1` remains the device's exact state until 8c. That writes `flash.bin`, `SHA256SUMS`, `mac.txt` and `verify.json`, with `macrec`, `security_ok` and `verify-flash`.
 - Then compare it with `P0`:
 
   ```sh
@@ -417,6 +536,7 @@ Run this only after the rehearsal succeeded, including the Stage 7 rollback. The
 
   *Expect:* `passed`. Only messages and contacts may differ.
 - **From here on `P1` is both the identity source and the rollback image.**
+- **Stale bytes [?].** Launcher doesn't erase new data partitions or free space. Under the new layout the guest's `spiffs` (0x730000–0x79FFFF) and the free space up to 0x7EFFFF still hold whatever `P1`'s standalone `spiffs` (0x670000–0x7EFFFF) left there. In the rehearsal that region held only SPIFFS block headers, no file contents [HW✓]. If `P1` has identity-bearing pages there, a guest could read them, or a Launcher partition backup could copy them to SD. Check `P1` offline before 8c (an allow-listed scan of page roles by address, no contents); erasing that range would be a separate approved write.
 
 **8b. Extract, pack and verify the real identity** (host only; the owner runs `pack`):
 
@@ -424,24 +544,30 @@ Run this only after the rehearsal succeeded, including the Stage 7 rollback. The
 X="$BK/$(date +%Y%m%d-%H%M%S)-migration-pack"
 mkdir -m 700 "$X"
 cardlab image extract-spiffs "$P1/flash.bin" --partition spiffs --output "$X/files"
-cardlab spiffs pack --spiffsgen /tmp/spiffsgen-v4.4.7.py --from "$X/files" --size 0x70000 --output "$X/mcdata.spiffs.bin"
+cardlab spiffs pack --spiffsgen "$SPIFFSGEN" --from "$X/files" --size 0x70000 --output "$X/mcdata.spiffs.bin"
 cardlab spiffs verify "$X/mcdata.spiffs.bin" --against "$P1/flash.bin" --partition spiffs --expect-size 0x70000
 ```
 
-*Expect:* `matches_source: true`, and `verify` ends with `passed`.
+*Expect:* `matches_source: true`, and `verify` ends with `passed`. The real volume holds more files than the rehearsal's (messages, channels, advert blobs), so check that `pack` succeeds within 0x70000 before going further.
 
-**8c. Install Launcher (WRITE, needs approval).** Download mode, Cap removed:
+**8c. Install Launcher (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Download mode, Cap removed, untouched since 8a. The safety read must equal `P1`: if anything was saved after `P1`, the chain stops instead of overwriting it.
 
 ```sh
-PORT=/dev/cu.usbmodemXXXX
-RB="$P1"
-B="$RB"
-IMG="$RB/flash.bin"
-P="$BK/$(date +%Y%m%d-%H%M%S)-stage8c"
-mkdir -m 700 "$P"
-esp read-flash 0 ALL "$P/flash-current.bin"
-echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHER" | shasum -a 256 -c && rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$LAUNCHER"
+umask 077 &&
+B="$P1" && IMG="$B/flash.bin" &&
+P="$BK/$(date +%Y%m%d-%H%M%S)-stage8c" && mkdir -m 700 "$P" && echo "$P" &&
+esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
+cmp -s "$P1/flash.bin" "$P/flash-current.bin" &&
+echo SAFETY-READ-EQUALS-P1 &&
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHER" | shasum -a 256 -c &&
+rgate &&
+esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$LAUNCHER" > "$P/write-flash.log" 2>&1 &&
+echo WRITE-COMPLETED &&
+grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
+
+- *Expect:* the folder path, `SAFETY-READ-EQUALS-P1`, `…: OK`, `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- No `SAFETY-READ-EQUALS-P1` means the safety read failed or the device changed since `P1`: nothing was written. Take a new `P1` (8a) and repack (8b).
 
 **8d. Rebuild the layout on the device** (no host writes; Cap removed):
 1. Install MeshCore from SD. **Boot it once and stop at the onboarding screen. Do not complete onboarding.**
@@ -463,48 +589,82 @@ mkdir -m 700 "$R2" && esp read-flash 0 ALL "$R2/flash-current.bin" && esp verify
 - *Expect:* `CHECKPOINT-OK`: `mcdata` is the first and lowest-offset `data/spiffs` entry, size `0x70000`, and holds the (throwaway) identity.
 - No prefix check here: this is the throwaway identity.
 
-**8f. Write the real identity (WRITE, needs approval):**
+**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e; the agent's read-only `pgate` passes first:
 
 ```sh
-B="$P1"
-P="$R2"
-SRC="$P1/flash.bin"
-SRCPART=spiffs
-PART=mcdata
-PARTSIZE=0x70000
-VOL="$X/mcdata.spiffs.bin"
-pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
+umask 077 &&
+B="$P1" && P="$R2" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
+W="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-write" && mkdir -m 700 "$W" &&
+pgate &&
+[ "$(cat "$P/part-offset.txt")" = "0x2e0000" ] &&
+esp write-flash "$(cat "$P/part-offset.txt")" "$VOL" > "$W/write-flash.log" 2>&1 &&
+echo WRITE-COMPLETED &&
+grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 ```
 
 **Source binding:** in the migration, `SRC` must be `$B/flash.bin`. That is the checksum-verified `P1` read whose `mac.txt` matches the connected device. No other device's backup, and no other file, can be written.
 
+Then the post-write verification (read-only, before any boot). The guest hasn't stored anything yet, so there is no `--guest-filesystem` or `--guest-sha256`. Replace `XXXXXXXX` with the **real** prefix:
+
+```sh
+V="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-postwrite"
+mkdir -m 700 "$V" && esp verify-flash 0x2e0000 "$VOL" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cardlab image verify "$V/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX > "$V/verify.json" && cardlab spiffs verify "$VOL" --against "$P1/flash.bin" --partition spiffs --expect-size 0x70000 > "$V/spiffs-verify.json" && python3 -I -c 'import sys; a, b, v = (open(p, "rb").read() for p in sys.argv[1:4]); s, e = 0x2E0000, 0x350000; sys.exit(0 if a[:s] == b[:s] and a[e:] == b[e:] and b[s:e] == v else 1)' "$R2/flash-current.bin" "$V/flash-current.bin" "$VOL" && echo POSTWRITE-OK
+```
+
+- *Expect:* two `Verification successful (digest matched)` lines and `POSTWRITE-OK`: `mcdata` holds exactly the volume made from `P1`, and nothing outside it changed since `R2`.
+
 **8g. Check the identity without radio, then take a read.**
-- Power-cycle and boot MeshCore (Cap removed). *Expect:* the **real** My ID, the inbox, and no onboarding.
-- Then, in download mode:
+- Power-cycle (Cap removed), press **Enter** at Launcher's start screen (otherwise it starts the selected app, Bit Pirate), then MeshCore's tile → **Launch**. *Expect:* the **real** My ID, the inbox, and no onboarding. Power off.
+- Then, in download mode, a checkpoint read with roles:
 
   ```sh
   PORT=/dev/cu.usbmodemXXXX
   R3="$BK/$(date +%Y%m%d-%H%M%S)-migrated"
-  mkdir -m 700 "$R3"
-  esp read-flash 0 ALL "$R3/flash-current.bin"
-  esp verify-flash 0x0 "$R3/flash-current.bin"
-  cardlab image verify "$R3/flash-current.bin" --expect-pubkey-prefix XXXXXXXX > "$R3/verify.json"
+  mkdir -m 700 "$R3" && macrec "$R3/mac.txt" && cmp -s "$P1/mac.txt" "$R3/mac.txt" && security_ok "$R3/security.txt" && esp read-flash 0 ALL "$R3/flash-current.bin" && esp verify-flash 0x0 "$R3/flash-current.bin" && cardlab image verify "$R3/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX > "$R3/verify.json" && echo CHECKPOINT-OK
   ```
 
-- **Replace `XXXXXXXX`** with the real My ID prefix. *Expect:* `passed`. `R3` is the new rollback point for the Launcher layout.
+- **Replace `XXXXXXXX`** with the real My ID prefix. *Expect:* `CHECKPOINT-OK`. `R3` is the verified post-migration state and the baseline for 8h.
+- **The full-image rollback image stays `P1`.** `rgate` checks its backup with a plain `cardlab image verify`, which fails on a Launcher layout with a guest partition (the cause in #39; seen on the rehearsal's Launcher-layout reads), so `R3` can't yet be an `rgate` image.
 
-**8h. Prove it on the mesh.**
-- **Prepare the radio:** unpowered, attach the Cap with an antenna; power on; confirm 902–928 MHz.
-- Run the runbook's verification checklist with the T114.
-- Switch to Bit Pirate and back three times, then repeat the identity check.
-- Finally switch off, unplug, and remove the Cap before any further download-mode work.
+**8h. Save, switch and reload guest data (Cap removed).** The guest's first storage use beside the real identity, as in Stage 4 steps 4–8. Each read is a [checkpoint read](#checkpoint-read-read-only) with the real prefix, and each `compare` runs on its own ([comparing reads](#checkpoint-read-read-only)).
+1. **Save:** power on, press Enter, Bit Pirate's tile → Launch, and **save a disposable profile** (no real Wi-Fi or other credentials). This formats its own LittleFS `spiffs`. Note the profile's name. Power off.
+2. **Saved-guest read:** add `--guest spiffs --guest-size 0x70000 --guest-filesystem littlefs`.
+   - *Expect:* `CHECKPOINT-OK`. Record its guest digest (`jq -r .guest.sha256 "$C/verify.json"`) and keep its folder as `S` (`S="$C"`).
+   - `cardlab image compare "$R3/flash-current.bin" "$S/flash-current.bin"`: its `DIFF` lines may name only the guest's `spiffs`, `otadata`, NVS bookkeeping and, if Bit Pirate crashed, `coredump`. **If `partition:mcdata` appears, MeshCore's data changed while only the guest ran: don't boot MeshCore; stop and report.**
+3. **Switch** MeshCore → Bit Pirate → MeshCore three times, as in Stage 4 step 6: in Bit Pirate, stop at its first screen. *Expect:* the real My ID every time, with no onboarding. Power off.
+4. **Post-switch read:** add `--guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --guest-sha256 GUESTDIGEST` (step 2's digest).
+   - *Expect:* `CHECKPOINT-OK`: the identity and the guest's saved bytes both survived the switches. If only `guest_unchanged` fails, follow Stage 5's rule.
+   - Against `S`: `otadata` and NVS bookkeeping only. Without the radio MeshCore has nothing new to store; **if `mcdata` differs, stop and report** (as in 6f).
+5. **Reload:** boot Bit Pirate and load the saved profile. *Expect:* it is listed and loads [HW]: the app can still read what the bytes preserve. If it is missing or won't load, power off and report; don't save a new one. If Bit Pirate crashes (attempt 2 recorded a core dump here), note it. Power off.
+
+**8i. Prove it on the mesh.**
+- **Prepare the radio:** unpowered, attach the Cap with an antenna; power on, press Enter, launch MeshCore; confirm 902–928 MHz.
+- Check Bluetooth with the Cap fitted (re-pair first: installing Launcher erased the bonds), then run the runbook's verification checklist with the T114. MeshCore's radio and Bluetooth have **not** yet been exercised as a Launcher resident (the rehearsal kept the Cap removed under Launcher), so this is the first such check [HW]. It also confirms the identity on the mesh after the guest's save, switches and reload.
+- Then switch off, unplug, and remove the Cap.
+
+**8j. Final verified snapshot (read-only).** After the persistence and mesh tests; download mode, Cap removed:
+
+```sh
+PORT=/dev/cu.usbmodemXXXX
+R4="$BK/$(date +%Y%m%d-%H%M%S)-migrated-final"
+mkdir -m 700 "$R4" && macrec "$R4/mac.txt" && cmp -s "$P1/mac.txt" "$R4/mac.txt" && security_ok "$R4/security.txt" && esp read-flash 0 ALL "$R4/flash-current.bin" && esp verify-flash 0x0 "$R4/flash-current.bin" && cardlab image verify "$R4/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-pubkey-prefix XXXXXXXX > "$R4/verify.json" && (cd "$R4" && shasum -a 256 flash-current.bin verify.json > SHA256SUMS) && chmod 400 "$R4/flash-current.bin" && echo CHECKPOINT-OK
+jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
+```
+
+- **Replace `XXXXXXXX`** with the real My ID prefix. *Expect:* `CHECKPOINT-OK`, and no names from the last command.
+- Compare `jq -r .guest.sha256 "$R4/verify.json"` with 8h's digest and note the result: loading the profile may legitimately write (as in 6a).
+- Against 8h step 4's read (`compare`, on its own), account for every difference: `mcdata` (the checklist's messages, contacts auto-added from adverts, and their `/bl/…` blobs), `otadata`, NVS (including the new bond), `coredump` if Bit Pirate crashed, and the guest's `spiffs` if the reload wrote. Bootloader, table and apps must be unchanged. Anything else: stop and report.
+- **`R4` is the verified record of the accepted migrated state.** Like `R3` it can't be an `rgate` image, so `P1` stays the full-image rollback image.
 
 ## Acceptance
 
-- The identity check passes after the migration and again after three guest switches.
+- The real identity is intact after the migration (8g: My ID on screen, `R3` with the real prefix) and after the guest's save, three switches and reload (8h step 4's read; 8i on the mesh).
+- **The guest's data persists:** it saves a profile (8h step 1), its saved bytes are unchanged after three switches (8h step 4, `--guest-sha256`), and the app loads the profile again (8h step 5) [HW].
+- The guest's first storage use left `mcdata` unchanged (8h step 2).
+- With MeshCore as a Launcher resident, the runbook's verification checklist passes on the mesh, and Bluetooth connects and synchronises with the Cap fitted (8i).
+- **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests, with every difference accounted for and its checksums recorded.
 - Every checkpoint read printed `CHECKPOINT-OK`.
-- The guest's data persists across switches.
-- **The rollback was exercised for real** (Stage 7) and restored the real identity.
+- **The rollback was exercised for real** (Stage 7) and restored the real identity. *Met in rehearsal attempt 2 (2026-12-02): byte-identical to `P0`, verified on the mesh.*
 - No secret material was printed, committed or written inside the repository.
 - Any co-install policy is recorded (as an ADR only if it passes the three gates).
 
@@ -513,13 +673,16 @@ pgate && esp write-flash "$(cat "$P/part-offset.txt")" "$VOL"
 | Symptom | Action |
 |---|---|
 | A gate prints no `GATE-OK`/`PGATE-OK` | Fix the reason it names; nothing was written |
-| MeshCore shows onboarding after a write | **Don't complete it.** Power off, then run the Stage 7 rollback with the latest verified read |
+| MeshCore shows onboarding after a write | **Don't complete it.** Power off. With approval, the [emergency rollback](#emergency-rollback-write) to `P0` (rehearsal) or `P1` (migration) |
 | MeshCore shows onboarding after a guest was installed or used | **Don't complete it.** Power off and take a checkpoint read into a new directory, as evidence. The guest probably shares MeshCore's partition (rehearsal attempt 1). A rollback needs approval |
 | A checkpoint after the rename shows no `mcdata` | The rename wasn't written. Rename again, then Apply Changes |
 | Launcher's delete confirmation reads "… + SPIFFS?" or "… + FAT?" | **Cancel.** The app links a data partition that the delete would erase. Take a checkpoint read with `--deleting APP` |
 | A checkpoint doesn't print `CHECKPOINT-OK` | Stop. Don't boot MeshCore or the guest. Nothing was written; report the failing check names |
+| `cardlab image compare` ends `FAILED` between two Launcher-layout reads | Expected until #39 (guest judged as SPIFFS; boot-slot changes). Read its `DIFF` lines, and take the verdict from `image verify` with roles and the step's byte comparison |
+| An owner-operated write's summary is missing a line | Stop. Don't retry. If `PGATE-OK`/`GATE-OK`, `ROLLBACK-SOURCE` or the safety-read line is missing, nothing was written; otherwise take a read-only verification before deciding |
+| Bluetooth connects but doesn't synchronise | Power off, fit the Cap with its antenna, and try again (rehearsal attempt 2; cause not established) |
 | Launcher doesn't see the SD card (Launcher #460) | Try another card or reformat as FAT32/MBR; nothing on flash changed |
-| Power lost during a Launcher partition-table write; device boot-loops | Manual download mode, then the Stage 7 rollback |
-| Bit Pirate or another guest overwrote `mcdata` | Stage 7 rollback, then review the guest against the rules above |
+| Power lost during a Launcher partition-table write; device boot-loops | Manual download mode, then (with approval) the [emergency rollback](#emergency-rollback-write) |
+| Bit Pirate or another guest overwrote `mcdata` | The [emergency rollback](#emergency-rollback-write) (with approval), then review the guest against the rules above |
 
-Every rollback writes a verified full image of this device (`rgate`), so the device always returns to a known state.
+**A rollback has succeeded only when its verification passes.** `rgate` checks before writing that the image is a verified full image of this device; that makes a rollback safe to attempt, not certain to finish. Success is the read-only verification afterwards (7c's checks against the selected image). If the write is interrupted (power loss, an unplugged cable, summary lines missing after `GATE-OK`) or that verification fails, the flash may be partly written and its state is unknown: don't boot it. Put it in download mode (hold G0 while connecting USB), take a read-only read as evidence, and report. Another attempt is a new write with its own approval.
