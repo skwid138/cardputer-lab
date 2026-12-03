@@ -25,7 +25,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
   - It passes when:
     - both reads are complete 8 MiB images;
     - the bootloader, partition table and apps are identical;
-    - otadata boots the same slot;
+    - otadata boots the same slot (or, with `--expect-boot-b`, the second read's otadata selects exactly that app);
     - every SPIFFS partition readable in the first read is still mountable in the second;
     - the MeshCore identity file is unchanged, judged in exactly one partition: the `--resident`, or else the only SPIFFS-subtype partition in both reads ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one and no `--resident`, `identity_identical` is `null` and compare fails. An identity file absent from both reads is `null`, absent from one is `false`.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
@@ -37,13 +37,24 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - the pass/fail conditions are listed as named `checks` (`a_passes_verify`, `b_passes_verify`, `code_identical`, `same_size`, `boot_slot_identical`, `data_partitions_usable_in_b`, with `--guest` also `guest_filesystem_kept`, then `identity_identical`), and `boot_slot` names the app each read boots;
     - if the first read's partition table can't be read, the report has an `error` and its `checks` are `a_passes_verify`, `b_passes_verify` and a failed `a_partition_table_readable`, so `.checks[]` always works with context.
   - **Without the context, a Launcher read with a guest data partition fails** (#44): the guest's partition makes two SPIFFS-subtype partitions, so each read fails `identity_partition_unambiguous` and `identity_identical` is `null`. A guest holding LittleFS over residual SPIFFS block headers also fails `data_partition_<guest>_magic`, as `verify` without `--guest` does. The region report is still correct, and the report's fields are the same as before.
-  - **A boot-slot change still fails, with or without context.** Under Launcher every app launch changes the boot slot, so two reads around a launch fail `boot_slot_identical`. With context that is its own named check, so it can be told apart from a verification failure:
+  - **A boot-slot change fails by default, with or without context.** Under Launcher every app launch changes the boot slot, so two reads around a launch fail `boot_slot_identical`. With context that is its own named check, so it can be told apart from a verification failure:
 
     ```sh
     jq -r '.checks[] | select(.passed == false) | .name' compare.json
     ```
 
-    Whether a Launcher context should accept a boot-slot change is an open owner decision ([#39](https://github.com/skwid138/cardputer-lab/issues/39)).
+  - **`--expect-boot-b APP`** (needs `--resident`) is for two reads around an expected launch (owner decision A3, [#39](https://github.com/skwid138/cardputer-lab/issues/39)). It replaces `boot_slot_identical` with **`b_boots_expected_app`**: the second read's otadata must select exactly the OTA app partition `APP`. Every other check stays, including that the selected app verifies. `boot_slot` gains `expected_b`, and `boot_slot_identical` is still reported. Following ESP-IDF v4.4.7's bootloader, the check **fails closed** when:
+    - the second read's table is unreadable;
+    - it has no otadata partition, or more than one (cardlab's reading and the bootloader's could differ);
+    - its OTA app subtypes aren't exactly `ota_0`…`ota_N`, with no gaps or duplicates (the bootloader indexes slots by subtype);
+    - no partition, or more than one, is labelled `APP`, or `APP` isn't an OTA app partition;
+    - otadata has no valid entry: erased, bad CRC, or `INVALID`/`ABORTED` states. The bootloader would then fall back to factory or `ota_0`, and a fallback is not a selection, even when it happens to land on `APP`;
+    - the selected entry is `PENDING_VERIFY`, which a bootloader built with app rollback aborts instead of booting.
+    - Otherwise it passes only if the selected slot is `APP`.
+
+    ```sh
+    uv run cardlab image compare BEFORE_LAUNCH AFTER_LAUNCH --resident mcdata --guest spiffs --expect-boot-b bitpir
+    ```
 
 ### Migration commands
 
@@ -100,6 +111,7 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
       - `ambiguous` (both a LittleFS superblock and valid SPIFFS magic).
     - Residual SPIFFS headers never mask a LittleFS superblock (#37).
     - **`--guest-filesystem KIND`** requires those contents, e.g. `littlefs` once the guest has saved data. `ambiguous` matches no KIND, so the check fails closed.
+    - **Ambiguity is reported, never resolved** (owner decision A4). `ambiguous` appears in `guest.filesystem` (and in `compare`'s `a/b.guest_filesystem`). It fails wherever a filesystem is required (`--guest-filesystem`, in `verify` and `compare`). cardlab never formats, erases or writes anything to resolve it.
     - **Recognition is not integrity:** `littlefs` means the superblock signature is there. It doesn't mean the filesystem is intact or would mount, and nothing else in it is parsed. Byte-level persistence is `--guest-sha256`'s job, and whether the guest can still load its data is a hardware check.
     - Data partitions other than the named guest are still read as SPIFFS. A guest's LittleFS over residual SPIFFS headers therefore fails `data_partition_<label>_magic` when `--guest` isn't given (fails closed).
     - **`--guest-sha256 DIGEST`** requires the guest's bytes to equal an earlier report's `guest.sha256`. This is how a final read proves the guest's data persisted, rather than merely that a filesystem is there.

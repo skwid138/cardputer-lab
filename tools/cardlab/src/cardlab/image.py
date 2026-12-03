@@ -805,7 +805,53 @@ def _image_validity(blob: bytes, context: CompareContext | None = None) -> dict[
     return validity
 
 
-def compare(first: bytes, second: bytes, context: CompareContext | None = None) -> dict[str, Any]:
+def _boots_expected_app(blob: bytes, table: PartitionTable | None, app: str) -> Check:
+    """The second read's otadata selects exactly ``app`` (owner decision A3, #39).
+
+    Replaces boot-slot equality when a Launcher launch between the reads is expected. ESP-IDF's
+    bootloader (v4.4.7 bootloader_utility.c) boots OTA slot (seq - 1) % count of the valid
+    otadata entry with the highest sequence, indexing slots by OTA subtype, and reads the
+    last otadata partition in the table. Anything that leaves the choice open fails: no
+    single otadata partition, OTA subtypes that aren't ota_0..ota_N, ``app`` not exactly one
+    OTA app partition, no valid entry (the bootloader's fallback is not a selection), or a
+    selected entry pending verification (a rollback-enabled bootloader aborts it).
+    """
+    name = "b_boots_expected_app"
+    if table is None:
+        return Check(name, False, "b's partition table is unreadable")
+    slots = table.ota_app_partitions()
+    if [p.subtype for p in slots] != list(range(0x10, 0x10 + len(slots))):
+        detail = "b's OTA app slots are not ota_0 to ota_N without gaps or duplicates"
+        return Check(name, False, detail)
+    matches = [p for p in table.partitions if p.label == app]
+    if len(matches) != 1:
+        return Check(name, False, f"{len(matches)} partitions labelled {app} in b")
+    if matches[0] not in slots:
+        return Check(name, False, f"{app} is not an OTA app partition in b")
+    otadata = [p for p in table.partitions if (p.type, p.subtype) == (0x01, _SUBTYPE_OTADATA)]
+    if len(otadata) != 1:
+        return Check(name, False, f"{len(otadata)} otadata partitions in b")
+    selection = select_boot_slot(_slice(blob, otadata[0]), ota_slot_count=len(slots))
+    if selection.valid_entries == 0 or selection.slot is None:
+        return Check(name, False, "b's otadata has no valid entry, so it selects no app")
+    if selection.pending_verify:
+        detail = (
+            "b's selected otadata entry is pending verification, which a rollback-enabled "
+            "bootloader would abort"
+        )
+        return Check(name, False, detail)
+    selected = slots[selection.slot].label
+    detail = "" if selected == app else f"b's otadata selects {selected}, not {app}"
+    return Check(name, selected == app, detail)
+
+
+def compare(
+    first: bytes,
+    second: bytes,
+    context: CompareContext | None = None,
+    *,
+    expect_boot_b: str | None = None,
+) -> dict[str, Any]:
     """Compare two reads of the same MeshCore device.
 
     Passing requires positive evidence, never the absence of a finding: both images must
@@ -820,7 +866,13 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
     identity are compared in the resident only, and the pass/fail conditions are also
     reported as named checks. The boot-slot condition is unchanged: a different boot slot
     still fails, but as its own check, apart from any verification failure.
+
+    ``expect_boot_b`` (needs a context) replaces boot-slot equality with
+    ``b_boots_expected_app``: the second read's otadata must select exactly that app
+    partition. Every other condition stays.
     """
+    if expect_boot_b is not None and context is None:
+        raise ValueError("expect_boot_b needs a Launcher context")
     report: dict[str, Any] = {"version": 1}
     if context is not None:
         report["context"] = context.summary()
@@ -864,6 +916,8 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
     report["boot_slot_identical"] = boot_a == boot_b
     if context is not None:
         report["boot_slot"] = {"a": boot_a, "b": boot_b}
+    if expect_boot_b is not None:
+        report["boot_slot"]["expected_b"] = expect_boot_b
 
     files: list[dict[str, Any]] = []
     data_partitions: list[dict[str, Any]] = []
@@ -897,12 +951,15 @@ def compare(first: bytes, second: bytes, context: CompareContext | None = None) 
     report["identity_identical"] = identity_identical
     unusable = [d["label"] for d in data_partitions if not d["usable_in_b"]]
     boot_detail = "" if boot_a == boot_b else f"a boots {boot_a}, b boots {boot_b}"
+    boot_check = Check("boot_slot_identical", boot_a == boot_b, boot_detail)
+    if expect_boot_b is not None:
+        boot_check = _boots_expected_app(second, second_table, expect_boot_b)
     conditions = [
         Check("a_passes_verify", report["a"]["valid"], _failed_count(report["a"])),
         Check("b_passes_verify", report["b"]["valid"], _failed_count(report["b"])),
         Check("code_identical", report["code_identical"]),
         Check("same_size", report["same_size"]),
-        Check("boot_slot_identical", boot_a == boot_b, boot_detail),
+        boot_check,
         Check("data_partitions_usable_in_b", not unusable, ", ".join(unusable)),
     ]
     if context is not None and context.guest is not None:

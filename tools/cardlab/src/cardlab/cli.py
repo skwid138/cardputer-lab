@@ -219,7 +219,8 @@ def _parser() -> argparse.ArgumentParser:
             "--guest): both images are then verified with it, the guest is classified rather "
             "than read as SPIFFS, MeshCore's files are compared in the resident only, and the "
             "pass/fail conditions are listed as named checks. A boot-slot change still fails, "
-            "as its own check (boot_slot_identical)."
+            "as its own check (boot_slot_identical), unless --expect-boot-b names the app the "
+            "second read's otadata must select."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -254,6 +255,16 @@ def _parser() -> argparse.ArgumentParser:
         "--guest-filesystem",
         choices=["erased", "littlefs", "spiffs", "unformatted"],
         help="what the guest partition must hold in both reads (needs --guest)",
+    )
+    compare.add_argument(
+        "--expect-boot-b",
+        type=_label,
+        metavar="APP",
+        help=(
+            "the OTA app partition (e.g. bitpir) that the second read's otadata must select, "
+            "for reads around a launch in Launcher; replaces boot_slot_identical with "
+            "b_boots_expected_app, and every other check stays (needs --resident)"
+        ),
     )
 
     extract = _command(
@@ -422,6 +433,7 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 for flag, value in (
                     ("--resident-size", args.resident_size),
                     ("--guest", args.guest),
+                    ("--expect-boot-b", args.expect_boot_b),
                 ):
                     if value is not None:
                         raise _UsageError(f"{flag} needs --resident")
@@ -442,7 +454,9 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                     guest_size=args.guest_size,
                     guest_filesystem=args.guest_filesystem,
                 )
-            return image.compare(_read(args.first), _read(args.second), context)
+            return image.compare(
+                _read(args.first), _read(args.second), context, expect_boot_b=args.expect_boot_b
+            )
         case ("image", "extract-spiffs"):
             try:
                 report = transplant.extract(_read(args.image), args.partition, args.output)
