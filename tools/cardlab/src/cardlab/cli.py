@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import image, slot, spiffsgen, transplant
+from cardlab import image, reclaim, slot, spiffsgen, transplant
 from cardlab.partitions import PartitionTableError
 
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
@@ -348,6 +348,42 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--size", type=_size, required=True, help="e.g. 0x170000")
         command.add_argument("--artifact", type=Path, required=True, help="the app image")
         command.add_argument("--artifact-sha256", type=_sha256, required=True, metavar="DIGEST")
+
+    # One-time sanitation of reclaimed flash (#50, B6): egate's host-side checks. Read-only.
+    region_group = groups.add_parser(
+        "region", help="plan and check the one-time erase of reclaimed flash"
+    )
+    region_commands = region_group.add_subparsers(dest="command", required=True)
+    region_plan = _command(
+        region_commands,
+        "plan",
+        "compute and check the reclaimed ranges before an erase",
+        "Reclaimed: the bytes SOURCE (a standalone layout) kept in a data partition that "
+        "PREERASE (a Launcher layout) gives to the guest's new data partition or leaves "
+        "unallocated. Passes only when both tables are valid, PREERASE holds exactly the "
+        "stated resident and guest and otherwise only apps and nvs/otadata/phy/coredump, the "
+        "guest holds no filesystem yet, and every range is 4 KiB aligned and clear of the "
+        "bootloader, the table and every partition but the guest. Reports addresses, "
+        "lengths, labels and block roles, never contents.",
+    )
+    region_plan.add_argument("source", type=Path, help="the standalone source image (P1)")
+    region_plan.add_argument("preerase", type=Path, help="full read taken just before the erase")
+    region_verify = _command(
+        region_commands,
+        "verify-erase",
+        "check a post-erase read against the pre-erase read",
+        "Recomputes the plan, then passes only when POSTERASE is 0xFF in every planned range "
+        "and equal to PREERASE everywhere else. A failing region names its first differing "
+        "address, never the bytes.",
+    )
+    region_verify.add_argument("source", type=Path, help="the standalone source image (P1)")
+    region_verify.add_argument("preerase", type=Path, help="full read taken just before the erase")
+    region_verify.add_argument("posterase", type=Path, help="full read taken after the erase")
+    for command in (region_plan, region_verify):
+        command.add_argument("--resident", type=_resident_label, required=True)
+        command.add_argument("--resident-size", type=_size, required=True, help="e.g. 0x70000")
+        command.add_argument("--guest", type=_label, required=True, help="e.g. spiffs")
+        command.add_argument("--guest-size", type=_size, required=True, help="e.g. 0x70000")
     return parser
 
 
@@ -534,6 +570,21 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             if args.command == "plan":
                 return slot.plan(_read(args.prewrite), artifact, request)
             return slot.verify_write(_read(args.prewrite), _read(args.postwrite), artifact, request)
+        case ("region", "plan" | "verify-erase"):
+            if args.guest == args.resident:
+                raise _UsageError("--guest and --resident must be different partitions")
+            if _same_file(args.source, args.preerase):
+                raise _UsageError("SOURCE and PREERASE must be different reads")
+            regions = reclaim.RegionRequest(
+                args.resident, args.resident_size, args.guest, args.guest_size
+            )
+            if args.command == "plan":
+                return reclaim.plan(_read(args.source), _read(args.preerase), regions)
+            if _same_file(args.preerase, args.posterase):
+                raise _UsageError("POSTERASE must be a new read, not PREERASE")
+            return reclaim.verify_erase(
+                _read(args.source), _read(args.preerase), _read(args.posterase), regions
+            )
     raise _UsageError(f"unknown command {args.group} {args.command}")
 
 
