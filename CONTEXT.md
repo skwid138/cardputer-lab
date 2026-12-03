@@ -106,6 +106,18 @@ The Cardputer's factory MAC address, recorded with every flash image to prove wh
 Writing a flash image or partition image back to the same device it came from, after the device MAC matches.
 _Avoid_: reflash (implies a release binary)
 
+**Rollback image**:
+The verified flash image a full restore would write if something went wrong now; for the real migration, the fresh read taken just before it.
+_Avoid_: backup (unqualified), the latest read (a checkpoint read is not automatically one)
+
+**Recovery session**:
+The private record binding the rollback image to its device, phase and layout context, so the restore gate refuses any other source; it prevents operator mistakes and authorizes nothing.
+_Avoid_: lock, authorization
+
+**Mixed layout**:
+A Launcher layout with the resident's data partition and a guest's own data partition, today `mcdata` (SPIFFS) and `spiffs` (LittleFS).
+_Avoid_: Launcher image (unqualified)
+
 **Transplant**:
 Restoring a partition image into a different partition layout on the same device, for example into a Launcher-managed data partition.
 
@@ -122,6 +134,7 @@ The proof that an identity survived a change: the node's public key is unchanged
 - A **Config export** holds part of the **Node data** and cannot replace a **Flash image** for recovery.
 - **Launcher** installs one or more firmwares; two firmwares that select the same **Data partition** create a **Storage collision**.
 - A **Restore** or **Transplant** is complete only after an **Identity check** with the **Peer node** passes.
+- A **Recovery session** binds one **Rollback image** of one **Cardputer** for one phase; restoring any other **Flash image** needs a new, separately approved binding.
 - Writing an **Identity** to any device other than its own is a **Clone**, which is forbidden.
 
 ## Example dialogue
