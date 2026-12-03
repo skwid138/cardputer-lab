@@ -1,6 +1,9 @@
 """cardlab fw: manifest validation, inspect, check and fetch, through the command line."""
 
+import http.client
+import io
 import json
+import ssl
 from pathlib import Path
 from typing import Any
 
@@ -194,6 +197,9 @@ GUEST = "firmware.2"
         (f"{GUEST}.install.data", [{"label": "x", "subtype": "nvs", "size": 1}], "subtype must be"),
         (f"{GUEST}.mounts", [{"filesystem": "littlefs", "locate": "label"}], "label is missing"),
         (f"{GUEST}.sd", "yes", "sd must be true or false"),
+        (f"{GUEST}.mounts", _DELETE, "mounts is missing"),
+        (f"{GUEST}.assessment.verdict", "unsafe", "sd = true needs a safe or conditional"),
+        (f"{GUEST}.assessment.verdict", "unassessed", "sd = true needs a safe or conditional"),
         ("firmware.0.sd", True, "Launcher is flashed over USB"),
         ("layout.resident_data", "nvs", "must name exactly one data/spiffs partition"),
         ("layout.resident", "nobody", "layout.resident must name exactly one"),
@@ -399,6 +405,7 @@ def test_check_passes_a_guest_with_its_own_partition(
         "guest@v1.0_fits": True,
         "resident_mounts_its_own_data": True,
         "no_storage_collision": True,
+        "no_guest_install_adopts_resident_data": True,
         "guest@v1.0_source_assessment": True,
     }
     mounts = {m["firmware"]: m["partition"] for m in report["mounts"]}
@@ -455,6 +462,88 @@ def test_check_accepts_a_resident_mount_that_points_elsewhere(
     assert checks(report)["resident_mounts_its_own_data"] is True
 
 
+def test_check_flags_a_guest_install_that_adopts_the_resident_data_without_mounting_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding 1a: Launcher takes over an existing same-label partition at install time,
+    whatever the guest mounts later. With MeshCore's data still labelled spiffs, a guest that
+    declares spiffs (and mounts nothing) adopts it: what the migration guide forbids."""
+    path = setup(tmp_path, [bit_pirate_like(mounts=[])])
+    code, report, _ = check(capsys, path, "guest")
+    assert code == 0
+    code, report, err = check(capsys, path, "guest", "--resident-label", "spiffs")
+    assert code == 1
+    assert checks(report)["no_guest_install_adopts_resident_data"] is False
+    assert checks(report)["no_storage_collision"] is True  # no runtime mount: not a collision
+    assert report["adoptions"] == [
+        {"firmware": "guest@v1.0", "partition": "spiffs", "payload_copied": None}
+    ]
+    assert "FAIL no_guest_install_adopts_resident_data: guest@v1.0 declares spiffs" in err
+
+
+def test_check_flags_a_guest_declaring_the_resident_label_and_mounting_elsewhere(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding 1b: a guest that declares mcdata itself but mounts storage."""
+    storage = [
+        {
+            "filesystem": "littlefs",
+            "locate": "label",
+            "label": "storage",
+            "format_on_fail": "at-boot",
+            "evidence": "synthetic",
+        }
+    ]
+    data = [{"label": "mcdata", "subtype": "spiffs", "size": 0x70000}]
+    path = setup(tmp_path, [bit_pirate_like(data=data, mounts=storage)])
+    code, report, err = check(capsys, path, "guest")
+    assert code == 1
+    assert checks(report)["no_guest_install_adopts_resident_data"] is False
+    reused = [p for p in report["planned_layout"] if p["label"] == "mcdata"]
+    assert reused == [
+        {
+            "label": "mcdata",
+            "type": "data",
+            "subtype": "spiffs",
+            "offset": "0x2e0000",
+            "size": "0x70000",
+            "new": False,
+        }
+    ]
+    assert "NOTE guest@v1.0: a littlefs mount finds no partition" in err
+
+
+def test_check_records_whether_an_adopting_install_copies_a_payload(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from builders import Entry
+
+    table = [
+        Entry(1, 0x02, 0x9000, 0x5000, "nvs"),
+        Entry(0, 0x00, 0x10000, 0x100000, "factory"),
+        Entry(1, 0x82, 0x110000, 0x70000, "mcdata"),
+    ]
+    blob = merged_blob(table, extra={0x110000: b"\x01" * 64})
+    data = [{"label": "mcdata", "subtype": "spiffs", "size": 0x70000}]
+    guest = entry("payload", blob, app_slot=0x10000, data=data, mounts=[])
+    path = setup(tmp_path, [guest])
+    cached = tmp_path / "cache" / "payload" / "v1.0" / "payload.bin"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(blob)
+    code, report, _ = check(capsys, path, "payload")
+    assert code == 1
+    assert report["adoptions"][0]["payload_copied"] is True
+
+
+def test_require_artifacts_fails_closed_on_an_uncached_guest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = setup(tmp_path, [bit_pirate_like()])
+    code, report, _ = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    assert checks(report)["guest@v1.0_artifact_verified"] is False
+
+
 def test_check_flags_two_guests_sharing_spiffs_and_a_guest_that_does_not_fit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -501,7 +590,8 @@ def test_check_flags_two_guests_sharing_spiffs_and_a_guest_that_does_not_fit(
 def test_check_requires_a_safe_or_conditional_source_assessment(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], verdict: str, passes: bool
 ) -> None:
-    path = setup(tmp_path, [bit_pirate_like(verdict=verdict)])
+    # Only safe or conditional guests may be selected for the SD card (sd = true).
+    path = setup(tmp_path, [bit_pirate_like(verdict=verdict, sd=False)])
     code, report, _ = check(capsys, path, "guest")
     assert checks(report)["guest@v1.0_source_assessment"] is passes
     assert code == (0 if passes else 1)
@@ -653,7 +743,6 @@ def test_fetch_downloads_verifies_and_is_idempotent(
     ("change", "detail"),
     [
         ("flip", "sha256"),  # same size, one byte different
-        ("short", "sha256"),  # truncated
         ("long", "larger than the pinned"),  # the right bytes plus more
     ],
 )
@@ -663,7 +752,6 @@ def test_fetch_fails_closed_on_digest_mismatch(
     blob = merged_blob()
     body = {
         "flip": blob[:-1] + bytes([blob[-1] ^ 1]),
-        "short": blob[:-1],
         "long": blob + b"extra",
     }[change]
     with http_server({"/dl/guest.bin": body}) as base:
@@ -673,6 +761,89 @@ def test_fetch_fails_closed_on_digest_mismatch(
     assert report["artifacts"][0]["state"] == "digest-mismatch"
     assert detail in report["artifacts"][0]["detail"]
     assert leftovers(tmp_path) == []  # nothing kept, not even a partial file
+
+
+def test_fetch_treats_short_or_broken_transfers_as_retryable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding 3: a short transfer or a dropped connection exits 5, caching nothing."""
+    blob = merged_blob()
+    with http_server({"/dl/guest.bin": blob[:-1]}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (5, "download-failed")
+    assert "short transfer" in report["artifacts"][0]["detail"]
+    # The server promises every byte, sends 100, then hangs up: http.client returns a short
+    # read for a sized read rather than raising.
+    with http_server({"/dl/guest.bin": blob[:100]}, promise=len(blob)) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (5, "download-failed")
+    assert "short transfer: 100 of" in report["artifacts"][0]["detail"]
+    assert leftovers(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("error", "name"),
+    [
+        (ssl.SSLError("decryption failed or bad record mac"), "SSLError"),  # an OSError
+        (OSError(28, "No space left on device"), "OSError"),
+        (http.client.IncompleteRead(b"partial"), "IncompleteRead"),  # an HTTPException
+    ],
+)
+def test_fetch_survives_an_error_mid_stream(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    name: str,
+) -> None:
+    """Fault injection: the transfer fails after the first chunk."""
+    from cardlab import firmware
+
+    class Failing(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            if self.tell():
+                raise error
+            return super().read(size)
+
+    blob = merged_blob()
+    monkeypatch.setattr(firmware, "_open", lambda request, timeout: Failing(blob))
+    path = fetch_setup(tmp_path, "https://example.invalid", blob)
+    code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (5, "download-failed")
+    assert report["artifacts"][0]["detail"].startswith(name)
+    assert leftovers(tmp_path) == []
+
+
+def test_fetch_follows_redirects_but_never_downgrades_https(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import urllib.error
+    import urllib.request
+    from email.message import Message
+
+    from cardlab import firmware
+
+    blob = merged_blob()
+    with http_server(
+        {"/real/guest.bin": blob}, redirects={"/dl/guest.bin": "/real/guest.bin"}
+    ) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (0, "downloaded")
+    handler = firmware._NoDowngrade()
+    request = urllib.request.Request("https://example.invalid/a.bin")
+    with pytest.raises(urllib.error.URLError, match="from https to http"):
+        handler.redirect_request(request, None, 302, "Found", Message(), "http://example.org/a.bin")
+    allowed = handler.redirect_request(
+        request, None, 302, "Found", Message(), "https://cdn.example.invalid/a.bin"
+    )
+    assert allowed is not None
+    loopback = handler.redirect_request(
+        request, None, 302, "Found", Message(), "http://127.0.0.1:8000/a.bin"
+    )
+    assert loopback is not None
 
 
 def test_fetch_reports_upstream_failures_with_exit_5(

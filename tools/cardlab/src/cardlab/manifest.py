@@ -32,7 +32,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 FILESYSTEMS = ("spiffs", "littlefs", "fat")
 LOCATE = ("label", "first-of-subtype")
@@ -269,7 +269,7 @@ def _url_problem(url: str, asset: str) -> str | None:
     parts = urlsplit(url)
     if parts.scheme == "https" and parts.hostname:
         pass
-    elif parts.scheme == "http" and parts.hostname in _LOOPBACK:
+    elif parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS:
         pass  # a local mirror or test server; the digest is still checked
     else:
         return "must be https (or http to a loopback host)"
@@ -397,7 +397,8 @@ def _firmware(r: _Reader, roles: dict[str, str]) -> Firmware:
         install=_install(install_reader) if install_reader else None,
         mounts=tuple(
             _mount(_Reader(m, f"{r.where}.mounts[{i}]", r.problems))
-            for i, m in enumerate(r.tables("mounts"))
+            # Required, so "mounts nothing" is always a deliberate `mounts = []`.
+            for i, m in enumerate(r.tables("mounts", required=True))
         ),
         assessment=(
             _assessment(assessment_reader, guest=role == "guest") if assessment_reader else None
@@ -409,6 +410,11 @@ def _firmware(r: _Reader, roles: dict[str, str]) -> Firmware:
     )
     if role == "launcher" and firmware.sd:
         r.problems.append(f"{r.where}: Launcher is flashed over USB, so sd must be false")
+    verdict = firmware.assessment.verdict if firmware.assessment else None
+    if role == "guest" and firmware.sd and verdict not in ("safe", "conditional"):
+        r.problems.append(
+            f"{r.where}: sd = true needs a safe or conditional verdict, not {verdict}"
+        )
     r.done()
     return firmware
 
