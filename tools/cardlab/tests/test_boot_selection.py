@@ -87,20 +87,41 @@ def test_a_determined_boot_app_passes_and_is_reported(
 ) -> None:
     code, report, text = verify(capsys, image(tmp_path, ota=ota))
     assert code == 0, text
-    assert report["boot_selection"]["status"] == status
-    assert report["boot_selection"]["partition"] == partition
-    assert report["boot_selection"]["otadata_sequence"] == sequence
+    detail = "otadata has no valid entry" if status == "default" else ""
+    assert report["boot_selection"] == {
+        "status": status,
+        "partition": partition,
+        "otadata_sequence": sequence,
+        "detail": detail,
+    }
     assert report["boot_app"]["partition"] == partition
+    assert report["boot_app"]["otadata_sequence"] == sequence
 
 
-def test_without_otadata_the_factory_app_boots(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("table", "detail"),
+    [
+        (entries(app0={"subtype": 0x00}, otadata={"subtype": 0x01}), "no otadata partition"),
+        (entries(otadata={"subtype": 0x01}), "no otadata partition"),
+        (
+            entries(app0={"subtype": 0x00}, app1={"type": 1, "subtype": 0x81}),
+            "no OTA app partition",
+        ),
+    ],
+    ids=["no-otadata-factory", "no-otadata-ota_0", "no-ota-slots-factory"],
+)
+def test_without_an_otadata_selection_the_factory_app_else_ota_0_boots(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], table: list[Entry], detail: str
 ) -> None:
-    table = entries(app0={"subtype": 0x00}, otadata={"subtype": 0x01})  # factory, phy
+    # The otadata entry becomes phy (0x01) or app1 a fat partition; app0 is factory or ota_0.
     code, report, text = verify(capsys, image(tmp_path, table))
     assert code == 0, text
-    assert report["boot_selection"]["status"] == "default"
-    assert report["boot_selection"]["partition"] == "app0"
+    assert report["boot_selection"] == {
+        "status": "default",
+        "partition": "app0",
+        "otadata_sequence": None,
+        "detail": detail,
+    }
 
 
 def test_a_pending_entry_that_is_not_selected_changes_nothing(
@@ -124,13 +145,18 @@ def test_several_otadata_partitions_leave_the_boot_app_open(
     code, report, _ = verify(capsys, image(tmp_path, ota=(1, None), extra_otadata=last))
     assert code == 1
     assert failed_checks(report) == {"boot_app_valid"}
-    assert report["boot_selection"]["status"] == "ambiguous"
-    assert report["boot_selection"]["partition"] is None
-    assert "boot_app" not in report
-    assert boot_detail(report) == (
-        "which app boots is ambiguous: 2 otadata partitions; the bootloader reads the last, "
-        "the running app's esp_ota_ops writes the first"
+    reason = (
+        "2 otadata partitions; the bootloader reads the last, the running app's esp_ota_ops "
+        "writes the first"
     )
+    assert report["boot_selection"] == {
+        "status": "ambiguous",
+        "partition": None,
+        "otadata_sequence": None,
+        "detail": reason,
+    }
+    assert "boot_app" not in report
+    assert boot_detail(report) == f"which app boots is ambiguous: {reason}"
 
 
 def test_an_otadata_partition_smaller_than_two_sectors_boots_nothing(
@@ -180,7 +206,8 @@ SLOTS = "the OTA app slots are not ota_0 to ota_N without gaps or duplicates"
         (
             entries(app0={"subtype": 0x00}, app1={"subtype": 0x00}),
             (None, None),
-            "2 factory app partitions; the bootloader boots the last",
+            "2 factory app partitions; the bootloader boots the last, the running app's "
+            "esp_ota_ops takes the first",
         ),
     ],
     ids=["slot-gap", "duplicate-slot", "no-ota_0", "two-factory-apps"],
@@ -194,8 +221,9 @@ def test_an_irregular_layout_leaves_the_boot_app_open(
 ) -> None:
     code, report, _ = verify(capsys, image(tmp_path, table, ota=ota))
     assert code == 1
-    assert "boot_app_valid" in failed_checks(report)
+    assert failed_checks(report) == {"boot_app_valid"}
     assert report["boot_selection"]["status"] == "ambiguous"
+    assert report["boot_selection"]["detail"] == detail
     assert boot_detail(report) == f"which app boots is ambiguous: {detail}"
 
 
@@ -248,7 +276,27 @@ def test_compare_with_a_context_names_an_open_boot_selection(
     b = with_entries(launcher_read(tmp_path, "b.bin", boot=(1, None)), LAUNCHER_TABLE)
     code, report, _ = compare(capsys, a, b, *CONTEXT)
     assert code == 1
-    assert {"b_passes_verify", "boot_slot_identical"} <= failed_conditions(report)
+    # b's table differs (code_identical), and b's boot app is open.
+    assert failed_conditions(report) == {"code_identical", "b_passes_verify", "boot_slot_identical"}
+    assert report["b"]["failed_checks"] == ["boot_app_valid"]
     assert report["boot_slot"] == {"a": "app0", "b": None}
     detail = next(c["detail"] for c in report["checks"] if c["name"] == "boot_slot_identical")
     assert detail == "which app boots is not established in b"
+
+
+def test_compare_with_a_context_never_finds_two_open_selections_identical(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = with_entries(launcher_read(tmp_path, "a.bin", boot=(1, None)), LAUNCHER_TABLE)
+    b = with_entries(launcher_read(tmp_path, "b.bin", boot=(1, None)), LAUNCHER_TABLE)
+    code, report, _ = compare(capsys, a, b, *CONTEXT)
+    assert code == 1
+    assert failed_conditions(report) == {
+        "a_passes_verify",
+        "b_passes_verify",
+        "boot_slot_identical",
+    }
+    assert report["boot_slot"] == {"a": None, "b": None}
+    assert report["boot_slot_identical"] is False
+    detail = next(c["detail"] for c in report["checks"] if c["name"] == "boot_slot_identical")
+    assert detail == "which app boots is not established in a and b"

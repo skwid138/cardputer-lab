@@ -235,7 +235,7 @@ macrec "$B/mac.txt" && cat "$B/mac.txt"
 | `boot_app_valid` | The app the bootloader would boot (otadata's selection, else the factory app or `ota_0`) has a valid checksum and SHA-256. Fails if the image leaves that app open or would boot nothing; `boot_selection.detail` says why |
 | `data_partition_spiffs_magic` | The SPIFFS block magic matches the partition size, so the firmware would mount it rather than reformat it. One block with an odd magic (an interrupted erase, which SPIFFS erases at mount) is only a warning |
 | `data_partition_spiffs_consistent` | No damaged files and no duplicate live pages in the data partition. A file with a page in that odd-magic block is damaged: the next mount erases it |
-| `meshcore_identity_present`, `identity_size_valid`, `identity_keypair_consistent` | `_main.id` is 96 bytes, and its private half derives its public half |
+| `meshcore_identity_present`, `identity_size_valid`, `identity_keypair_consistent` | `_main.id` is 96 bytes and undamaged (a file in the block erased at mount counts as damaged), and its private half derives its public half |
 | `identity_matches_expected_prefix` | The identity is the one shown as **My ID** on the device |
 | `contacts_size_valid`, `channels_size_valid` | The record files are whole numbers of records |
 

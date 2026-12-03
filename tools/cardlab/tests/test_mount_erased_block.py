@@ -63,6 +63,14 @@ def verify(capsys: pytest.CaptureFixture[str], *args: object) -> tuple[int, dict
     return run(capsys, "image", "verify", *map(str, args))
 
 
+IDENTITY_DAMAGED = {"identity_size_valid", "identity_keypair_consistent"}
+
+
+def check_detail(report: dict[str, Any], name: str) -> str:
+    found: str = next(c["detail"] for c in report["checks"] if c["name"] == name)
+    return found
+
+
 def identity_problems(report: dict[str, Any]) -> list[str]:
     files = report["meshcore"]["files"]
     found: list[str] = next(f["problems"] for f in files if f["name"] == "/identity/_main.id")
@@ -131,10 +139,23 @@ def test_plain_verify_fails_an_identity_in_the_block_erased_at_mount(
 ) -> None:
     code, report, text = verify(capsys, write_image(tmp_path, spiffs=volume(bad)))
     assert code == 1
-    assert {"identity_size_valid", "data_partition_spiffs_consistent"} <= failed_checks(report)
-    assert "data_partition_spiffs_magic" not in failed_checks(report)  # one block is tolerated
+    # The magic check passes: one such block is tolerated. The key pair can't be checked.
+    assert failed_checks(report) == IDENTITY_DAMAGED | {"data_partition_spiffs_consistent"}
+    assert check_detail(report, "identity_size_valid") == "the identity file is damaged"
     assert identity_problems(report) == [PROBLEM]
     assert report["meshcore"]["identity"]["size_valid"] is False
+    assert_no_secrets(text)
+
+
+def test_identity_size_valid_says_why_it_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Only the size is named: never the bytes. (The damaged case is checked above.)
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/identity/_main.id", IDENTITY[:95])
+    code, report, text = verify(capsys, write_image(tmp_path, spiffs=builder.build()))
+    assert code == 1
+    assert check_detail(report, "identity_size_valid") == "95 bytes, not 96"
     assert_no_secrets(text)
 
 
@@ -165,7 +186,7 @@ def test_verify_with_a_launcher_context_fails_an_identity_in_the_block_erased_at
     image.write_bytes(bytes(flash))
     code, report, _ = verify(capsys, image, *check_guest())
     assert code == 1
-    assert {"identity_size_valid", "data_partition_mcdata_consistent"} <= failed_checks(report)
+    assert failed_checks(report) == IDENTITY_DAMAGED | {"data_partition_mcdata_consistent"}
     assert report["meshcore"]["partition"] == "mcdata"
 
 
@@ -174,19 +195,20 @@ def test_verify_with_a_launcher_context_fails_an_identity_in_the_block_erased_at
 
 @pytest.mark.parametrize(
     ("a_bad", "b_bad"),
-    [(None, "header"), ("header", "header"), (None, "data")],
-    ids=["only-b", "both-identical", "only-b-data-page"],
+    [(None, "header"), ("header", "header"), (None, "data"), ("header", None)],
+    ids=["only-b", "both-identical", "only-b-data-page", "only-a"],
 )
 def test_plain_compare_fails_an_identity_in_the_block_erased_at_mount(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], a_bad: str | None, b_bad: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], a_bad: str | None, b_bad: str | None
 ) -> None:
     a = write_image(tmp_path, "a.bin", spiffs=volume(a_bad))
     b = write_image(tmp_path, "b.bin", spiffs=volume(b_bad))
     code, report, _ = compare(capsys, a, b)
     assert code == 1
     assert report["passed"] is False
-    assert "identity_size_valid" in report["b"]["failed_checks"]
-    assert report["a"]["valid"] is (a_bad is None)
+    for side, bad in (("a", a_bad), ("b", b_bad)):
+        assert report[side]["valid"] is (bad is None)
+        assert ("identity_size_valid" in report[side]["failed_checks"]) is (bad is not None)
     # Equal bytes don't make the identity established: the next mount erases them.
     assert report["identity_identical"] is None
 
@@ -216,6 +238,22 @@ def test_extract_refuses_a_volume_with_a_file_in_the_block_erased_at_mount(
     assert code == 1
     assert report["error"] == "partition 'spiffs' is damaged; refusing to extract it"
     assert not out.exists()
+
+
+def test_spiffs_verify_refuses_a_source_with_a_file_in_the_block_erased_at_mount(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # pgate's volume check: the repacked volume holds every file, but the source partition's
+    # identity would not survive its own next mount, so the source is not intact.
+    image = write_image(tmp_path, spiffs=volume("header"))
+    repacked = tmp_path / "volume.bin"
+    repacked.write_bytes(volume())
+    args = ("spiffs", "verify", repacked, "--against", image, "--partition", "spiffs")
+    code, report, _ = run(capsys, *map(str, args), "--expect-size", hex(SPIFFS_SIZE))
+    assert code == 1
+    assert report["source_intact"] is False
+    assert report["consistent"] is True
+    assert report["files"]["differing"] == 0
 
 
 def test_identity_source_keeps_its_stricter_whole_volume_rule(

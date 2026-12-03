@@ -138,7 +138,10 @@ def _default_boot(
     """otadata selects nothing: the factory app boots, else ota_0 (``why`` says why)."""
     factories = [p for p in table.partitions if (p.type, p.subtype) == (0x00, _SUBTYPE_FACTORY)]
     if len(factories) > 1:
-        detail = f"{len(factories)} factory app partitions; the bootloader boots the last"
+        detail = (
+            f"{len(factories)} factory app partitions; the bootloader boots the last, the "
+            "running app's esp_ota_ops takes the first"
+        )
         return BootSelection("ambiguous", reason="no_selection", detail=detail)
     if factories:
         return BootSelection("default", factories[0], reason="no_selection", detail=why)
@@ -813,9 +816,15 @@ def _other_filesystem(region: bytes) -> str | None:
 
 def _meshcore_checks(summary: dict[str, Any], expected_prefix: str | None) -> list[Check]:
     identity = summary["identity"]
+    size_valid = bool(identity.get("size_valid"))
+    size_detail = ""
+    if identity["present"] and not size_valid:
+        size = identity.get("size")
+        damaged = size == _IDENTITY_FILE_SIZE  # the size is right, so a page is not
+        size_detail = "the identity file is damaged" if damaged else f"{size} bytes, not 96"
     checks = [
         Check("meshcore_identity_present", identity["present"]),
-        Check("identity_size_valid", bool(identity.get("size_valid"))),
+        Check("identity_size_valid", size_valid, size_detail),
         Check("identity_keypair_consistent", identity.get("keypair_consistent") is True),
     ]
     if expected_prefix is not None:
