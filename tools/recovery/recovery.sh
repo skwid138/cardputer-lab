@@ -123,7 +123,7 @@ _session_valid() {
     def str($re): type == "string" and test($re);
     def abspath: str("\\A/[^\\x00-\\x1f]+\\z")
       and (split("/") | .[1:] | map(. != "" and . != "." and . != "..") | all);
-    def partlabel: str("\\A[A-Za-z0-9_.-]{1,15}\\z");
+    def partlabel: str("\\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\\z");
     def size: str("\\A0x[0-9a-f]{1,8}\\z") and (test("\\A0x0+\\z") | not);
     ["version", "kind", "created_utc", "phase", "device_mac", "backup_dir", "image",
       "image_sha256", "layout"] as $base
@@ -176,7 +176,9 @@ _sha256_of() { shasum -a 256 <"$1" | awk '{ print $1 }'; }
 
 # _session_check GATE: copy $BK/recovery-session.json to $P/session-now.json (this run's
 # record), validate the copy, and require it to bind exactly this phase ($RPHASE), backup
-# dir ($B), image ($IMG, with its recorded SHA-256) and device ($B/mac.txt). Offline: it
+# dir ($B), image ($IMG, with its recorded SHA-256) and device ($B/mac.txt). B and IMG are
+# compared by file identity (-ef), not spelling: GNU realpath keeps the case as typed, so
+# two spellings of one folder on a case-insensitive volume differ as strings. Offline: it
 # runs before the gate touches the device.
 _session_check() {
   local gate="$1" session="$BK/recovery-session.json" copy="$P/session-now.json" bound
@@ -184,7 +186,11 @@ _session_check() {
     echo "$gate: no recovery session ($session); bind the intended rollback image with rbind" >&2
     return 1
   fi
-  if ! cp "$session" "$copy" || ! _session_valid "$copy"; then
+  if ! cp "$session" "$copy"; then
+    echo "$gate: cannot record the recovery session in $copy" >&2
+    return 1
+  fi
+  if ! _session_valid "$copy"; then
     echo "$gate: the recovery session $session is invalid; bind the rollback image again with rbind" >&2
     return 1
   fi
@@ -193,11 +199,11 @@ _session_check() {
     echo "$gate: the recovery session is for phase '$bound', not '$RPHASE' (stale, or the wrong phase)" >&2
     return 1
   fi
-  if [ ! -d "$B" ] || [ "$(realpath "$B" 2>/dev/null)" != "$(jq -r .backup_dir "$copy")" ]; then
+  if [ ! -d "$B" ] || ! [ "$B" -ef "$(jq -r .backup_dir "$copy")" ]; then
     echo "$gate: B is not the session's rollback source ($(jq -r .backup_dir "$copy")); another source needs its own approved rbind" >&2
     return 1
   fi
-  if [ ! -f "$IMG" ] || [ "$(realpath "$IMG" 2>/dev/null)" != "$(jq -r .image "$copy")" ]; then
+  if [ ! -f "$IMG" ] || ! [ "$IMG" -ef "$(jq -r .image "$copy")" ]; then
     echo "$gate: IMG is not the session's rollback image ($(jq -r .image "$copy"))" >&2
     return 1
   fi
@@ -238,7 +244,7 @@ rbind() {
   : "${BK:?}" "${B:?}" "${IMG:?}"
   local phase="" replaces="" layout="" resident="" resident_size="" guest="" guest_size=""
   local guest_fs="" session="$BK/recovery-session.json" tmp="$BK/recovery-session.json.new"
-  local current="" history n=0 stamp
+  local current="" previous="" history n=0 stamp
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --standalone ]; then
       [ -z "$layout" ] || {
@@ -288,12 +294,17 @@ rbind() {
     echo "rbind: IMG must be a complete 8 MiB image and B its backup dir" >&2
     return 1
   fi
+  if [ "$(dirname "$(realpath "$IMG")")" != "$(realpath "$B")" ]; then
+    echo "rbind: IMG must be directly in B (the backup dir whose SHA256SUMS and mac.txt it uses)" >&2
+    return 1
+  fi
   if [ "$(grep -c . "$B/mac.txt" 2>/dev/null)" != 1 ]; then
     echo "rbind: the backup's MAC record ($B/mac.txt) must hold exactly one address" >&2
     return 1
   fi
   if [ -e "$session" ] || [ -L "$session" ]; then
     current="$(jq -r .phase "$session" 2>/dev/null)"
+    previous="$(jq -r .image "$session" 2>/dev/null)"
     if [ -z "$replaces" ] || [ -L "$session" ] || ! _session_valid "$session" ||
       [ "$current" != "$replaces" ]; then
       echo "rbind: a recovery session is already bound (phase '$current', $(jq -r .image "$session" 2>/dev/null)); replacing it needs --replaces with that phase (an unreadable one must be moved aside by hand)" >&2
@@ -344,6 +355,12 @@ rbind() {
   if ! mv "$tmp" "$session"; then
     echo "rbind: cannot put the new session in place; no session is bound now" >&2
     return 1
+  fi
+  if [ -n "$current" ]; then
+    echo "rbind: replaced the binding for phase $current ($previous)"
+    if [ "$previous" = "$(realpath "$IMG")" ]; then
+      echo "rbind: the same image as before, now bound for phase $phase"
+    fi
   fi
   echo "RBIND-OK phase $phase: $layout rollback image $(realpath "$IMG")"
 }
