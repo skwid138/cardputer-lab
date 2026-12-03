@@ -20,6 +20,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
   - the app that otadata would boot (checksum, SHA-256, embedded description);
   - every SPIFFS data partition: block magic (which also reveals the size the filesystem was formatted for), and consistency (no damaged files, no duplicate live pages);
   - when present, the MeshCore identity: it is 96 bytes, its private half derives its public half, and the public key starts with `--expect-pubkey-prefix` (the ID shown on the device, any length);
+  - that there is exactly one identity file in that volume (`identity_file_unique`, which appears only when it fails): which of two same-named files the firmware opens depends on its lookup order;
   - **which partition holds that identity** ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one SPIFFS-subtype partition and no `--resident`, it is ambiguous, and `identity_partition_unambiguous` fails. Under Launcher a guest's data shares the subtype, and which partition MeshCore mounts depends on the layout and the build, so the first one found is never assumed.
 - **`image compare`** reports which regions of two reads differ.
   - It passes when:
@@ -27,7 +28,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - the bootloader, partition table and apps are identical;
     - otadata boots the same slot;
     - every SPIFFS partition readable in the first read is still mountable in the second;
-    - the MeshCore identity file is unchanged, judged in exactly one partition: the `--resident`, or else the only SPIFFS-subtype partition in both reads ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one and no `--resident`, `identity_identical` is `null` and compare fails. An identity file absent from both reads is `null`, absent from one is `false`.
+    - the MeshCore identity file is unchanged, judged in exactly one partition: the `--resident`, or else the only SPIFFS-subtype partition in both reads ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). With more than one and no `--resident`, `identity_identical` is `null` and compare fails. An identity file absent from both reads is `null`, absent from one is `false`, and a volume holding two identity files is `null`.
   - Messages, contacts and preferences may legitimately change between reads; differences in those are reported, not treated as failures.
   - **Launcher layouts need context** ([#39](https://github.com/skwid138/cardputer-lab/issues/39)). Pass the same **`--resident LABEL`** (with optional **`--resident-size`**) and **`--guest LABEL`** (with optional **`--guest-size`** and **`--guest-filesystem`**) that the reads' checkpoint `verify` used. Then:
     - each read must pass `verify` with that context, including its layout checks; a context that doesn't fit a read (a missing label, a resident that isn't the first and lowest SPIFFS partition, a wrong size) fails that read;

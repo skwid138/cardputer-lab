@@ -83,6 +83,10 @@ def _spiffs_partitions(table: PartitionTable) -> list[Partition]:
     return [p for p in table.partitions if p.type == 0x01 and p.subtype == _SUBTYPE_SPIFFS]
 
 
+def _identity_copies(volume: SpiffsVolume) -> int:
+    return sum(1 for f in volume.files if f.name == meshcore.IDENTITY)
+
+
 def _identity_label(tables: list[PartitionTable | None], resident: str | None) -> str | None:
     """The label of the one SPIFFS partition whose identity is MeshCore's in every table.
 
@@ -269,6 +273,11 @@ def _verify_data(
             summary["partition"] = partition.label
             report["meshcore"] = summary
             checks.extend(_meshcore_checks(summary, expected_prefix))
+            copies = _identity_copies(volume)
+            if copies > 1:
+                # Which same-named file the firmware opens depends on its lookup order.
+                detail = f"{copies} identity files in {partition.label}"
+                checks.append(Check("identity_file_unique", False, detail))
     if report["meshcore"] is None:
         checks.append(Check("meshcore_identity_present", False, "no MeshCore identity found"))
 
@@ -792,6 +801,8 @@ def _identity_identical(
     b_volume = second.get(label) if label is not None else None
     if a_volume is None or b_volume is None:
         return None
+    if _identity_copies(a_volume) > 1 or _identity_copies(b_volume) > 1:
+        return None  # which copy counts is not established
     a, b = meshcore.file_digests(a_volume), meshcore.file_digests(b_volume)
     if meshcore.IDENTITY not in a and meshcore.IDENTITY not in b:
         return None
