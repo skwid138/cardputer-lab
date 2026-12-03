@@ -4,7 +4,7 @@ The reproducible evidence behind the binary facts in the [firmware compatibility
 
 - **Status:** research artefact. Not a `cardlab` command and not the #6 manifest; #6 can port the parts it needs.
 - **Data only.** The script reads image bytes. It never executes, flashes or modifies an image, and needs no device.
-- **What a result means:** what Launcher 3.0.0's code *would* do with the image, by emulation of its sizing and placement rules. It is not a hardware observation. One case is cross-checked against the device: Bit Pirate v1.8 as the first guest lands its `spiffs` at 0x730000, as the migration guide expects (`tests/test_inspect_images.py`).
+- **What a result means:** what Launcher 3.0.0's code *would* do with the image, by emulation of its sizing and placement rules. It is not a hardware observation. One case has been checked against the device: Bit Pirate v1.8 as the first guest. The inspector's plan, `spiffs` 0x70000 at 0x730000, matches the table read in rehearsal attempt 2 (2026-12-02, #5), and `tests/test_inspect_images.py` keeps it as a regression check.
 
 | Path | What |
 |---|---|

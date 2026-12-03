@@ -2,23 +2,74 @@
 
 A catalog of third-party firmware for the lab's Cardputer, in two parts:
 
-- **[Guest catalog](#guest-catalog-under-the-resident-layout)** (2026-12-01): how each firmware behaves as a **guest** installed by M5Launcher 3.0.0 next to the resident zbruceli MeshCore and its `mcdata` partition. Per exact version, from upstream source and release images.
+- **[Guest catalog](#guest-catalog-under-the-resident-layout)** (2026-12-01; Bit Pirate's validation updated 2026-12-02): how each firmware behaves as a **guest** installed by M5Launcher 3.0.0 next to the resident zbruceli MeshCore and its `mcdata` partition. Per exact release asset, from upstream source and release images.
 - **[Ecosystem overview](#ecosystem-overview)** (2026-11-30): what exists for the ADV and the Cap, and how well it supports them.
 
-Desk research only. **Nothing here is hardware-validated** unless a row says so. "Safe" means "no mechanism found in source that endangers the resident", not a test result. Re-verify before installing anything: versions change quickly.
+Every guest has a **compatibility class** and a **validation level**, defined [below](#classes-and-validation-levels). One guest, Bit Pirate v1.8, is hardware-validated, and only within the scope its row names. Everything else is desk research. Re-verify before installing anything: versions change quickly.
 
-Labels: **[V]** verified in upstream source (file:line at the cited commit), a release image (SHA-256), or official docs · **[S]** community report · **[I]** inference · **[HW]** needs hardware validation · **[?]** unresolved.
+Labels: **[V]** verified in upstream source (file:line at the cited commit), a release image (SHA-256), or official docs · **[V device]** observed on the lab's Cardputer in a read-only checkpoint read (rehearsal attempt 2, 2026-12-02; the evidence is private, and the [rehearsal record](../research/m5launcher-rehearsal-attempt-2.md) and #5 summarize it) · **[S]** community report · **[I]** inference · **[HW]** needs hardware validation · **[?]** unresolved.
 
-## How to use and maintain this catalog
+## Classes and validation levels
 
-- **Before installing a guest:** find its row, follow its conditions, and keep to the [migration guide's rules](../guides/m5launcher-migration.md#rules-while-launcher-is-installed). A firmware or version that isn't listed is **unassessed**, not safe.
+**Compatibility class:** how one exact release asset behaves as a guest in the [assessed layout](#the-assessed-layout), rated as if `mcdata` held the real identity. The **protected assets** are `mcdata`, MeshCore's app slot and the partition table, plus the hardware and the US band. A guest that writes `otadata` (H3, H8) bypasses Launcher's boot choice; that is listed as a hazard.
+
+| Class | Meaning | Install it? |
+|---|---|---|
+| **Compatible** | Fits beside the resident, and no mechanism was found by which it writes a protected asset. Needs no precautions beyond the [general rules](#choosing-a-guest). The other hazards in its row still apply | Yes, at that exact asset |
+| **Compatible with conditions** | As compatible, but only while every condition in its row holds. A condition is something the operator does once, or never does, such as never using a factory reset that would format `mcdata`. Some restate a general rule because the firmware makes it easy to break | Only if you will keep its conditions |
+| **Incompatible** | It writes a protected asset in normal use: at boot, on a mount failure, through a fallback or a self-update, or by mounting `mcdata` as its own storage. Or it doesn't fit beside the resident (H7), or its author reports that Launcher installs fail | No |
+| **Unassessed** | Anything not rated here at that exact asset: other firmware, other versions, other assets of a rated release | No. Treat it as incompatible |
+
+**Validation level:** how far the class has been checked. Each level includes the ones before it.
+
+| Level | Meaning |
+|---|---|
+| **Source-assessed** | The [hazard checklist](#what-makes-a-guest-dangerous) was answered from upstream source at the pinned commit. The row names any gaps |
+| **Binary-inspected** | Also, the pinned asset's SHA-256 was recorded and matched against upstream's digest where one is published, and the [inspector](../../research/firmware-catalog/README.md) replayed Launcher 3.0.0's install of it |
+| **Hardware-validated** (scope) | Also, observed on the lab's device in the assessed layout, **for the named scope only**. Everything outside that scope is unvalidated |
+
+- **A class is a desk-research finding** until it is hardware-validated, and afterwards only within the validated scope. "No mechanism found" means none was found in that version's source, not that none exists.
+- **Compatibility is not isolation.** Every guest runs with full access to the flash. Nothing on the device stops a guest, another version of it, or a code path this review missed from writing `mcdata`. The verified flash images and the [restore path](../guides/meshcore-identity-backup.md) remain the protection.
+
+## At a glance
+
+Classes as of 2026-12-02. The exact assets, conditions and evidence are in the [guest table](#guest-catalog-under-the-resident-layout).
+
+| Class | Guests | Validation |
+|---|---|---|
+| **Compatible** | ESP32 Bit Pirate v1.8 | **Hardware-validated**: install, storage persistence, profile load. One crash is unexplained; radio, Bluetooth, Wi-Fi and peripherals are not validated ([scope](#esp32-bit-pirate-v18-8a91778)) |
+| | NEMO v3.2.2 · Ratspeak 2.3.5 `cardputer-standalone-launcher.bin` | Binary-inspected |
+| **Compatible with conditions** | Bruce 1.16.1 · MicroHydra v2.6-preview · MicroPython v1.29.0 (its [free-flash](#micropython-v1290-esp32_generic_s3-0fd6c57) condition is mandatory) · Picoware v2.6.0 · Evil-Cardputer v1.5.9 · PocketWUI v2.2.0 (app-only) · NVS Manager v1.0.0 (app-only) · arthubhub MeshCore v1.0.0 standalone, standalone_map and dual · MultiMote MeshCore 2026.10.1 (app-only) · M5Stack UserDemo ADV-V0.3 | Binary-inspected |
+| | Meshtastic 2.7.26 | Source-assessed |
+| **Incompatible** | Reaches `mcdata`, MeshCore's app slot or the partition table: ESP32 Marauder v1.21.0 · BreezyBox v1.4.1 · M5Apps 2.7 · roro9stack v0.36.0 · arthubhub `companion_ble` · Stachugit MeshCore v1.10 · Ratspeak `cardputer-rnode.bin` | Binary-inspected |
+| | Doesn't fit (H7), or Launcher installs reported to fail: Bruce 1.17 · UIFlow2 2.5.5 · Meshtastic-ADV v1.1.2 | Binary-inspected |
+| **Unassessed** | Everything else. That includes newer versions (Bit Pirate after v1.8, Bruce `dev`, Ratspeak 2.3.6 to 2.3.8), the other assets of rated releases (Ratspeak `cardputer-standalone.bin` and `cardputer-full.bin`, PocketWUI's full-flash image, NVS Manager's `-ERASES-NVS` image, MultiMote's merged image), and any future official MeshCore ADV build | None |
+
+## Choosing a guest
+
+1. **Pick from [at a glance](#at-a-glance)**: a compatible guest, or one compatible with conditions whose conditions you will keep. Then read its row and note.
+2. **Use the exact asset.** Download the named file from the pinned release and compare its full SHA-256 with the [image table](../../research/firmware-catalog/README.md#images) before copying it to SD. Another file, version or digest is unassessed.
+3. **One guest at a time.** Each row is rated as the only guest. With Bit Pirate installed as the first guest, only 0x60000 stays free, and the smallest catalogued app slot is 0xA0000, so any further install brings up Launcher's layout menu (H7) [V inspector]. Cancel it.
+4. **General rules for every guest**, on top of its row's conditions:
+   - the [migration guide's rules](../guides/m5launcher-migration.md#rules-while-launcher-is-installed), including a checkpoint read after every layout change;
+   - never use a guest's factory reset, NVS erase or explicit format command: most erase the shared NVS (H5), and some format storage;
+   - never expose the SD card over USB (mass storage, "drive mode"; H6);
+   - follow the [RF rules](../guides/m5launcher-migration.md#radio-cap-and-antenna) before any transmission. No guest's radio use has been validated.
+5. **Anything not in the table is unassessed.** Don't install it.
+
+## Maintaining the catalog
+
 - **The binary columns are reproducible.** App slot, data partitions and fit come from [`research/firmware-catalog/`](../../research/firmware-catalog/README.md), which reads each pinned release image as data and replays Launcher's install rules. `results/images.json` holds the per-image output.
-- **To add or update a firmware:** pin the tag, commit and asset digest; run the inspector on the asset; then answer the [hazard checklist](#what-makes-a-guest-dangerous) from source, citing file:line at that commit. Add a row and a short note. Change a verdict only with a citation.
-- **Structured data for #6** (the firmware manifest): the manifest's fields map onto this table's columns. The inspector's JSON already carries digests, tables and Launcher plans. The behaviour columns stay here until #6 defines its schema.
+- **To add or update a firmware:** pin the tag, commit and asset digest; run the inspector on the asset; then answer the [hazard checklist](#what-makes-a-guest-dangerous) from source, citing file:line at that commit. Add a row with its class and validation level, and a short note. Change a class only with a citation, and raise a validation level only with evidence of that level.
+- **Structured data for #6** (the firmware manifest): the manifest's fields map onto this table's columns, including the class and the validation level. The inspector's JSON already carries digests, tables and Launcher plans. The behaviour columns stay here until #6 defines its schema.
 
-## The resident layout in one paragraph
+## The assessed layout
 
-Launcher 3.0.0 occupies `app0` (test, 0x10000) and keeps one shared `nvs` (0x9000, 0x5000). zbruceli MeshCore v0.5.0 sits in `meshco` (ota_0, 0x170000) and keeps its identity in `mcdata` (SPIFFS subtype, 0x70000 at 0x2E0000). MeshCore mounts **the first SPIFFS-subtype partition, whatever its label**, so `mcdata` must stay the first and lowest-offset one. A guest gets the next OTA slot and, if it declares one, a `spiffs` partition above `mcdata`. **0x4B0000 (4.69 MiB) is free** for the first guest. Launcher never deletes `spiffs`, so **0x440000** remains for every later guest that reuses it. Details: [migration guide](../guides/m5launcher-migration.md#why-this-layout-works).
+Launcher 3.0.0 (`4b06de6`; `Launcher-m5stack-cardputer.bin`, SHA-256 `de1f3f28…`) occupies `app0` (test, 0x10000) and keeps one shared `nvs` (0x9000, 0x5000) and one shared `coredump` (0x160000). zbruceli MeshCore v0.5.0 (`a06ed3a`; `meshcore-cardputer-v0.5.0.bin`, `f84e4a48…`) sits in `meshco` (ota_0, 0x170000) and keeps its identity in `mcdata` (SPIFFS subtype, 0x70000 at 0x2E0000). MeshCore mounts **the first SPIFFS-subtype partition, whatever its label**, so `mcdata` must stay the first and lowest-offset one. A guest gets the next OTA slot and, if it declares one, a `spiffs` partition above `mcdata`. **0x4B0000 (4.69 MiB) is free** for the first guest. Launcher never deletes `spiffs` (H10), so **0x440000** remains for every later guest that reuses it. Details: [migration guide](../guides/m5launcher-migration.md#why-this-layout-works). Full digests: [image table](../../research/firmware-catalog/README.md#images).
+
+- **Tested on the device:** rehearsal attempt 2 built this layout on the lab's Cardputer and ran Bit Pirate v1.8 as the first guest, Cap removed [V device]. Bit Pirate's `spiffs` landed at 0x730000, as the inspector predicts.
+- **Two states are modelled:** the first guest (0x4B0000 free), and a later guest after a deleted guest's `spiffs` survived (0x440000 free).
+- **A class doesn't carry over** to another Launcher version, a resized or moved `mcdata`, another resident, or two guests at once.
 
 ## What makes a guest dangerous
 
@@ -27,14 +78,14 @@ Each item is a mechanism found in source. The guest table says which apply.
 | # | Hazard | Mechanism | Effect under our layout |
 |---|---|---|---|
 | H1 | **Mounts SPIFFS without a label** | Arduino `SPIFFS.begin()` defaults to a NULL label [V arduino-esp32 2.0.17 `SPIFFS.h:27`]; with a NULL label ESP-IDF looks up the first SPIFFS-subtype partition [V ESP-IDF v4.4.7 `esp_spiffs.c:163-166`] | Opens **`mcdata`**. It shares the identity's filesystem, and any mount failure with format-on-fail **formats the identity** |
-| H2 | **Filesystem-image update** (`U_SPIFFS`, `U_FLASHFS`) | arduino-esp32 **3.3.2 and later ignore the `label` argument** of `Update.begin` and write the first SPIFFS-subtype partition [V 3.3.7 `Updater.cpp:183,241,262`; 3.3.9 `:185,243,264`; regression from arduino-esp32 #11856, commit `ef453a5832`, first released in 3.3.2; 3.3.1 still passes the label (`Updater.cpp:157`); 3.3.3 added `(void)label` (#11920)]. On 2.0.x a NULL label does the same [V 2.0.17 `Updater.cpp:141-142`] | An ArduinoOTA, web or SD "filesystem update" **overwrites `mcdata`**, even if the firmware passes a label |
+| H2 | **Filesystem-image update** (`U_SPIFFS`, `U_FLASHFS`) | arduino-esp32 **3.3.2 and later ignore the `label` argument** of `Update.begin` and write the first SPIFFS-subtype partition [V 3.3.7 `Updater.cpp:183,241,262`; 3.3.9 `:185,243,264`; regression from arduino-esp32 #11856, commit `ef453a5832`, first released in 3.3.2: 3.3.1 passes the label at `Updater.cpp:157`, 3.3.2 passes NULL there (tags compared 2026-12-02); 3.3.3 added `(void)label` (#11920)]. On 2.0.x a NULL label does the same [V 2.0.17 `Updater.cpp:141-142`] | An ArduinoOTA, web or SD "filesystem update" **overwrites `mcdata`**, even if the firmware passes a label |
 | H3 | **Self-update or boot switching** | `Update.begin(U_FLASH)` and `esp_ota_begin` target `esp_ota_get_next_update_partition(NULL)`: the next OTA subtype after the running app, wrapping to `ota_0` [V ESP-IDF v5.5.4 `esp_ota_ops.c:737-781`] | Overwrites **another installed app**, usually MeshCore's `ota_0`, then may set it as the boot app. `mcdata` survives; the resident app does not |
 | H4 | **Writes the partition table or raw flash** | Firmware-specific | Can destroy Launcher's layout, including `mcdata` |
 | H5 | **Erases the shared NVS** | arduino-esp32's `initArduino()` erases the whole first `nvs` partition on `ESP_ERR_NVS_NO_FREE_PAGES` or `NEW_VERSION_FOUND` [V 2.0.17 `esp32-hal-misc.c:250-253`; 3.3.7 `:329-332`; 3.3.9 `:332-335`]; most ESP-IDF and MicroPython startups do the same; some firmwares call `nvs_flash_erase()` on factory reset | Loses Launcher's settings and app registry (names, data links, backup numbers [V Launcher `app_registry.cpp:19-115`]), every guest's settings and BLE bonds. **Not** the MeshCore identity (it is in SPIFFS), and not Launcher's install decisions, which read the partition table [V `partition_install_layout.cpp:84-87,117`] |
 | H6 | **Formats or exposes the SD card** | SD format calls; USB mass-storage modes that hand raw sectors to the host | The SD card holds firmware images and, later, the guest-environment store |
 | H7 | **Doesn't fit beside the resident** | App slot + new data partitions > free space | Launcher shows its **layout menu**. Its "Use … partition" choice overwrites an app slot (MeshCore's, for small guests); its "Remove … data" choices **drop `mcdata`** [V `partition_install_layout.cpp:183-306,392`; `partition_table_model.cpp:862-885`] |
 | H8 | **Multi-app image** | Launcher installs only the first factory/ota_0/test app of a merged image [V `sd_functions.cpp:829-849`] | Dual-boot or bundled-launcher features switch into **whatever app Launcher put in that slot** |
-| H9 | **Claims unallocated flash** | MicroPython ≥ v1.26.0 registers a RAM-only `vfs` from the end of the last partition to the end of flash when no `vfs`/`ffat` exists [V v1.29.0 `ports/esp32/main.c:255-275`; added in `2a0e2b578265`] | Its filesystem lives in space Launcher will hand to the next install, unerased |
+| H9 | **Claims unallocated flash** | MicroPython ≥ v1.26.0 registers a RAM-only `vfs` from the end of the last partition to the end of flash when no `vfs`/`ffat` exists [V v1.29.0 `ports/esp32/main.c:255-275`; added in `2a0e2b578265`] | Its filesystem lives in space Launcher will hand to the next install, unerased. It can't reach `mcdata` ([details](#micropython-v1290-esp32_generic_s3-0fd6c57)) |
 | H10 | **Inherits the surviving `spiffs`** | Launcher never deletes `spiffs` and reuses it by label without erasing [V `app_registry.cpp:426-428`; `partition_install_layout.cpp:20-26`] | A new guest mounts the previous guest's files. Another LittleFS guest shares them; a SPIFFS guest that opens `spiffs` by label formats them; web file managers expose them |
 
 **Negative results** (mechanisms checked and ruled out) [V]:
@@ -45,40 +96,40 @@ Each item is a mechanism found in source. The guest table says which apply.
 
 ## Guest catalog under the resident layout
 
-**Install** columns come from the [inspector](../../research/firmware-catalog/README.md) [V by emulation of Launcher 3.0.0; HW for the actual install]. "First" = the first guest (0x4B0000 free); "later" = a guest after another was deleted (0x440000 free, `spiffs` reused). Verdicts: **Safe**, **Conditional** (safe only with the stated precautions), **Unsafe** (don't install while the resident holds a real identity), **Doesn't fit**.
+**Install** columns come from the [inspector](../../research/firmware-catalog/README.md) [V by emulation of Launcher 3.0.0; V device only for Bit Pirate as the first guest]. "First" = the first guest (0x4B0000 free); "later" = a guest after another was deleted (0x440000 free, `spiffs` reused). The SHA-256 prefix identifies the asset; check the full digest in the [image table](../../research/firmware-catalog/README.md#images). Classes and validation levels are [defined above](#classes-and-validation-levels).
 
-| Firmware · version · asset (SHA-256 prefix) | Install beside the resident | Finds its data | Formats | Other hazards | Verdict |
-|---|---|---|---|---|---|
-| *Resident:* **zbruceli MeshCore v0.5.0** · `meshcore-cardputer-v0.5.0.bin` (`f84e4a48`) | Merged. Slot 0x170000 + `spiffs` 0x70000 (renamed `mcdata`) | SPIFFS, NULL label: first SPIFFS subtype | At boot, on mount failure | H5: the phone app's factory reset erases all NVS | Resident |
-| **ESP32 Bit Pirate v1.8** · `bit_pirate_18_cardputer-adv.bin` (`822f66b8`) | Merged. Slot 0x3E0000 + `spiffs` 0x70000. Fits first and later | LittleFS, label `spiffs` | On demand only (storage features, web terminal) | H5 (core only), H6 (USB raw SD), H10 | **Safe** [I; HW pending, rehearsal attempt 2] |
-| **Bruce 1.17** · `Bruce-m5stack-cardputer.bin` (`b5609a1f`) | Merged. Slot 0x450000 + `spiffs`. **Doesn't fit** (needs 0x4C0000; later 0x450000 of 0x440000) | LittleFS, label `spiffs` | At boot | H7, H5, H6 (raw SD, selectable at startup), H10; ADV regressions open; Cap pin conflicts | **Doesn't fit** |
-| **Bruce 1.16.1** · same asset name (`e0a06966`) | Merged. Slot 0x3F0000 + `spiffs`. Fits first and later | LittleFS, label `spiffs` | At boot | H5, H6, H10; Cap pin conflicts | **Conditional**: no radio features with the Cap LoRa; treat the SD card as exposed |
-| **ESP32 Marauder v1.21.0** · `esp32_marauder_v1_21_0_20261120_m5cardputer_adv.bin` (`018968c0`) | App-only. Slot 0x1B0000, no data partition. Fits | **SPIFFS, NULL label: opens `mcdata`** | At boot | **H1**, **H3** (SD self-update wraps to MeshCore's slot) | **Unsafe** |
-| **MicroHydra v2.6-preview** · `CARDPUTER_ADV.bin` (`2ef98f06`) | Merged. Slot 0x250000 + FAT `vfs` 0x70000 (unerased). Fits first and later | LittleFS on label `vfs` | Only if the first sector is 0xFF; else hangs | H5; Python apps get raw flash access; Wi-Fi password to SD | **Conditional**: Format `vfs` in Partition Manager before first boot |
-| **MicroPython v1.29.0** ESP32_GENERIC_S3 · `ESP32_GENERIC_S3-20260824-v1.29.0.bin` (`1dd9dcd2`) | Merged. Slot 0x1B0000, **no data partition**. Fits | Label `vfs`, else **H9**: free flash after the last partition | Only if that region starts with 0xFF | H9, H5; user code has raw flash access | **Conditional**: add and Format a `vfs` partition first |
-| **Picoware v2.6.0** · `Picoware-Cardputer.bin` (`8f12dcbb`, repository file) | App-only. Slot 0x2B0000. Fits | As MicroPython (**H9**) [I] | As MicroPython | H9, H5; plain-text secrets on SD; no automatic download-mode reset | **Conditional**: as MicroPython |
-| **UIFlow2 2.5.5** · `uiflow-a61a294-esp32s3-8mb-cardputeradv-v2.5.5-20261118.bin` (`4144d3a2`) | Merged. Slot 0x4E0000 + FAT `sys` 0x100000 + `vfs` 0x70000. **Doesn't fit** (needs 0x650000) | Labels `sys`, `vfs` | `vfs`, unconditionally, on any mount error | H7, H5; open cloud-REPL issue #130 | **Doesn't fit** |
-| **BreezyBox v1.4.1** · `breezybox_cardputer.bin` (`a6f2338f`) | Merged. Slot 0x240000 + `spiffs` 0x70000 **with a LittleFS payload** (copy prompt). Fits first and later | LittleFS on `spiffs`, then `storage`, then **scans every data partition** | Each candidate, on mount failure | **Latent H1:** formats `mcdata` if `spiffs` is missing or won't format; H5 at boot; H10 | **Conditional**: only while `spiffs` exists; never remove or rename it |
-| **NEMO v3.2.2** · `M5Nemo-v3.2.2-M5Cardputer.bin` (`90e65f8c`) | Merged (4 MB layout). Slot 0x230000 + unused `spiffs`. Fits | None (NVS `eeprom`) | — | H5 (core only) | **Safe** |
-| **Evil-Cardputer v1.5.9** · `Evil-Cardputer-v1-5-9.bin` (`bf6b2718`, repository file) | Merged. Slot 0x3F0000 + `spiffs`. Fits first and later | None reachable (latent NULL-label SPIFFS) | — | Erases the shared coredump at boot; H5 and H6 on demand | **Conditional** |
-| **M5Apps 2.7** · `M5Apps_2.7_full.bin` (`04a87f93`) | Merged. Slot 0x170000. Fits | Its own `apps_nvs` (absent) | — | **H4**: rewrites the partition table and otadata | **Unsafe** |
-| **PocketWUI v2.2.0** · `PocketWUI.bin` (`d182bea6`, app-only) | App-only. Slot 0x170000. Fits | None | — | H6 (raw SD "drive mode"); no serial console while running | **Conditional**: treat the SD card as exposed; recover through download mode |
-| **NVS Manager v1.0.0** · `nvs-manager-1.0.0-cardputer-launcher.bin` (`720fd5c1`) | App-only. Slot 0xA0000. Fits | None | — | Operator can erase any namespace; SD backups hold secrets | **Safe** (operator care) |
-| *Not available:* **MeshCore official** companion-v1.18.0 (`81dbae5`) | No Cardputer ADV variant; PR #2496 open and unmerged (2026-12-01) | — | — | Any ESP32 companion build is H1 and H5 | **No ADV build** (a port of the stock companion would be Unsafe) |
-| **Meshtastic 2.7.26** · ADV `factory.bin` from `firmware-esp32s3-2.7.26.54e0d8d.zip` (`fcac1774`; parsed 2026-11-30, not re-inspected) | Merged. Slot 0x220000 + `spiffs` 0x70000. Fits [arithmetic] | LittleFS, label `spiffs` | At boot | H5 (factory reset), H10; OTA reboots into `ota_1` only if a MeshtasticOTA loader is there | **Conditional** |
-| **Meshtastic-ADV v1.1.2** · `meshtastic-adv-v1.1.2.factory.bin` (`b8a47281`); `meshtastic-adv-cardputer-adv-merged.bin` (`533ad666`) | factory: slot 0x220000 + empty `font` + `spiffs`. Fits. merged: `font` payload 0x230000, **doesn't fit** | LittleFS `spiffs`; fonts read from label `font` | At boot | Author says Launcher installs fail; private keys synced to SD in plain text automatically; H5, H10 | **Unsupported** |
-| **arthubhub MeshCore v1.0.0** · `cardputer_adv_standalone-v1.0.0.bin` (`28e8894d`), `_standalone_map` (`914f97aa`), `_dual` (`b349e126`) | standalone(_map): slot 0x100000 + `spiffs` **"use remaining"** (all free flash). dual: only its first app is installed (H8). Fit | LittleFS, label `spiffs` | Any unmountable content, at boot | H8 (switches boot slot under Launcher), H10; standalone's `spiffs` survives and starves later guests (H7) | **Conditional** |
-| arthubhub MeshCore v1.0.0 · `cardputer_adv_companion_ble-v1.0.0.bin` (`c6c54178`) | Merged. Slot 0x160000 + `spiffs`. Fits | **SPIFFS, NULL label: opens `mcdata`** | At boot | H1, H5; would use the resident's identity files | **Unsafe** |
-| **MultiMote MeshCore 2026.10.1** · `cardputer_adv_companion_radio_ble-v1.17.1-2026.10.1.bin` (`99318001`, app-only) | App-only. Slot 0x160000. Fits | The SD card (identity at the SD root, unencrypted) | — | Factory reset erases all NVS [V] and probably formats `mcdata` [I] | **Conditional**: never use its factory reset |
-| **Stachugit MeshCore v1.10** · `firmware_CapLoRa1262.bin` (`54e9dbf1`, 8 MiB padded) | Merged. Slot 0x160000 + `spiffs`. Fits | **SPIFFS, NULL label: opens `mcdata`** | At boot; UI factory reset | H1 | **Unsafe** |
-| **Ratspeak 2.3.5** · `cardputer-standalone-launcher.bin` (`5ed50f0f`) | Merged. Slot 0x1F0000 + `littlefs` (SPIFFS subtype, linked to the app) 0x70000. Fits | LittleFS, label `littlefs`, then `spiffs` | Only a blank partition; otherwise asks | H5 on a confirmed factory reset; deleting the app erases `littlefs` | **Safe** |
-| Ratspeak 2.3.5 · `cardputer-rnode.bin` (`0b919534`) | Merged. Slot 0x190000 + `spiffs`. Fits | RNode console mode: **SPIFFS, NULL label** | On mount failure | H1 | **Unsafe** |
-| **roro9stack v0.36.0** · `roro9stack-v0.36.0-factory.bin` (`3a7b12fe`) | Merged OTA pair: only `app0` installed. Slot 0x2E0000 + `spiffs`. Fits | No flash filesystem found [I, partial review] | — | **H3**: signed OTA to the next slot (wraps to MeshCore's); rollback rewrites otadata; whole-card SD format on request (H6); EU868-only TX | **Unsafe** |
-| **M5Stack UserDemo ADV-V0.3** · `K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin` (`7bb15324`) | Merged. Slot 0x290000, no data partition. Fits | None | — | H5 at startup; LoRa fixed at 868.0 MHz, and "GPS mode" sends the position about every second | **Safe** for storage; **no LoRa in the US** |
+| Firmware · version · asset (SHA-256 prefix) | Install beside the resident | Finds its data | Formats | Other hazards | Class and conditions | Validation |
+|---|---|---|---|---|---|---|
+| *Resident:* **zbruceli MeshCore v0.5.0** · `meshcore-cardputer-v0.5.0.bin` (`f84e4a48`) | Merged. Slot 0x170000 + `spiffs` 0x70000 (renamed `mcdata`) | SPIFFS, NULL label: first SPIFFS subtype | At boot, on mount failure | H5: the phone app's factory reset erases all NVS | Resident | Hardware-validated as the resident: `mcdata` unchanged through every guest step of rehearsal attempt 2 [V device] |
+| **ESP32 Bit Pirate v1.8** · `bit_pirate_18_cardputer-adv.bin` (`822f66b8`) | Merged. Slot 0x3E0000 + `spiffs` 0x70000. Fits first and later | LittleFS, label `spiffs` | On demand only (storage features, web terminal) | H5 (core only), H6 (USB raw SD), H10 | **Compatible** | **Hardware-validated**: install, storage persistence, profile load ([scope](#esp32-bit-pirate-v18-8a91778)) [V device]. A core dump during the profile load is unexplained. Radio, Bluetooth, Wi-Fi and peripherals not validated |
+| **Bruce 1.17** · `Bruce-m5stack-cardputer.bin` (`b5609a1f`) | Merged. Slot 0x450000 + `spiffs`. **Doesn't fit** (needs 0x4C0000; later 0x450000 of 0x440000) | LittleFS, label `spiffs` | At boot | H7, H5, H6 (raw SD, selectable at startup), H10; ADV regressions open; Cap pin conflicts | **Incompatible** (H7: doesn't fit) | Binary-inspected |
+| **Bruce 1.16.1** · same asset name (`e0a06966`) | Merged. Slot 0x3F0000 + `spiffs`. Fits first and later | LittleFS, label `spiffs` | At boot | H5, H6, H10; Cap pin conflicts | **Compatible with conditions**: no Bruce radio features while the Cap LoRa is attached; never choose Mass Storage as the startup app | Binary-inspected |
+| **ESP32 Marauder v1.21.0** · `esp32_marauder_v1_21_0_20261120_m5cardputer_adv.bin` (`018968c0`) | App-only. Slot 0x1B0000, no data partition. Fits | **SPIFFS, NULL label: opens `mcdata`** | At boot | **H1**, **H3** (SD self-update wraps to MeshCore's slot) | **Incompatible** (H1, H3) | Binary-inspected |
+| **MicroHydra v2.6-preview** · `CARDPUTER_ADV.bin` (`2ef98f06`) | Merged. Slot 0x250000 + FAT `vfs` 0x70000 (unerased). Fits first and later | LittleFS on label `vfs` | Only if the first sector is 0xFF; else hangs | H5; Python apps get raw flash access; Wi-Fi password to SD | **Compatible with conditions**: Format `vfs` in Partition Manager before its first boot; install only Python apps you trust | Binary-inspected |
+| **MicroPython v1.29.0** ESP32_GENERIC_S3 · `ESP32_GENERIC_S3-20260824-v1.29.0.bin` (`1dd9dcd2`) | Merged. Slot 0x1B0000, **no data partition**. Fits | Label `vfs`, else **H9**: free flash after the last partition | Only if that region starts with 0xFF | H9, H5; user code has raw flash access | **Compatible with conditions**: add and Format a `vfs` data partition before its first boot ([why](#micropython-v1290-esp32_generic_s3-0fd6c57)); without it, incompatible. Run only code you trust | Binary-inspected; the `vfs` precaution is untested [HW] |
+| **Picoware v2.6.0** · `Picoware-Cardputer.bin` (`8f12dcbb`, repository file) | App-only. Slot 0x2B0000. Fits | As MicroPython (**H9**) [I] | As MicroPython | H9, H5; plain-text secrets on SD; no automatic download-mode reset | **Compatible with conditions**: as MicroPython | Binary-inspected; H9 inferred from its MicroPython base |
+| **UIFlow2 2.5.5** · `uiflow-a61a294-esp32s3-8mb-cardputeradv-v2.5.5-20261118.bin` (`4144d3a2`) | Merged. Slot 0x4E0000 + FAT `sys` 0x100000 + `vfs` 0x70000. **Doesn't fit** (needs 0x650000) | Labels `sys`, `vfs` | `vfs`, unconditionally, on any mount error | H7, H5; open cloud-REPL issue #130 | **Incompatible** (H7: doesn't fit) | Binary-inspected |
+| **BreezyBox v1.4.1** · `breezybox_cardputer.bin` (`a6f2338f`) | Merged. Slot 0x240000 + `spiffs` 0x70000 **with a LittleFS payload** (copy prompt). Fits first and later | LittleFS on `spiffs`, then `storage`, then **scans every data partition** | Each candidate, on mount failure | **H1 by fallback:** formats `mcdata` if `spiffs` is missing or won't mount and format; H5 at boot; H10 | **Incompatible**: the fallback runs automatically at boot ([why](#breezybox-v141-0a168b2)) | Binary-inspected |
+| **NEMO v3.2.2** · `M5Nemo-v3.2.2-M5Cardputer.bin` (`90e65f8c`) | Merged (4 MB layout). Slot 0x230000 + unused `spiffs`. Fits | None (NVS `eeprom`) | — | H5 (core only) | **Compatible** | Binary-inspected |
+| **Evil-Cardputer v1.5.9** · `Evil-Cardputer-v1-5-9.bin` (`bf6b2718`, repository file) | Merged. Slot 0x3F0000 + `spiffs`. Fits first and later | None reachable (latent NULL-label SPIFFS) | — | Erases the shared coredump at boot; H5 and H6 on demand | **Compatible with conditions**: read out any core dump you still need before running it | Binary-inspected (repository file) |
+| **M5Apps 2.7** · `M5Apps_2.7_full.bin` (`04a87f93`) | Merged. Slot 0x170000. Fits | Its own `apps_nvs` (absent) | — | **H4**: rewrites the partition table and otadata | **Incompatible** (H4) | Binary-inspected |
+| **PocketWUI v2.2.0** · `PocketWUI.bin` (`d182bea6`, app-only) | App-only. Slot 0x170000. Fits | None | — | H6 (raw SD "drive mode"); no serial console while running | **Compatible with conditions**: never use drive mode; host recovery only through download mode | Binary-inspected |
+| **NVS Manager v1.0.0** · `nvs-manager-1.0.0-cardputer-launcher.bin` (`720fd5c1`) | App-only. Slot 0xA0000. Fits | None | — | Operator can erase any namespace; SD backups hold secrets | **Compatible with conditions**: never erase Launcher's namespaces and never raw-restore NVS: Launcher's registry decides what a delete erases | Binary-inspected |
+| *Not available:* **MeshCore official** companion-v1.18.0 (`81dbae5`) | No Cardputer ADV variant; PR #2496 open and unmerged (2026-12-01) | — | — | Any ESP32 companion build is H1 and H5 | **No ADV build.** A port of the stock companion: **incompatible** (H1) | Source-assessed |
+| **Meshtastic 2.7.26** · ADV `factory.bin` from `firmware-esp32s3-2.7.26.54e0d8d.zip` (`fcac1774`; parsed 2026-11-30, not re-inspected) | Merged. Slot 0x220000 + `spiffs` 0x70000. Fits [arithmetic] | LittleFS, label `spiffs` | At boot | H5 (factory reset), H10; OTA reboots into `ota_1` only if a MeshtasticOTA loader is there | **Compatible with conditions**: never its full factory reset; set the US region before any transmission. Whether it runs under Launcher is unknown [?] | Source-assessed (the ADV image was parsed 2026-11-30, not run through the inspector) |
+| **Meshtastic-ADV v1.1.2** · `meshtastic-adv-v1.1.2.factory.bin` (`b8a47281`); `meshtastic-adv-cardputer-adv-merged.bin` (`533ad666`) | factory: slot 0x220000 + empty `font` + `spiffs`. Fits. merged: `font` payload 0x230000, **doesn't fit** | LittleFS `spiffs`; fonts read from label `font` | At boot | Author says Launcher installs fail; private keys synced to SD in plain text automatically; H5, H10 | **Incompatible**: Launcher installs reported to fail; the merged image doesn't fit (H7) | Binary-inspected |
+| **arthubhub MeshCore v1.0.0** · `cardputer_adv_standalone-v1.0.0.bin` (`28e8894d`), `_standalone_map` (`914f97aa`), `_dual` (`b349e126`) | standalone(_map): slot 0x100000 + `spiffs` **"use remaining"** (all free flash). dual: only its first app is installed (H8). Fit | LittleFS, label `spiffs` | Any unmountable content, at boot | H8 (switches boot slot under Launcher), H10; standalone's `spiffs` survives and starves later guests (H7) | **Compatible with conditions**: never use Phone mode, the `boot` command or Esc×3; install it only as the last guest, because its `spiffs` takes all free flash and survives deletion | Binary-inspected |
+| arthubhub MeshCore v1.0.0 · `cardputer_adv_companion_ble-v1.0.0.bin` (`c6c54178`) | Merged. Slot 0x160000 + `spiffs`. Fits | **SPIFFS, NULL label: opens `mcdata`** | At boot | H1, H5; would use the resident's identity files | **Incompatible** (H1) | Binary-inspected |
+| **MultiMote MeshCore 2026.10.1** · `cardputer_adv_companion_radio_ble-v1.17.1-2026.10.1.bin` (`99318001`, app-only) | App-only. Slot 0x160000. Fits | The SD card (identity at the SD root, unencrypted) | — | Factory reset erases all NVS [V] and probably formats `mcdata` [I] | **Compatible with conditions**: never use its factory reset, on the device or from the phone app [I] | Binary-inspected; the factory reset's format target is unconfirmed [?] |
+| **Stachugit MeshCore v1.10** · `firmware_CapLoRa1262.bin` (`54e9dbf1`, 8 MiB padded) | Merged. Slot 0x160000 + `spiffs`. Fits | **SPIFFS, NULL label: opens `mcdata`** | At boot; UI factory reset | H1 | **Incompatible** (H1) | Binary-inspected |
+| **Ratspeak 2.3.5** · `cardputer-standalone-launcher.bin` (`5ed50f0f`) | Merged. Slot 0x1F0000 + `littlefs` (SPIFFS subtype, linked to the app) 0x70000. Fits | LittleFS, label `littlefs`, then `spiffs` | Only a blank partition; otherwise asks | H5 on a confirmed factory reset; deleting the app erases `littlefs` | **Compatible** | Binary-inspected |
+| Ratspeak 2.3.5 · `cardputer-rnode.bin` (`0b919534`) | Merged. Slot 0x190000 + `spiffs`. Fits | RNode console mode: **SPIFFS, NULL label** | On mount failure | H1 | **Incompatible** (H1) | Binary-inspected |
+| **roro9stack v0.36.0** · `roro9stack-v0.36.0-factory.bin` (`3a7b12fe`) | Merged OTA pair: only `app0` installed. Slot 0x2E0000 + `spiffs`. Fits | No flash filesystem found [I, partial review] | — | **H3**: signed OTA to the next slot (wraps to MeshCore's); rollback rewrites otadata; whole-card SD format on request (H6); EU868-only TX | **Incompatible** (H3) | Binary-inspected; source review partial |
+| **M5Stack UserDemo ADV-V0.3** · `K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin` (`7bb15324`) | Merged. Slot 0x290000, no data partition. Fits | None | — | H5 at startup; LoRa fixed at 868.0 MHz, and "GPS mode" sends the position about every second | **Compatible with conditions**: never use LoRa Chat or GPS mode in the US (fixed 868.0 MHz) | Binary-inspected |
 
 ### Per-firmware notes
 
-Citations are file:line at the pinned commit in the table. Upstream URLs are in [Upstream links](#upstream-links-accessed-2026-11-30-and-2026-12-01).
+Citations are file:line at the pinned commit in the table. Upstream URLs are in [Upstream links](#upstream-links).
 
 #### Resident: zbruceli MeshCore v0.5.0 (`a06ed3a`)
 
@@ -95,7 +146,15 @@ Citations are file:line at the pinned commit in the table. Upstream URLs are in 
 - **USB:** TinyUSB (`ARDUINO_USB_MODE=0`, `platformio.ini:26-31`), so no USB-Serial-JTAG while it runs; use download mode for host steps. Its USB mass-storage mode hands the raw SD card to the host (`UsbS3Service.cpp:183-234`) [V].
 - **Pins:** ADV `PROTECTED_PINS` omits the internal I2C (8/9) and keyboard interrupt (11) (`platformio.ini:294`) [V]. Cap RF-switch support is on `main`, not v1.8.
 - **No storage changes on `main` since v1.8** (GitHub compare, 2026-12-01: 35 commits; LittleFS read-buffer size only) [V].
-- **Hardware:** installed and booted in rehearsal attempt 1, where it shared MeshCore's partition because the rename hadn't been written. With `mcdata` separate it is untested [HW].
+- **Hardware validation** ([rehearsal attempt 2](../research/m5launcher-rehearsal-attempt-2.md), 2026-12-02, #5). One Cardputer ADV, the [assessed layout](#the-assessed-layout) with Bit Pirate as the first guest, Cap removed, the pinned asset `822f66b8…`. The flash observations come from read-only full-flash checkpoint reads; the profile load was observed on the device [V device].
+  - **Installation:** installed from SD by Launcher with its own `spiffs` (0x70000 at 0x730000). The installed app slot equals the pinned asset's app image byte for byte (with a 0xFF tail), so Launcher didn't transform it. Its first boot wrote nothing.
+  - **Storage persistence:** the first profile save formatted its own `spiffs` as LittleFS. The partition's bytes then stayed identical across three MeshCore ↔ Bit Pirate switches through Launcher.
+  - **Profile load:** the saved profile loaded successfully, judged at application level.
+  - **The resident:** MeshCore's data stayed byte-identical through a delete of Bit Pirate ("Remove Without Backup"), its reinstall, the profile save, the switches and the load. This shows that these versions coexist in this layout, not that MeshCore is isolated from Bit Pirate.
+- **Recorded but unexplained:** during the profile-load run an ESP-IDF core dump was written whose note names Bit Pirate v1.8's ELF. The profile still loaded, and the dump touched only the core-dump partition, NVS bookkeeping and `otadata`. It hasn't been decoded, so the cause is unknown [?]. Decoding it is deferred.
+- **Not validated:** radio (the Cap was removed), Bluetooth, Wi-Fi and its web terminal, USB mass storage, the bus and peripheral tools (UART, I2C, SPI, 1-Wire, JTAG scan, logic analyser), and every other function [HW].
+- **Tooling:** the first saved-guest checkpoint misread the new LittleFS, written over leftover SPIFFS block headers, as unformatted. That was a `cardlab` false negative, fixed in #37/#38; the same read then passed.
+- **Earlier:** in rehearsal attempt 1 it shared MeshCore's partition because the rename hadn't been written, which lost a disposable identity ([findings](../research/m5launcher-rehearsal-attempt-1.md)). That was a layout error, not a Bit Pirate defect.
 
 #### Bruce 1.17 (`2b6ba4d`) and 1.16.1 (`ba519c9`)
 
@@ -125,14 +184,23 @@ Citations are file:line at the pinned commit in the table. Upstream URLs are in 
 #### MicroPython v1.29.0, ESP32_GENERIC_S3 (`0fd6c57`)
 
 - **No Cardputer board upstream.** The generic image's table has no `vfs`, so Launcher creates no data partition [V].
-- **H9:** at boot it registers a RAM-only `vfs` from the end of the last partition to the end of flash (`ports/esp32/main.c:255-275`, since v1.26.0) and creates LittleFS there if that region starts with 0xFF [V]. Under Launcher that region is free space the next install will reuse without erasing.
-- **Workaround [I][HW]:** before its first boot, add a `vfs` data partition in Partition Manager and Format it (MicroPython finds `vfs` by label, any subtype). Delete it by hand later: Launcher doesn't link it to the app.
+- **Free flash (H9), what it does** [V v1.29.0, rechecked 2026-12-02]:
+  - When no data partition is labelled `vfs` or `ffat`, startup registers a RAM-only FAT-subtype `vfs` from the **highest end of any partition** to the end of flash. The partition table isn't changed (`ports/esp32/main.c:255-275`, since v1.26.0).
+  - `_boot.py` mounts whatever filesystem it finds there. If none mounts and the first sector is all 0xFF, it creates LittleFS. Otherwise it stops, printing "The filesystem appears to be corrupted" every 3 s (`modules/_boot.py:5-11`, `modules/inisetup.py:5-46`).
+- **Where that lands in the assessed layout** [V inspector placement; I outcome]: as the first guest its app ends at 0x500000, so it claims 0x500000–0x800000 (3 MiB). As a later guest it claims 0x570000–0x800000.
+- **What it can't reach:** the region starts above every partition in the table, so it never overlaps `mcdata`, MeshCore's app or the table itself [V `main.c`: the maximum over all partitions].
+- **What it puts at risk** [I]:
+  - **Its own files** sit in flash that Launcher's table calls free. The next install places an app or data partition there and overwrites them without warning. Launcher's delete and `/bkp` backups don't know they exist, and neither do checkpoints that check named partitions.
+  - **Later guests:** Launcher doesn't erase a data partition it creates [V `sd_functions.cpp:701-702`]. A later guest's partition there starts with MicroPython's leftover filesystem, which that guest may mount or format.
+  - **Hidden state:** a guest whose data lives outside every partition breaks the assumption that a guest's state is its app slot plus its declared partitions. The [guest-environment notes](#notes-for-the-guest-environment-research-non-normative) depend on that assumption.
+- **Hence the condition:** before its first boot, add a data partition labelled `vfs` in Partition Manager, **Apply Changes**, take a checkpoint read, then **Format** it. MicroPython finds `vfs` by label, any subtype, and then stays inside it [V `main.c`]. Launcher doesn't link that partition to the app, so delete it by hand after deleting MicroPython. Neither step has been tried on the device [HW]. **Without that partition, MicroPython is incompatible**: the procedure has no checks for writes outside a partition.
+- **User code has raw flash access** (`esp32.Partition`, `esp.flash_*`), so any script can write `mcdata`. Run only code you trust [V API; I risk].
 - **NVS:** erased when full (`main.c:245-249`) [V]. **USB:** TinyUSB CDC with esptool's reset into download mode supported [V].
 
 #### Picoware v2.6.0 (`8915fbe`)
 
 - **App-only** image from the repository's `builds/MicroPython/` (no release assets) [V]. Its own table is ignored under Launcher.
-- **H9 like upstream MicroPython** (its base, `e48f50b`, `main.c:261-280`) [V base; I that the frozen boot path is unchanged].
+- **H9 like upstream MicroPython** (its base, `e48f50b`, `main.c:261-280`) [V base; I that the frozen boot path is unchanged]. The same [free-flash analysis and condition](#micropython-v1290-esp32_generic_s3-0fd6c57) apply. As the first guest its app ends at 0x600000, so it would claim 0x600000–0x800000 [I].
 - **Secrets on SD in plain text** under `picoware/` (email password, Bluetooth secrets) [V strings]. Its updater only downloads to SD on ESP32; nothing is flashed [V build files; I runtime].
 - **USB:** TinyUSB CDC with esptool's automatic reset into download mode disabled, so host recovery needs a manual G0 boot [V `mpconfigboard.h:11-12`].
 
@@ -150,7 +218,8 @@ Citations are file:line at the pinned commit in the table. Upstream URLs are in 
   1. LittleFS on `spiffs`, then `storage`, each with `format_if_mount_failed = true` (`:260-267`).
   2. If neither exists or both fail, it walks **every LittleFS- and then every SPIFFS-subtype partition** and mounts each as LittleFS **with format-on-fail** (`:317-337`). **`mcdata` is the first SPIFFS-subtype partition, so it would be formatted.**
   3. Then FAT partitions, then SPIFFS, also with format-on-fail.
-- So it is safe only while a `spiffs` partition exists and formats cleanly. Never remove or rename `spiffs` while BreezyBox is installed.
+- **Incompatible under the current policy.** The fallback runs automatically at boot. Whether it runs depends on partition state the operator doesn't see before each boot: a `spiffs` that is missing, renamed, or won't mount and format. A single miss formats the identity. Keeping `spiffs` in place would be a condition the operator can't verify, so the guide's rule is not to install BreezyBox at all.
+- **Re-rating** needs an upstream change that formats only its own `spiffs`/`storage` and never partitions found by the scan ([contribution candidates](#upstream-contribution-candidates-none-filed-owner-approval-required)).
 - **NVS:** the startup erases all NVS when full (`breezybox-firmware/main/main.c:472-475`) [V]. `eget` downloads and runs native ELF apps [I: full flash access].
 - **SD:** `format_if_mount_failed = false` (`breezy_vfs.c:64-72`). USB-Serial-JTAG console [V].
 
@@ -191,10 +260,11 @@ Citations are file:line at the pinned commit in the table. Upstream URLs are in 
 #### Meshtastic 2.7.26 (`54e0d8d`) and Meshtastic-ADV v1.1.2 (`ec63cc3`)
 
 - **Mount:** LittleFS, label `spiffs`, `FSCom.begin(true)` at boot (`src/FSCommon.h:34-40`) [V].
-- **OTA:** an admin `ota_request` reboots into `ota_1` only if that slot holds a MeshtasticOTA loader (`src/platform/esp32/MeshtasticOTA.cpp:64-106`). Under Launcher `ota_1` holds another app, so the request is refused [V code; I outcome]. The request stores the Wi-Fi SSID and PSK in NVS in plain text (`:50-62`) [V].
+- **OTA:** an admin `ota_request` reboots into `ota_1` only if that slot holds a MeshtasticOTA loader (`src/platform/esp32/MeshtasticOTA.cpp:64-106`). Under Launcher `ota_1` holds the guest itself or another app, never that loader, so the request is refused [V code; I outcome]. The request stores the Wi-Fi SSID and PSK in NVS in plain text (`:50-62`) [V].
 - **NVS:** a full factory reset calls `nvs_flash_erase()` (`src/mesh/NodeDB.cpp:539-544`), from the admin API or a keyboard event [V].
 - **ADV variant:** drives the Cap RF switch (PI4IOE P0), TCXO 1.8 V marked optional; no SD use [V]. 2.8.3 (alpha) keeps the same storage and OTA logic [V].
 - **Meshtastic-ADV** adds a `font` partition (SPIFFS subtype, read only) and **syncs profiles holding the private keys to SD automatically, unencrypted** (`/meshtastic-adv/<device id>/profile-*.bin`; README:93-103). Its README says Launcher app-slot installs end in restarts and a dead keyboard (README:76) [V].
+- **Whether official 2.7.26 runs as a Launcher guest is unknown** [?]. The fork shares its core, and its README doesn't say why installs fail, so the failure may or may not carry over.
 
 #### arthubhub MeshCore v1.0.0 (`75b5ee3`)
 
@@ -233,9 +303,11 @@ Citations are file:line at the pinned commit in the table. Upstream URLs are in 
 - No flash filesystem, OTA or flash writes; SD mounted without format (`main/hal/hal.cpp:730`); NVS erased when full (`hal.cpp:114-118`) [V].
 - **LoRa Chat is fixed at 868.0 MHz, 10 dBm** (`cap_lora868.h:19-25`), and its "GPS mode" transmits the position about once a second (`app_lora_chat.cpp:79-131`) [V]. Never use it in the US.
 
-## Against the guest-environment architecture
+## Notes for the guest-environment research (non-normative)
 
-The [guest-environment research](../research/guest-environments.md) (protocol P with G1c) stages a guest's app, data partition and `nvs` from SD and captures them back. This catalog adds requirements on guests that P assumes but has not yet stated [I from the mechanisms above]:
+**Nothing above depends on this section.** The classes rate each guest against today's layout and procedure. If the guest-environment design is adopted, the layout changes and every class needs re-rating.
+
+The [guest-environment research](../research/guest-environments.md) (protocol P with G1c) stages a guest's app, data partition and `nvs` from SD and captures them back. This catalog surfaces requirements on guests that P assumes but has not yet stated [I from the mechanisms above]:
 
 - **P protects guests from each other, not the resident from a guest.** Under Option A (a resident present), H1–H4 reach `mcdata` and MeshCore's app regardless of staging. A guest with any of them stays excluded.
 - **Capture must cover everything a guest writes.** H9 guests write outside any declared partition, so a capture of "the guest's data partition" would miss their filesystem. P would need to stage the region explicitly, or give such guests a declared `vfs`.
@@ -272,7 +344,7 @@ Snapshot **2026-11-30**. "Works on ADV" means source or binary evidence of ADV s
 | **Meshtastic** (official) | 2.7.26 stable (2026-06-24); 2.8.x alpha | GPL-3.0 | Yes, `m5stack-cardputer-adv` [V] | Yes [V] | Yes [V] | Yes: LongFast 906.875 MHz / 250 kHz; 2.8 BaseUI → 500 kHz LongTurbo [V] | Web flasher (tier 1), esptool | LittleFS on `spiffs` @0x670000. SD backup only on an unreleased branch [V] | Best-supported radio firmware. **Not interoperable with MeshCore** (different sync word/protocol) [V] |
 | Meshtastic ADV (fork) | v1.1.2 (2026-10-09) | GPL-3.0 | Yes [V] | Yes [V] | Yes [I] | Yes [I] | Web flasher, Launcher catalog, esptool | Flash plus **automatic SD profile including keys** [V] | Keyboard chat UI on the 2.7.26 core |
 | Ratspeak handheld (Reticulum) | 2.3.5 (2026-11-08) | Reticulum License (non-OSI) | Yes [V] | Yes [V] | GPS time [V] | 915.000 MHz [V] | Web flasher, Launcher bin | Flash, optional SD | Standalone LXMF plus RNode mode for Sideband |
-| roro9stack | v0.36.0 (2026-11-25) | GPL-3.0 | ADV-only [V] | MeshCore messenger [V] | Yes [V] | **EU868 only** [V] | factory.bin, signed OTA | SD, NVS | Strong engineering practice; US TX missing. Its OTA writes the next app slot, so it is unsafe as a Launcher guest |
+| roro9stack | v0.36.0 (2026-11-25) | GPL-3.0 | ADV-only [V] | MeshCore messenger [V] | Yes [V] | **EU868 only** [V] | factory.bin, signed OTA | SD, NVS | Strong engineering practice; US TX missing. Its OTA writes the next app slot, so it is incompatible as a Launcher guest |
 | Cardputer GPS Info | v1.2.1 (2026-11-04) | Apache-2.0 | Yes [V] | n/a | Yes [V] | n/a | Launcher bin | SD config | Receive-only GNSS viewer |
 | GPS Logger / NMEA server (cdaller) | v1.11.6 (2026-11-05) | Apache-2.0 | Yes [V] | n/a | Yes [I] | n/a | Release bin | SD CSV/GPX | GNSS logging plus Wi-Fi NMEA server |
 | RNode firmware (upstream/CE) | 1.86 / 1.75 | GPL-3.0 | **No board** [V] | — | — | — | — | — | Port possible (T-Deck precedent); low priority |
@@ -286,7 +358,7 @@ Snapshot **2026-11-30**. "Works on ADV" means source or binary evidence of ADV s
 | **Bruce** | 1.17 (2026-11-12) | AGPL-3.0 | Yes, runtime detection [V] | **No** (no RF-switch/BUSY handling) [V]; GNSS yes | Merged (~4.6 MB), web flasher, Launcher | LittleFS 3 MB on `spiffs` (formats on mount failure); SD config | **1.17 has ADV memory regressions** (#3090, #3108) and doesn't fit beside the resident; pin 1.16.1 ([guest catalog](#guest-catalog-under-the-resident-layout)). Includes Wi-Fi/BLE/RF attack features (authorized targets only) |
 | ESP32 Marauder | v1.21.0 (2026-11-20) | MIT | Yes, `MARAUDER_CARDPUTER_ADV` [V] | GNSS only | App-only (1.74 MB) | SPIFFS with no label (formats on mount failure): **opens the resident's `mcdata` under Launcher**; SD | Open ADV black-screen report #1655 [S]. M5Burner entry is a 2024 fork |
 | NEMO | v3.2.2 (2026-07-15) | GPL-2/3 | Yes [V] | — | Merged | NVS, SD | Low activity |
-| BreezyBox | v1.4.1 (2026-10-01) | MIT | Yes, runtime detection [V] | — | Merged (Launcher-compatible layout) | LittleFS on `spiffs`, with a fallback that formats other data partitions; SD | Shell, SSH client with known-hosts, vi, Lua |
+| BreezyBox | v1.4.1 (2026-10-01) | MIT | Yes, runtime detection [V] | — | Merged (Launcher-compatible layout) | LittleFS on `spiffs`, with a fallback that formats other data partitions; SD | Shell, SSH client with known-hosts, vi, Lua. **Incompatible** as a guest beside the resident ([guest catalog](#guest-catalog-under-the-resident-layout)) |
 | PocketWUI | v2.2.0 (2026-10-05) | MIT | Yes [V] | — | Launcher app bin + full bin | SD | Browser/WebDAV SD manager. SD sync without removing the card |
 | NVS Manager | v1.0.0 (2026-09-18) | MIT | Yes [S] | — | Launcher app bin; full bin named `-ERASES-NVS` | Reads/writes NVS; SD backups with SHA-256 | Useful to inspect and back up NVS before experiments |
 | Ultimate Remote | v1.3 (2026-10-18) | MIT | Yes [V] | — | Merged | SD (Flipper `.ir`) | IR TX only (the ADV has no IR receiver) |
@@ -323,7 +395,10 @@ Snapshot **2026-11-30**. "Works on ADV" means source or binary evidence of ADV s
 | MicroPython | Skip the dynamic `vfs` when the region isn't erased or a launcher app (`test`/`factory` beside OTA apps) is present | Discussion first; not found |
 | M5Launcher | Never offer a layout-menu choice that drops a data partition no installed app links (such as `mcdata`) without naming it | Fits the fork's small-fix series |
 
-## Upstream links (accessed 2026-11-30 and 2026-12-01)
+## Upstream links
+
+Accessed 2026-11-30 and 2026-12-01; the items marked below were rechecked on 2026-12-02.
+
 
 - MeshCore ports: https://github.com/zbruceli/meshcore_cardputer · https://github.com/meshcore-dev/MeshCore · https://github.com/arthubhub/meshcore-cardputer · https://github.com/MultiMote/meshcore-cardputer-adv · https://github.com/Stachugit/MeshCore-Cardputer-ADV
 - Meshtastic: https://github.com/meshtastic/firmware (`variants/esp32s3/m5stack_cardputer_adv`) · https://github.com/anton-vinogradov/meshtastic-adv
@@ -331,7 +406,7 @@ Snapshot **2026-11-30**. "Works on ADV" means source or binary evidence of ADV s
 - GNSS: https://github.com/alcor55/Cardputer-GPS-Info · https://github.com/cdaller/cardputer-gps-logger-nmea-server
 - General: https://github.com/geo-tp/ESP32-Bit-Pirate · https://github.com/BruceDevices/firmware · https://github.com/justcallmekoko/ESP32Marauder · https://github.com/n0xa/m5stick-nemo · https://github.com/chrisdiana/breezybox-cardputer · https://github.com/AFetisa/pocket-wui · https://github.com/FoxKyong/nvs-manager · https://github.com/geo-tp/Ultimate-Remote · https://github.com/m5stack/M5Cardputer-UserDemo (branch `CardputerADV`) · https://github.com/d4rkmen/M5Apps · https://github.com/HorseyofCoursey/EMBER · https://github.com/geo-tp/MicroCOM
 - Scripting: https://github.com/m5stack/uiflow-micropython · https://github.com/echo-lalia/MicroHydra · https://github.com/jblanked/Picoware · https://github.com/adafruit/circuitpython
-- Launcher: https://github.com/bmorcelli/Launcher
-- Frameworks: https://github.com/espressif/arduino-esp32 (tags 2.0.17, 3.3.0–3.3.9; commits `ef453a5832`, `298e40c765`) · https://github.com/espressif/esp-idf (v4.4.7, v5.5.4) · https://github.com/joltwallet/esp_littlefs (v1.20.0) · https://github.com/micropython/micropython (v1.29.0; commit `2a0e2b578265`) · https://github.com/7h30th3r0n3/Evil-M5Project
+- Launcher: https://github.com/bmorcelli/Launcher (`app_registry.cpp` delete path rechecked at `4b06de6` on 2026-12-02)
+- Frameworks: https://github.com/espressif/arduino-esp32 (tags 2.0.17, 3.3.0–3.3.9; commits `ef453a5832`, `298e40c765`; the 3.3.1 and 3.3.2 `Updater.cpp` rechecked 2026-12-02) · https://github.com/espressif/esp-idf (v4.4.7, v5.5.4) · https://github.com/joltwallet/esp_littlefs (v1.20.0) · https://github.com/micropython/micropython (v1.29.0; commit `2a0e2b578265`; `main.c`, `_boot.py` and `inisetup.py` rechecked 2026-12-02) · https://github.com/7h30th3r0n3/Evil-M5Project
 
 Asset digests and Launcher install plans for the guest catalog are tracked in [`research/firmware-catalog/`](../../research/firmware-catalog/README.md). Older detailed notes and per-claim sources for the ecosystem overview are kept locally in `.project-plans/research/` (2026-11-30 radio and general ecosystem notes; 2026-12-01 catalog note).
