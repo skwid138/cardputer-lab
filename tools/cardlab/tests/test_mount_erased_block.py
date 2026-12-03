@@ -187,6 +187,8 @@ def test_plain_compare_fails_an_identity_in_the_block_erased_at_mount(
     assert report["passed"] is False
     assert "identity_size_valid" in report["b"]["failed_checks"]
     assert report["a"]["valid"] is (a_bad is None)
+    # Equal bytes don't make the identity established: the next mount erases them.
+    assert report["identity_identical"] is None
 
 
 def test_compare_with_a_launcher_context_fails_an_identity_in_the_block_erased_at_mount(
@@ -196,8 +198,11 @@ def test_compare_with_a_launcher_context_fails_an_identity_in_the_block_erased_a
     b = launcher_read(tmp_path, "b.bin", mcdata=volume("header"))
     code, report, _ = compare(capsys, a, b, *CONTEXT)
     assert code == 1
-    assert failed_conditions(report) == {"b_passes_verify"}
+    assert failed_conditions(report) == {"b_passes_verify", "identity_identical"}
     assert "identity_size_valid" in report["b"]["failed_checks"]
+    assert report["identity_identical"] is None
+    detail = next(c["detail"] for c in report["checks"] if c["name"] == "identity_identical")
+    assert detail == "could not be compared"
 
 
 def test_extract_refuses_a_volume_with_a_file_in_the_block_erased_at_mount(

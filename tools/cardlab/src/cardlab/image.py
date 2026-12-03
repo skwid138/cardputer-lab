@@ -1098,7 +1098,9 @@ def _identity_identical(
     """Whether the identity file in partition ``label`` is the same in both reads.
 
     Judged in that one partition only, never accumulated or overwritten across partitions.
-    None (a failure) when no single partition was established or either volume is unreadable.
+    None (a failure) when no single partition was established, either volume is unreadable,
+    or either identity file is damaged, such as one the next mount erases (#57): equal bytes
+    the firmware won't read back are not an established identity.
     """
     a_volume = first.get(label) if label is not None else None
     b_volume = second.get(label) if label is not None else None
@@ -1106,6 +1108,10 @@ def _identity_identical(
         return None
     if _identity_copies(a_volume) > 1 or _identity_copies(b_volume) > 1:
         return None  # which copy counts is not established
+    if any(
+        f.problems for v in (a_volume, b_volume) for f in v.files if f.name == meshcore.IDENTITY
+    ):
+        return None
     a, b = meshcore.file_digests(a_volume), meshcore.file_digests(b_volume)
     if meshcore.IDENTITY not in a and meshcore.IDENTITY not in b:
         return None

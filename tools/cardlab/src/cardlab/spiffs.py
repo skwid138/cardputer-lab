@@ -217,7 +217,7 @@ def read_spiffs(blob: bytes) -> SpiffsVolume:
         )
     else:
         # SPIFFS tolerates exactly one block with a wrong magic (an erase interrupted during
-        # garbage collection) and repairs it at mount; more than one fails the mount.
+        # garbage collection) and erases it at mount; more than one fails the mount.
         bad = [
             b
             for b in range(block_count)
