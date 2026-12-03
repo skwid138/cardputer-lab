@@ -9,6 +9,7 @@ contents are synthetic; no output may carry identity bytes or anything derived f
 
 import base64
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,9 @@ from test_cli import (
 )
 from test_compare_context import other_identity
 
+from cardlab.image import IdentitySource, _identity_file
+from cardlab.partitions import parse_partition_table
+
 from builders import Entry, default_8mb_entries, place
 from spiffs_builder import SpiffsBuilder
 
@@ -48,19 +52,61 @@ def flipped(identity: bytes, position: int) -> bytes:
 IDENTITIES = [IDENTITY, other_identity(), *(flipped(IDENTITY, i) for i in (0, 31, 32, 95))]
 
 
-def assert_no_identity_material(text: str) -> None:
+WINDOW = 8  # bytes; longer than the 4-byte public-key prefix verify may show
+
+
+def _windows(blob: bytes) -> list[bytes]:
+    return [blob[i : i + WINDOW] for i in range(len(blob) - WINDOW + 1)]
+
+
+def _base64_windows(blob: bytes) -> list[str]:
+    """16-character runs of every base64 alignment of ``blob``: any base64 of a slice of 12
+    bytes or more, at any offset, contains one of them."""
+    runs = []
+    for start in range(3):
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            encoded = encode(blob[start:]).decode()
+            runs += [encoded[i : i + 16] for i in range(0, len(encoded) - 20, 4)]
+    return runs
+
+
+def _digests(blob: bytes) -> list[str]:
+    found = []
+    for name in ("sha256", "sha1", "md5", "sha512", "blake2b"):
+        digest = hashlib.new(name, blob).digest()
+        found += [digest.hex(), digest.hex().upper(), base64.b64encode(digest).decode()]
+    return found
+
+
+def _strings(value: Any) -> list[str]:
+    """Every key and string value of a parsed report, unescaped."""
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in (str(k), *_strings(v))]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return [value] if isinstance(value, str) else []
+
+
+def assert_no_identity_material(*outputs: str) -> None:
+    """No identity bytes, in any common encoding or window of 8 bytes or more, nor a digest
+    of the file or of either half, appears in any output."""
+    text = "\n".join(outputs)
     for identity in IDENTITIES:
-        digest = hashlib.sha256(identity).digest()
-        for blob in (identity, identity[:32], identity[32:], identity[32:64], digest):
+        for window in _windows(identity):
             for encoded in (
-                blob.hex(),
-                blob.hex().upper(),
-                base64.b64encode(blob).decode(),
-                base64.urlsafe_b64encode(blob).decode().rstrip("="),
+                window.hex(),
+                window.hex().upper(),
+                window.hex(" "),
+                repr(window)[2:-1],
+                ", ".join(str(b) for b in window),
+                ",".join(str(b) for b in window),
             ):
                 assert encoded not in text
-        assert hashlib.md5(identity).hexdigest() not in text
-        assert hashlib.sha1(identity).hexdigest() not in text
+        for chunk in _base64_windows(identity):
+            assert chunk not in text
+        for part in (identity, identity[:32], identity[32:], identity[32:64], identity[64:]):
+            for digest in _digests(part):
+                assert digest not in text
 
 
 def source_image(tmp_path: Path, spiffs: bytes | None = None, name: str = "p1.bin") -> Path:
@@ -84,7 +130,10 @@ def verify(
     code, report, text = run(
         capsys, "image", "verify", str(image), "--identity-source", str(source), *options
     )
-    assert_no_identity_material(text)
+    # The raw streams; the report re-serialised compactly (lists then sit on one line); and
+    # its strings unescaped (JSON doubles the backslashes of a bytes repr).
+    compact = json.dumps(report, separators=(",", ":"))
+    assert_no_identity_material(text, compact, *_strings(report))
     return code, report, text
 
 
@@ -210,6 +259,16 @@ def duplicated_identity_header() -> bytes:
     return builder.build()
 
 
+def identity_in_a_block_with_a_bad_magic() -> bytes:
+    """Valid magic overall, but the identity's header page sits in the one block whose magic
+    is wrong: SPIFFS tolerates that block and erases it at mount (an interrupted erase)."""
+    builder = SpiffsBuilder(SPIFFS_SIZE)
+    builder.add_file("/filler", b"f" * (13 * 251))
+    pages = builder.add_file("/identity/_main.id", IDENTITY)
+    builder.set_magic(pages[0] // 16, 0x1234)
+    return builder.build()
+
+
 def damaged_identity_file() -> bytes:
     builder = SpiffsBuilder(SPIFFS_SIZE)
     pages = builder.add_file("/identity/_main.id", IDENTITY)
@@ -225,6 +284,10 @@ def damaged_identity_file() -> bytes:
         (b"\xff" * SPIFFS_SIZE, "the source's spiffs is not a readable SPIFFS volume"),
         (duplicated_identity_header(), "the source's spiffs is not an intact SPIFFS volume"),
         (
+            identity_in_a_block_with_a_bad_magic(),
+            "the source's spiffs has a block that SPIFFS would erase at mount",
+        ),
+        (
             node_spiffs(size=SPIFFS_SIZE // 2).ljust(SPIFFS_SIZE, b"\xff"),
             "the source's spiffs is not an intact SPIFFS volume",
         ),
@@ -238,6 +301,7 @@ def damaged_identity_file() -> bytes:
         "damaged",
         "erased",
         "duplicate-live-header-page",
+        "identity-in-a-block-erased-at-mount",
         "formatted-for-another-size",
         "littlefs",
     ],
@@ -251,6 +315,16 @@ def test_a_source_identity_that_cannot_be_established_fails(
     assert failed_checks(report) == {CHECK}
     assert report["identity_source"]["equal"] is None
     assert detail(report) == expected
+
+
+def test_an_image_identity_in_a_block_erased_at_mount_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = target_image(tmp_path, mcdata=identity_in_a_block_with_a_bad_magic())
+    code, report, _ = verify(capsys, image, source_image(tmp_path), *check_guest())
+    assert code == 1
+    assert CHECK in failed_checks(report)
+    assert detail(report) == "mcdata has a block that SPIFFS would erase at mount"
 
 
 def test_duplicate_identity_files_in_the_image_fail(
@@ -413,18 +487,29 @@ def test_an_invalid_source_table_fails(tmp_path: Path, capsys: pytest.CaptureFix
         ["--identity-source-partition", "spiffs"],
         ["--identity-source", "/nonexistent/p1.bin"],
         ["--identity-source", "SOURCE", "--identity-source-partition", "bad label"],
+        ["--identity-source", "IMAGE"],
     ],
-    ids=["partition-without-source", "unreadable-source", "bad-label"],
+    ids=["partition-without-source", "unreadable-source", "bad-label", "source-is-the-image"],
 )
 def test_bad_identity_source_arguments_are_usage_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], options: list[str]
 ) -> None:
     source = str(source_image(tmp_path))
-    args = [source if o == "SOURCE" else o for o in options]
     image = str(target_image(tmp_path))
+    args = [{"SOURCE": source, "IMAGE": image}.get(o, o) for o in options]
     try:
-        code, _, _ = run(capsys, "image", "verify", image, *args)
-    except SystemExit as exit_info:
-        code = int(exit_info.code or 0)
+        code, report, _ = run(capsys, "image", "verify", image, *args)
+    except SystemExit as exit_info:  # argparse rejects some before cardlab runs
+        code, report = int(exit_info.code or 0), {}
+        assert capsys.readouterr().out == ""
     assert code == 2
-    assert capsys.readouterr().out == ""
+    assert report == {}  # nothing on stdout
+
+
+def test_reprs_never_carry_identity_bytes(tmp_path: Path) -> None:
+    source = IdentitySource(source_image(tmp_path).read_bytes(), "spiffs")
+    blob = target_image(tmp_path).read_bytes()
+    table = parse_partition_table(blob[0x8000:0x8C00], flash_size=len(blob))
+    found = _identity_file(blob, table, "mcdata", side="image", label_flag="--resident")
+    assert found.data == IDENTITY  # it is there to compare, but never shown
+    assert_no_identity_material(repr(source), repr(found), str(found))

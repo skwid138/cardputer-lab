@@ -522,6 +522,11 @@ def _identity_file(
         # The firmware would reformat (or might misread) such a volume: not established.
         found.problem = f"{where} is not an intact SPIFFS volume"
         return found
+    if volume.warnings:
+        # One block with a wrong magic: SPIFFS 0.3.7 erases it at mount
+        # (spiffs_nucleus.c, spiffs_obj_lu_scan), with whatever it held.
+        found.problem = f"{where} has a block that SPIFFS would erase at mount"
+        return found
     files: list[SpiffsFile] = [f for f in volume.files if f.name == meshcore.IDENTITY]
     found.present = bool(files)
     if len(files) != 1:

@@ -108,16 +108,16 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
     - It replays Launcher 3.0.0's delete: the app, its FAT links, and its data link unless that is `spiffs`.
     - It then replays compaction, with apps and FAT/SPIFFS/LittleFS data aligned to 64 KiB and everything else to 4 KiB.
   - **`--deleted APP`** checks, after a delete, that no partition carries APP's label and that the established registry holds none of its keys.
-  - **`--identity-source SOURCE`** (with optional **`--identity-source-partition LABEL`**) is the migration's exact identity check ([#49](https://github.com/skwid138/cardputer-lab/issues/49)). It compares the complete 96-byte identity file `/identity/_main.id` in this image with the one in SOURCE, the authoritative image (`P1`), byte for byte, and adds the check `identity_matches_source`.
+  - **`--identity-source SOURCE`** (with optional **`--identity-source-partition LABEL`**) compares the 96-byte identity file `/identity/_main.id` in this image with the one in SOURCE, the authoritative image (`P1`), byte for byte ([#49](https://github.com/skwid138/cardputer-lab/issues/49)). It adds the check `identity_matches_source`.
     - **In this image** the file is read from the `--resident`, or else from the image's only SPIFFS partition. **In SOURCE** it is read from `--identity-source-partition`, or else from SOURCE's only SPIFFS partition. A layout with several SPIFFS partitions and no label is ambiguous and fails.
     - **It fails closed** unless every step is established on both sides:
       - SOURCE's partition table parses and is valid;
       - exactly one SPIFFS-subtype partition is selected;
-      - it is a readable SPIFFS volume with valid magic and no volume problems;
+      - it is a readable SPIFFS volume with valid magic, no volume problems, and no block that SPIFFS would erase at mount (the one wrong-magic block it tolerates);
       - it holds exactly one identity file, undamaged and exactly 96 bytes.
       - Anything else fails with a detail naming the step, and `equal` is `null`.
-    - **It reports only allow-listed metadata** in `identity_source`: `partition`, `present`, `size`, the same three with `source_` for SOURCE, and `equal` (`true`, `false`, or `null` when it couldn't be compared). It never prints, logs or writes the identity's bytes or any digest or encoding of them. Its tests assert that no identity bytes appear in stdout, stderr or the JSON, as hex, base64 or SHA-256/SHA-1/MD5 digests, and that nothing is written.
-    - It is read-only, like every `verify` option. An unreadable SOURCE file is a usage error (exit 2).
+    - **It reports only allow-listed metadata** in `identity_source`: `partition`, `present`, `size`, the same three with `source_` for SOURCE, and `equal` (`true`, `false`, or `null` when it couldn't be compared). It never prints, logs or writes the identity's bytes or any digest or encoding of them. Its tests scan stdout, stderr and the JSON (also re-serialised compactly) for every 8-byte window of each test identity as hex, Python bytes repr and integer lists, for base64 runs at every alignment, and for SHA-256/SHA-512/SHA-1/MD5/BLAKE2b digests of the file and of its parts. They also check that the internal records' reprs hold no bytes, and that nothing is written.
+    - It is read-only, like every `verify` option. An unreadable SOURCE file, or SOURCE being the very file being verified (which would always pass), is a usage error (exit 2). A different file with the same contents is compared normally, e.g. a full restore read against `P1`.
 
 ## Output contract
 

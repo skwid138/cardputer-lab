@@ -326,6 +326,13 @@ class _UsageError(Exception):
     pass
 
 
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        return first.samefile(second)
+    except OSError:
+        return False
+
+
 def _summarize(report: dict[str, Any]) -> None:
     for check in report.get("checks", []):
         status = "PASS" if check["passed"] else "FAIL"
@@ -400,6 +407,9 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 identity_source = image.IdentitySource(
                     _read(args.identity_source), args.identity_source_partition
                 )
+                if _same_file(args.identity_source, args.image):
+                    # Comparing an image with itself always passes, so it proves nothing.
+                    raise _UsageError("--identity-source must be another file than the image")
             sums = _read_text(args.sha256sums) if args.sha256sums else None
             return image.verify(
                 _read(args.image),
