@@ -13,7 +13,7 @@ GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{
 # A report as cardlab slot plan/verify-write prints it: OFFSET [ARTIFACT_SHA256].
 plan_json() {
   local off="${1:-0x170000}" fw_sha="${2:-$FWSHA}"
-  printf '{"version": 1, "passed": true, "prewrite": {"sha256": "%s"}, "target": {"label": "app0", "type": "app", "subtype": "ota_0", "offset": "%s", "size": "0x170000"}, "artifact": {"sha256": "%s"}, "write": {"offset": "%s", "length": 8208, "erase_end": "0x173000", "erase_bytes": 12288}}\n' \
+  printf '{"version": 1, "passed": true, "prewrite": {"sha256": "%s"}, "target": {"label": "app0", "type": "app", "subtype": "ota_0", "offset": "%s", "size": "0x170000"}, "artifact": {"sha256": "%s"}, "write": {"offset": "%s", "length": 8208, "erase_end": "0x173000", "erase_last": "0x172fff", "erase_bytes": 12288}}\n' \
     "$PRE_SHA" "$off" "$fw_sha" "$off"
 }
 
@@ -55,7 +55,10 @@ JSON
     case "$1" in
       read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
       get-security-info) printf '%s\n' "${ESP_SECURITY_OUT-$SECURITY_DISABLED}" ;;
-      verify-flash) return "${ESP_VERIFY_RC:-0}" ;;
+      verify-flash)
+        [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
+        return "${ESP_VERIFY_RC:-0}"
+        ;;
       write-flash) echo WROTE ;;
     esac
   }
@@ -77,7 +80,7 @@ JSON
   }
 }
 
-write() { fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "$(cat "$P/slot-offset.txt")" "$FW"; }
+write() { fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "$(cat "$P/slot-offset.txt")" "$P/slot-artifact.bin"; }
 refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 refute_device() { ! grep -q '^esp ' "$CALLS"; }
 
@@ -86,16 +89,18 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
 @test "fgate: writes the artifact at the planned slot offset when every condition holds" {
   run write
   [ "$status" -eq 0 ]
-  [[ "$output" == *"8208 bytes at 0x170000, erasing to 0x173000"* ]]
+  [[ "$output" == *"8208 bytes at 0x170000, erasing 0x170000-0x172fff"* ]]
   [[ "$output" == *"FGATE-OK app0 at 0x170000"* ]]
-  grep -qx "esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x170000 $FW" "$CALLS"
+  grep -qx "esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x170000 $P/slot-artifact.bin" "$CALLS"
   [ "$(cat "$P/slot-offset.txt")" = 0x170000 ]
+  cmp -s "$FW" "$P/slot-artifact.bin"
+  [ "$(ls -l "$P/slot-artifact.bin" | cut -c1-10)" = "-r--------" ]
 }
 
 @test "fgate: plans on the safety read with exactly the stated target and artifact" {
   run fgate
   [ "$status" -eq 0 ]
-  grep -qx "cardlab slot plan $P/flash-current.bin --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $FW --artifact-sha256 $FWSHA" "$CALLS"
+  grep -qx "cardlab slot plan $P/flash-current.bin --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $P/slot-artifact.bin --artifact-sha256 $FWSHA" "$CALLS"
 }
 
 @test "fgate: a plan that fails or cannot run blocks the write before the device is touched" {
@@ -118,6 +123,30 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   refute_written
   refute_device
   grep -q -- "--artifact-sha256 $FWSHA\$" "$CALLS"
+}
+
+@test "fgate: a rebuild of FW during the device checks cannot change what is written" {
+  cp "$FW" "$BATS_TEST_TMPDIR/planned.bin"
+  # The path FW names is rebuilt (larger) while the device is being checked.
+  ESP_VERIFY_HOOK='printf "a larger rebuild of the firmware" >"$FW"'
+  run write
+  [ "$status" -eq 0 ]
+  grep -q "write-flash .* 0x170000 $P/slot-artifact.bin\$" "$CALLS"
+  cmp -s "$BATS_TEST_TMPDIR/planned.bin" "$P/slot-artifact.bin"
+}
+
+@test "fgate: an artifact copy or pre-write read changed during the device checks blocks the write" {
+  for target in slot-artifact.bin flash-current.bin; do
+    rm -rf "$P/gate-history" "$P/slot-artifact.bin"
+    ESP_VERIFY_HOOK="chmod 600 \"\$P/$target\" && printf x >>\"\$P/$target\""
+    : >"$CALLS"
+    run write
+    [ "$status" -ne 0 ] || { echo "written after $target changed" >&2; return 1; }
+    [[ "$output" == *"changed after the plan; nothing was written"* ]]
+    refute_written
+    [ ! -e "$P/slot-offset.txt" ]
+    head -c 8388608 "$P/flash-current.bin" >"$P/read.tmp" && mv "$P/read.tmp" "$P/flash-current.bin"
+  done
 }
 
 @test "fgate: a plan report that did not pass blocks the write, whatever cardlab returned" {
@@ -144,13 +173,20 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   refute_written
 }
 
-@test "fgate: any unset target or artifact variable blocks the write" {
-  for var in FW FWSHA SLOT SLOTSUB SLOTOFF SLOTSIZE RPHASE BK IMG; do
+@test "fgate and fcheck: every unset variable is refused by its own check, before anything runs" {
+  for var in B P IMG BK RPHASE FW FWSHA SLOT SLOTSUB SLOTOFF SLOTSIZE; do
     : >"$CALLS"
-    run bash -c "source '$LIB'; unset $var; esp() { echo \"esp \$*\" >>'$CALLS'; }; cardlab() { echo cardlab >>'$CALLS'; }; fgate && esp write-flash 0x170000 x"
-    [ "$status" -ne 0 ] || { echo "accepted without $var" >&2; return 1; }
-    [[ "$output" == *"$var"* ]]
-    refute_written
+    run bash -c "source '$LIB'; unset $var; esp() { echo \"esp \$*\" >>'$CALLS'; }; cardlab() { echo cardlab >>'$CALLS'; }; (fgate && esp write-flash 0x170000 x) || exit 1"
+    [ "$status" -eq 1 ] || { echo "fgate accepted without $var" >&2; return 1; }
+    [[ "$output" == *"$var: parameter null or not set"* ]]
+    [ ! -s "$CALLS" ]
+  done
+  for var in P FW FWSHA SLOT SLOTSUB SLOTOFF SLOTSIZE; do
+    : >"$CALLS"
+    run bash -c "source '$LIB'; unset $var; cardlab() { echo cardlab >>'$CALLS'; }; (fcheck '$P/flash-current.bin') || exit 1"
+    [ "$status" -eq 1 ] || { echo "fcheck accepted without $var" >&2; return 1; }
+    [[ "$output" == *"$var: parameter null or not set"* ]]
+    [ ! -s "$CALLS" ]
   done
 }
 
@@ -221,7 +257,8 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   [ "$status" -eq 0 ]
   kept="$(ls -d "$P/gate-history/"*-before-fgate)"
   cmp -s "$BATS_TEST_TMPDIR/first-plan.json" "$kept/slot-plan.json"
-  for f in slot-offset.txt session-now.json mac-now.txt backup-verify.json verify-current.log; do
+  for f in slot-offset.txt slot-plan.log slot-artifact.bin session-now.json mac-now.txt \
+    backup-verify.json verify-current.log; do
     [ -e "$kept/$f" ]
   done
   grep -q '"run":2' "$P/slot-plan.json"
@@ -235,6 +272,7 @@ after_write() {
   V="$BATS_TEST_TMPDIR/postwrite"
   mkdir -m 700 "$V"
   cp "$P/flash-current.bin" "$V/flash-current.bin"
+  touch -t 209901010000 "$V/flash-current.bin" # read after the write
   : >"$CALLS"
 }
 
@@ -243,7 +281,7 @@ after_write() {
   run fcheck "$V/flash-current.bin"
   [ "$status" -eq 0 ]
   [[ "$output" == *FCHECK-OK* ]]
-  grep -qx "cardlab slot verify-write $P/flash-current.bin $V/flash-current.bin --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $FW --artifact-sha256 $FWSHA" "$CALLS"
+  grep -qx "cardlab slot verify-write $P/flash-current.bin $V/flash-current.bin --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $P/slot-artifact.bin --artifact-sha256 $FWSHA" "$CALLS"
   refute_device
 }
 
@@ -266,6 +304,63 @@ after_write() {
     [ "$status" -ne 0 ] || { echo "accepted: $json" >&2; return 1; }
     [[ "$output" == *"not for the write fgate planned"* ]]
   done
+}
+
+@test "fcheck: the pre-write read, or a read older than the gate run, is not a post-write read" {
+  after_write
+  run fcheck "$P/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be a new read"* ]]
+  # Even with a later timestamp (same bytes, so it still matches the plan), it is refused.
+  touch -t 209901010000 "$P/flash-current.bin"
+  run fcheck "$P/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be a new read"* ]]
+  touch -t 200001010000 "$V/flash-current.bin"
+  run fcheck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be a new read"* ]]
+  run fcheck "$V/missing.bin"
+  [ "$status" -ne 0 ]
+  ! grep -q 'verify-write' "$CALLS"
+}
+
+@test "fcheck: after an fgate run whose device checks failed, it fails" {
+  ESP_VERIFY_RC=1
+  run fgate
+  [ "$status" -ne 0 ]
+  jq -e '.passed == true' "$P/slot-plan.json"
+  [ ! -e "$P/slot-offset.txt" ]
+  cp "$P/flash-current.bin" "$BATS_TEST_TMPDIR/post.bin"
+  : >"$CALLS"
+  run fcheck "$BATS_TEST_TMPDIR/post.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"holds no passed fgate run"* ]]
+  ! grep -q 'verify-write' "$CALLS"
+}
+
+@test "fcheck: records that cannot be set aside block the check" {
+  after_write
+  run fcheck "$V/flash-current.bin"
+  [ "$status" -eq 0 ]
+  rm -rf "$P/gate-history"
+  touch "$P/gate-history"
+  : >"$CALLS"
+  run fcheck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing was written"* ]]
+  ! grep -q 'verify-write' "$CALLS"
+}
+
+@test "fgate: a new gate run sets aside fcheck's records of the earlier write" {
+  after_write
+  run fcheck "$V/flash-current.bin"
+  [ "$status" -eq 0 ]
+  run fgate
+  [ "$status" -eq 0 ]
+  kept="$(ls -d "$P/gate-history/"*-before-fgate | tail -1)"
+  [ -s "$kept/slot-check.json" ]
+  [ -e "$kept/slot-check.log" ]
 }
 
 @test "fcheck: a pre-write read changed after fgate planned the write fails" {
@@ -298,6 +393,7 @@ after_write() {
   run fcheck "$V/flash-current.bin"
   [ "$status" -eq 0 ]
   cmp -s "$BATS_TEST_TMPDIR/first-check.json" "$P/gate-history/"*-before-fcheck/slot-check.json
+  [ -e "$(ls -d "$P/gate-history/"*-before-fcheck)/slot-check.log" ]
 }
 
 # --- zsh, the owner's interactive shell ---
@@ -324,16 +420,19 @@ esp() {
 cardlab() {
   case "\$1 \$2" in
     "image verify") print '$GOOD_VERIFY' ;;
-    "slot plan") cat "\$PLAN" ;;
+    "slot plan" | "slot verify-write") cat "\$PLAN" ;;
   esac
 }
 PLAN="$BATS_TEST_TMPDIR/plan.json"
-fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "\$(cat "\$P/slot-offset.txt")" "\$FW"
+fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "\$(cat "\$P/slot-offset.txt")" "\$P/slot-artifact.bin"
+cp "\$P/flash-current.bin" "$BATS_TEST_TMPDIR/post.bin" && touch -t 209901010000 "$BATS_TEST_TMPDIR/post.bin"
+fcheck "$BATS_TEST_TMPDIR/post.bin"
 PLAN="$BATS_TEST_TMPDIR/wrong-plan.json"
-fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "\$(cat "\$P/slot-offset.txt")" "\$FW"
+fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "\$(cat "\$P/slot-offset.txt")" "\$P/slot-artifact.bin"
 EOF
   run zsh -f "$BATS_TEST_TMPDIR/fgate.zsh"
   [ "$(grep -c '^WROTE' <<<"$output")" = 1 ]
   [[ "$output" == *"WROTE 0x170000"* ]]
+  [[ "$output" == *FCHECK-OK* ]]
   [[ "$output" == *"does not start at SLOTOFF"* ]]
 }
