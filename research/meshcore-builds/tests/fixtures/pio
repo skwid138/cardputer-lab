@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Test stand-in for PlatformIO Core, installed by mc-test-build.bats into a fake LAB_CACHE.
+# It prints the lines of a real `pio run` log that mc-test-build.sh checks (PLATFORM, PACKAGES,
+# Dependency Graph, RAM, Flash) and writes small build outputs. firmware.bin is a minimal ESP32-S3
+# app-image stand-in: magic 0xE9, chip id 9, hash-appended flag, then the splash and app-version
+# strings, then the SHA-256 of everything before it. It embeds the FW_VERSION value it was given
+# in PLATFORMIO_BUILD_FLAGS, as the real firmware's splash string does.
+#
+# Knobs (environment): STUB_PIO_VERSION, STUB_PLATFORM_VERSION, STUB_TOOLCHAIN_VERSION change the
+# reported versions; STUB_PIO_FAIL makes the build fail; STUB_IGNORE_VERSION embeds the tree's
+# stock version instead of the stamped one; STUB_NO_APP_VERSION omits the app-reported version;
+# STUB_BAD_HASH corrupts the appended SHA-256; STUB_BAD_MAGIC, STUB_WRONG_CHIP and STUB_NO_HASH_FLAG
+# break the image header; STUB_NO_PACKAGES omits the PACKAGES lines; STUB_STOCK_SPLASH_TOO also
+# embeds the stock splash string; STUB_PIO_MARKER records the flags it was given.
+set -uo pipefail
+
+if [ "${1-}" = "--version" ]; then
+  echo "PlatformIO Core, version ${STUB_PIO_VERSION:-6.2.0.post1}"
+  exit 0
+fi
+[ "${1-}" = "run" ] || {
+  echo "stub pio: unsupported arguments: $*" >&2
+  exit 2
+}
+env_name=cardputer_adv_lora1262
+if [ "${2-}" = "-e" ] && [ -n "${3-}" ]; then env_name="$3"; fi
+flags="${PLATFORMIO_BUILD_FLAGS-}"
+if [ -n "${STUB_PIO_MARKER-}" ]; then printf '%s\n' "$flags" >"$STUB_PIO_MARKER"; fi
+
+echo "Processing $env_name (platform: platformio/espressif32@6.11.0; board: m5stack-stamps3; framework: arduino)"
+echo "PLATFORM: Espressif 32 (${STUB_PLATFORM_VERSION:-6.11.0}) > M5Stack StampS3"
+if [ -z "${STUB_NO_PACKAGES-}" ]; then
+  echo "PACKAGES: "
+  echo " - framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b "
+  echo " - tool-esptoolpy @ 1.40501.0 (4.5.1) "
+  echo " - toolchain-riscv32-esp @ 8.4.0+2021r2-patch5 "
+  echo " - toolchain-xtensa-esp32s3 @ ${STUB_TOOLCHAIN_VERSION:-8.4.0+2021r2-patch5}"
+fi
+echo "Dependency Graph"
+echo "|-- MeshCore @ 1.10.0+sha.81dbae5"
+echo "|-- RadioLib @ 7.7.1"
+echo "Building in release mode"
+if [ -n "${STUB_PIO_FAIL-}" ]; then
+  echo "*** [stub] compilation failed"
+  exit 1
+fi
+
+# The tree's own FW_VERSION, overridden by a later -D in the flags (GCC keeps the last definition).
+version=$(sed -n "s/.*-D FW_VERSION='\"\([^\"]*\)\"'.*/\1/p" platformio.ini | head -1)
+stock_version="$version"
+stamped=$(printf '%s\n' "$flags" | sed -n "s/.*-D FW_VERSION='\"\([^\"]*\)\"'.*/\1/p")
+if [ -n "$stamped" ] && [ -z "${STUB_IGNORE_VERSION-}" ]; then version="$stamped"; fi
+app_version=$(sed -n "s/.*-D FIRMWARE_VERSION='\"\([^\"]*\)\"'.*/\1/p" platformio.ini | head -1)
+
+out=".pio/build/$env_name"
+mkdir -p "$out" || exit 1
+magic='\351' chip='\011' hash_flag='\001'
+if [ -n "${STUB_BAD_MAGIC-}" ]; then magic='\350'; fi
+if [ -n "${STUB_WRONG_CHIP-}" ]; then chip='\000'; fi
+if [ -n "${STUB_NO_HASH_FLAG-}" ]; then hash_flag='\000'; fi
+{
+  # shellcheck disable=SC2059 # the format is the header bytes as octal escapes
+  printf "$magic\\001\\002\\057\\000\\000\\000\\000\\356\\000\\000\\000$chip\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000$hash_flag"
+  printf 'MeshCore Cardputer v%s\000' "$version"
+  if [ -n "${STUB_STOCK_SPLASH_TOO-}" ]; then printf 'MeshCore Cardputer v%s\000' "$stock_version"; fi
+  if [ -z "${STUB_NO_APP_VERSION-}" ]; then printf '%s\000' "$app_version"; fi
+  printf 'epoch %s\000' "${SOURCE_DATE_EPOCH-}"
+} >"$out/body" || exit 1
+hash=$(shasum -a 256 "$out/body" | cut -c1-64)
+if [ -n "${STUB_BAD_HASH-}" ]; then hash=0000000000000000000000000000000000000000000000000000000000000000; fi
+{
+  cat "$out/body"
+  # shellcheck disable=SC2059 # the format is the hash as \xHH escapes
+  printf "$(printf '%s' "$hash" | sed 's/../\\x&/g')"
+} >"$out/firmware.bin" || exit 1
+rm -f "$out/body"
+printf 'stub elf %s\n' "$version" >"$out/firmware.elf"
+printf 'stub map\n' >"$out/firmware.map"
+printf 'stub bootloader\n' >"$out/bootloader.bin"
+printf 'stub partitions\n' >"$out/partitions.bin"
+echo "RAM:   [====      ]  35.3% (used 115724 bytes from 327680 bytes)"
+echo "Flash: [====      ]  42.4% (used 1416941 bytes from 3342336 bytes)"
+echo "========================= [SUCCESS] Took 0.01 seconds ========================="
