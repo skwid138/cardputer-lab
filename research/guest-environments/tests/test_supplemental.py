@@ -279,20 +279,26 @@ class F1Dedup(Track):
 
 
 class Observability(Track):
-    """The noninterference check finds premise B in txn_model.py, and none of it with F1."""
+    """The noninterference check finds premise B in txn_model.py, and none of it with F1.
+
+    G1c's record-store leaks drop to 0 with F1; the 2-slot G1 configuration keeps its
+    19 leaking groups, because its repersist scrub is outside F1."""
     track = 'observability'
 
     def leaks(self, *flags):
         r = run(self.out, 'noninterference.py', 'work', '2', '300000', *flags)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return {m.group(1): int(m.group(2)) for m in re.finditer(r'^== (\S+):.* leaking-groups=(\d+)', r.stdout, re.M)}
+        return leaks_by_config(r.stdout)
 
-    def test_f1_removes_the_record_store_leaks(self):
-        base, f1 = self.leaks(), self.leaks('--f1')
-        for cfg in ('G1c-8+1', 'G1c-4+1'):
-            self.assertGreater(base[cfg], 0, cfg)
-            self.assertEqual(f1[cfg], 0, cfg)
-        self.assertGreater(f1['G1-rp-2'], 0)          # its repersist scrub is outside F1
+    def test_leak_counts_at_depth_2(self):
+        want = LEAKS_D2[self.summary['sha256']['txn_model_py']]
+        self.assertEqual({'baseline': self.leaks(), '--f1': self.leaks('--f1')}, want)
+
+    def test_the_recorded_depth_2_output_has_the_same_counts(self):
+        text = (ROOT / 'supplemental' / 'observability' / 'results' / 'noninterference_pr33_d2.txt').read_text()
+        sections = re.split(r'^### variant: (\S+)\n', text, flags=re.M)[1:]
+        got = {name: leaks_by_config(body) for name, body in zip(sections[::2], sections[1::2])}
+        self.assertEqual(got, LEAKS_D2['1247d29971801f984550afafd4adb78f2fb9a43b908f7ffab7ad70f600a55a84'])
 
 
 if __name__ == '__main__':
