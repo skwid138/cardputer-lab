@@ -331,8 +331,21 @@ def random_runs_rec(pol, n_runs, max_faults, seed=1, n_intents=4, only=None):
     return bad, recs
 
 
-def replay(pol, sched):
-    """Deterministically re-execute a recorded schedule; return the first violation or None."""
+class ReplayMismatch(AssertionError):
+    """A recorded crash step does not name the op at its recorded trace index."""
+
+
+def replay(pol, sched, retarget=False):
+    """Deterministically re-execute a recorded schedule; return the first violation or None.
+
+    A crash step cuts op `trace[i]`, the index recorded by random_runs_rec(), and raises
+    ReplayMismatch if that op does not have the recorded name (the replay diverged from
+    the recording).  minimize() deletes steps, which changes later sessions' traces, so
+    a minimized schedule keeps the original run's indices but they no longer identify
+    its ops.  With retarget=True a crash step instead cuts the first op with the
+    recorded name, as every replay did before 2026-12-03; minimize() and the tracked
+    minimized witnesses (results/witnesses-storm-*.json) use it.
+    """
     s = sy.initial_state(pol)
     for step in sched:
         v = sy.check_inv3(s)
@@ -365,15 +378,21 @@ def replay(pol, sched):
             trace, s_end, status = sy.run_session(s_in, pol, r, intent, owner=owner)
             if kind == 'crash':
                 opname, i, vname, rot_g, rev = step[6:]
+                if retarget:
+                    cands = [(sb, op) for sb, op in trace if op.name == opname]
+                else:
+                    if i >= len(trace) or trace[i][1].name != opname:
+                        got = trace[i][1].name if i < len(trace) else f'nothing ({len(trace)} ops)'
+                        raise ReplayMismatch(f'crash step expects {opname!r} at ops[{i}], replay has {got}')
+                    cands = [trace[i]]
                 hit = None
-                for sb, op in trace:
-                    if op.name == opname:
-                        for vn, s2 in sy.crash_variants(pol, sb, op):
-                            if vn == vname:
-                                hit = s2
-                                break
-                        if hit is not None:
+                for sb, op in cands:
+                    for vn, s2 in sy.crash_variants(pol, sb, op):
+                        if vn == vname:
+                            hit = s2
                             break
+                    if hit is not None:
+                        break
                 if hit is None:
                     return None
                 s2 = hit
@@ -396,21 +415,24 @@ def replay(pol, sched):
 
 
 def minimize(pol, sched, verdict):
-    """Greedy one-step deletion, then fault removal (crash -> plain session), keeping
-    the same violation.  A smaller schedule, not necessarily a minimum one."""
+    """Greedy one-step deletion, then dropping a crash step's generation rot or SD
+    revert, then dropping marginal reads, keeping the same violation.  A smaller
+    schedule, not necessarily a minimum one.  It never turns a crash step into a plain
+    (uninterrupted) session, so the fault counts it reports are upper bounds.  Replays
+    use retarget=True (see replay())."""
     cur = list(sched)
     changed = True
     while changed:
         changed = False
         for j in range(len(cur) - 1, -1, -1):
             cand = cur[:j] + cur[j + 1:]
-            if replay(pol, cand) == verdict:
+            if replay(pol, cand, retarget=True) == verdict:
                 cur, changed = cand, True
         for j, st in enumerate(cur):
             if st[0] == 'crash' and (st[9] is not None or st[10] is not None):
                 for keep_rot, keep_rev in ((False, True), (True, False)):
                     cand = cur[:j] + [st[:9] + (st[9] if keep_rot else None, st[10] if keep_rev else None)] + cur[j + 1:]
-                    if cand[j] != st and replay(pol, cand) == verdict:
+                    if cand[j] != st and replay(pol, cand, retarget=True) == verdict:
                         cur, changed = cand, True
                         st = cur[j]
         # Replace BITLINE 'leak' reads (and other marginal reads) by the default read.
@@ -421,7 +443,7 @@ def minimize(pol, sched, verdict):
             for idx in list(r):
                 r2 = {k: v for k, v in r.items() if k != idx}
                 cand = cur[:j] + [st[:2] + (r2,) + st[3:]] + cur[j + 1:]
-                if replay(pol, cand) == verdict:
+                if replay(pol, cand, retarget=True) == verdict:
                     cur, changed = cand, True
                     st, r = cur[j], r2
     return cur
@@ -463,7 +485,10 @@ def suite_classify(seed, runs, extra_name='none', out_dir=None):
     import json
     dump = []
     for run, (verdict, tr, sched, faults) in sorted(recs.items()):
-        ok = replay(pol, sched) == verdict
+        try:
+            ok = replay(pol, sched) == verdict
+        except ReplayMismatch:
+            ok = False
         m = minimize(pol, sched, verdict) if ok else sched
         mech = mechanism(pol, m)
         key = (verdict, mech['leak_read'], mech['overerase'] > 0, mech['rot'], mech['sd_revert'], mech['sd_absent'])

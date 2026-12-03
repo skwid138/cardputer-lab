@@ -110,7 +110,7 @@ class Finding8(Track):
     def test_witnesses_replay(self):
         r = run(self.out, '-m', 'unittest', 'discover', '-s', 'tests')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('Ran 8 tests', r.stderr)
+        self.assertIn('Ran 11 tests', r.stderr)
 
 
 class F1Dedup(Track):
