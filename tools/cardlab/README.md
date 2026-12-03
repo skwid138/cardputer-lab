@@ -137,9 +137,11 @@ uv run cardlab image compare OLDER NEWER --resident mcdata --resident-size 0x700
 These are the host-side, read-only checks behind `fgate` and `fcheck` in [`tools/recovery`](../recovery/recovery.sh) ([#48](https://github.com/skwid138/cardputer-lab/issues/48)). They work on files only.
 
 ```sh
-uv run cardlab slot plan PREWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
-uv run cardlab slot verify-write PREWRITE POSTWRITE --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+uv run cardlab slot plan PREWRITE --label meshco --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
+uv run cardlab slot verify-write PREWRITE POSTWRITE --label meshco --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact FW.bin --artifact-sha256 DIGEST
 ```
+
+The example targets MeshCore's slot in the rehearsal device's Launcher layout: `meshco` (app, `ota_0`, 0x170000 at 0x170000; [rehearsal record](../../docs/research/m5launcher-rehearsal-attempt-1.md#what-the-device-read-shows-hw)). `app0` there is Launcher's own `test` partition at 0x10000. Take the four values from the pre-write read's `cardlab table show`, never from this example.
 
 - **`slot plan`** passes only when:
   - `PREWRITE` is a complete 8 MiB read with a valid partition table;

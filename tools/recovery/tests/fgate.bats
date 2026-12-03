@@ -13,7 +13,7 @@ GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{
 # A report as cardlab slot plan/verify-write prints it: OFFSET [ARTIFACT_SHA256].
 plan_json() {
   local off="${1:-0x170000}" fw_sha="${2:-$FWSHA}"
-  printf '{"version": 1, "passed": true, "prewrite": {"sha256": "%s"}, "target": {"label": "app0", "type": "app", "subtype": "ota_0", "offset": "%s", "size": "0x170000"}, "artifact": {"sha256": "%s"}, "write": {"offset": "%s", "length": 8208, "erase_end": "0x173000", "erase_last": "0x172fff", "erase_bytes": 12288}}\n' \
+  printf '{"version": 1, "passed": true, "prewrite": {"sha256": "%s"}, "target": {"label": "meshco", "type": "app", "subtype": "ota_0", "offset": "%s", "size": "0x170000"}, "artifact": {"sha256": "%s"}, "write": {"offset": "%s", "length": 8208, "erase_end": "0x173000", "erase_last": "0x172fff", "erase_bytes": 12288}}\n' \
     "$PRE_SHA" "$off" "$fw_sha" "$off"
 }
 
@@ -42,7 +42,7 @@ JSON
   FW="$BATS_TEST_TMPDIR/firmware.bin"
   printf 'fake app image' >"$FW"
   FWSHA="$(shasum -a 256 <"$FW" | cut -d' ' -f1)"
-  SLOT=app0
+  SLOT=meshco
   SLOTSUB=ota_0
   SLOTOFF=0x170000
   SLOTSIZE=0x170000
@@ -90,7 +90,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   run write
   [ "$status" -eq 0 ]
   [[ "$output" == *"8208 bytes at 0x170000, erasing 0x170000-0x172fff"* ]]
-  [[ "$output" == *"FGATE-OK app0 at 0x170000"* ]]
+  [[ "$output" == *"FGATE-OK meshco at 0x170000"* ]]
   grep -qx "esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x170000 $P/slot-artifact.bin" "$CALLS"
   [ "$(cat "$P/slot-offset.txt")" = 0x170000 ]
   cmp -s "$FW" "$P/slot-artifact.bin"
@@ -100,7 +100,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
 @test "fgate: plans on the safety read with exactly the stated target and artifact" {
   run fgate
   [ "$status" -eq 0 ]
-  grep -qx "cardlab slot plan $P/flash-current.bin --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $P/slot-artifact.bin --artifact-sha256 $FWSHA" "$CALLS"
+  grep -qx "cardlab slot plan $P/flash-current.bin --label meshco --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $P/slot-artifact.bin --artifact-sha256 $FWSHA" "$CALLS"
 }
 
 @test "fgate: a plan that fails or cannot run blocks the write before the device is touched" {
@@ -285,7 +285,7 @@ after_write() {
   run fcheck "$V/flash-current.bin"
   [ "$status" -eq 0 ]
   [[ "$output" == *FCHECK-OK* ]]
-  grep -qx "cardlab slot verify-write $P/flash-current.bin $V/flash-current.bin --label app0 --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $P/slot-artifact.bin --artifact-sha256 $FWSHA" "$CALLS"
+  grep -qx "cardlab slot verify-write $P/flash-current.bin $V/flash-current.bin --label meshco --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact $P/slot-artifact.bin --artifact-sha256 $FWSHA" "$CALLS"
   refute_device
 }
 
@@ -412,7 +412,7 @@ after_write() {
   cat >"$BATS_TEST_TMPDIR/fgate.zsh" <<EOF
 source "$LIB"
 B="$B"; P="$P"; IMG="$IMG"; BK="$BK"; RPHASE=migration; PORT=/dev/null
-FW="$FW"; FWSHA="$FWSHA"; SLOT=app0; SLOTSUB=ota_0; SLOTOFF=0x170000; SLOTSIZE=0x170000
+FW="$FW"; FWSHA="$FWSHA"; SLOT=meshco; SLOTSUB=ota_0; SLOTOFF=0x170000; SLOTSIZE=0x170000
 esp() {
   case "\$1" in
     read-mac) print "MAC:                $FAKE_MAC" ;;
