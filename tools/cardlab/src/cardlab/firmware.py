@@ -9,6 +9,11 @@ Three kinds of state are kept apart:
 ``check`` is an assessment from the declarations plus emulation of Launcher 3.0.0's install code.
 It is never a hardware observation; hardware validation records are reported next to it, with
 their scope and date, and are never inferred.
+
+Admission to the daily-use library comes only from a guest's compatibility class in the manifest
+(compatible or compatible-with-conditions, at the pinned asset). ``fetch`` downloads whatever it
+is explicitly asked for, incompatible and unassessed firmware included (for research in a
+disposable test configuration), and says so: a download never admits anything.
 """
 
 import contextlib
@@ -32,8 +37,13 @@ from cardlab.partitions import Partition, PartitionTableError, parse_partition_t
 EXIT_OK, EXIT_FAILED, EXIT_UPSTREAM = 0, 1, 5
 CHIPS = {0: "esp32", 2: "esp32s2", 5: "esp32c3", 9: "esp32s3", 12: "esp32c2", 13: "esp32c6"}
 BASIS = (
-    "source assessment and emulation of Launcher 3.0.0's install code; not a hardware "
-    "observation (see hardware_validation for what was observed on the device)"
+    "the manifest's compatibility classes (desk research unless hardware-validated, and then "
+    "only within each record's scope) and an emulation of Launcher 3.0.0's install code; not a "
+    "hardware observation (see hardware_validation for what was observed on the device)"
+)
+ADMISSION = (
+    "downloading verifies an artifact but never admits it to the daily-use library: only a "
+    "compatible or compatible-with-conditions class in the manifest, at the pinned asset, does"
 )
 _CHUNK = 1 << 16
 
@@ -115,12 +125,28 @@ def _assessment(firmware: Firmware) -> dict[str, Any] | None:
     if a is None:
         return None
     return {
-        "verdict": a.verdict,
+        "class": a.compatibility_class,
+        "conditions": list(a.conditions),
+        "validation": a.validation,
         "date": a.date,
         "summary": a.summary,
-        "conditions": list(a.conditions),
         "sources": list(a.sources),
     }
+
+
+def daily_use_library(manifest: Manifest, firmware: Firmware) -> bool | None:
+    """True or false for a guest; None for the launcher and the resident (not guests)."""
+    if manifest.role(firmware) != "guest":
+        return None
+    return manifest.in_daily_use_library(firmware)
+
+
+def _not_admitted_note(firmware: Firmware) -> str:
+    klass = firmware.assessment.compatibility_class if firmware.assessment else None
+    return (
+        f"{firmware.key} is {klass}: not in the daily-use library; explore it only in a "
+        "disposable test configuration"
+    )
 
 
 def _hardware(firmware: Firmware) -> list[dict[str, Any]]:
@@ -165,7 +191,8 @@ def list_firmware(manifest: Manifest, cache: Path, root: Path) -> dict[str, Any]
                 "sd": f.sd,
                 "sd_path": "/" + f.sd_path if f.sd else None,
                 "cache": {"path": display_path(cache_path(cache, f), root), "state": state},
-                "source_assessment": _assessment(f),
+                "assessment": _assessment(f),
+                "daily_use_library": daily_use_library(manifest, f),
                 "hardware_validation": _hardware(f),
             }
         )
@@ -466,15 +493,22 @@ def check(
     detail = ", ".join(f"{a['firmware']} declares {a['partition']}" for a in adoptions)
     checks.append(Check("no_guest_install_adopts_resident_data", not adoptions, detail))
 
+    conditions: list[dict[str, str]] = []
     for firmware in (resident, *guests):
         role = manifest.role(firmware)
         artifact = None
         if role == "guest":
-            verdict = firmware.assessment.verdict if firmware.assessment else None
-            ok = verdict in ("safe", "conditional")
-            checks.append(Check(f"{firmware.key}_source_assessment", ok, str(verdict)))
-            if verdict == "conditional" and firmware.assessment:
-                notes.extend(f"{firmware.key}: {c}" for c in firmware.assessment.conditions)
+            # Admission is the class alone; fit, collisions and artifacts are separate checks.
+            admitted = manifest.in_daily_use_library(firmware)
+            klass = firmware.assessment.compatibility_class if firmware.assessment else None
+            checks.append(Check(f"{firmware.key}_in_daily_use_library", admitted, str(klass)))
+            if not admitted:
+                notes.append(_not_admitted_note(firmware))
+            elif firmware.assessment is not None:
+                conditions.extend(
+                    {"firmware": firmware.key, "condition": c}
+                    for c in firmware.assessment.conditions
+                )
             artifact = _artifact_checks(firmware, cache, checks, notes, require=require_artifacts)
         in_layout = [
             h
@@ -484,12 +518,18 @@ def check(
         if role == "guest" and not in_layout:
             where = "this what-if layout" if what_if else f"layout {layout_decl.name}"
             notes.append(f"{firmware.key}: no hardware validation in {where}")
+        elif role == "guest":
+            notes.append(
+                f"{firmware.key}: hardware-validated in layout {layout_decl.name} only within "
+                "the recorded scope (hardware_validation[].scope); everything else is unvalidated"
+            )
         firmware_reports.append(
             {
                 "id": firmware.id,
                 "version": firmware.version,
                 "role": role,
-                "source_assessment": _assessment(firmware),
+                "assessment": _assessment(firmware),
+                "daily_use_library": daily_use_library(manifest, firmware),
                 "hardware_validation": _hardware(firmware),
                 "hardware_validated_in_layout": bool(in_layout),
                 "artifact": artifact,
@@ -509,6 +549,7 @@ def check(
         "mounts": mounts,
         "collisions": collisions,
         "adoptions": adoptions,
+        "conditions": conditions,
         "checks": _checks(checks),
         "notes": notes,
         "passed": all(c.passed for c in checks),
@@ -591,16 +632,39 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
             temp_path.unlink()
 
 
+def default_fetch(manifest: Manifest) -> tuple[list[Firmware], list[Firmware]]:
+    """What ``fw fetch`` brings in when nothing is named, and what it leaves out.
+
+    By default: Launcher, the resident and the daily-use library. Other guests (incompatible or
+    unassessed) are fetched only when named explicitly, for research.
+    """
+    wanted: list[Firmware] = []
+    left_out: list[Firmware] = []
+    for f in manifest.firmware:
+        (left_out if daily_use_library(manifest, f) is False else wanted).append(f)
+    return wanted, left_out
+
+
 def fetch(
-    selected: list[Firmware],
+    manifest: Manifest,
+    selected: list[Firmware] | None,
     cache: Path,
     root: Path,
     *,
     dry_run: bool = False,
     opener: Opener | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Bring each selected artifact into the cache, verified. Never overwrites a cached file."""
+    """Bring each selected artifact into the cache, verified. Never overwrites a cached file.
+
+    ``selected`` is what was named (any class; there is no override flag), or None for the
+    default set. Every download passes the same source, size and SHA-256 checks whatever its
+    class, and none is admitted to the daily-use library by being downloaded.
+    """
+    left_out: list[Firmware] = []
+    if selected is None:
+        selected, left_out = default_fetch(manifest)
     artifacts = []
+    notes = [ADMISSION]
     for firmware in selected:
         destination = cache_path(cache, firmware)
         state = cache_state(cache, firmware)
@@ -612,10 +676,16 @@ def fetch(
                 state = "would-download"
             else:
                 state, detail = _download(firmware, destination, opener or _open)
+        admitted = daily_use_library(manifest, firmware)
+        if admitted is False:
+            notes.append(_not_admitted_note(firmware) + " (fetched for research only)")
         artifacts.append(
             {
                 "id": firmware.id,
                 "version": firmware.version,
+                "role": manifest.role(firmware),
+                "class": (firmware.assessment.compatibility_class if firmware.assessment else None),
+                "daily_use_library": admitted,
                 "url": firmware.source.url,
                 "path": display_path(destination, root),
                 "sha256": firmware.source.sha256,
@@ -623,13 +693,29 @@ def fetch(
                 "detail": detail,
             }
         )
+    if left_out:
+        notes.append(
+            "not fetched by default, being outside the daily-use library: "
+            + ", ".join(f.key for f in left_out)
+            + " (name one to fetch it for research)"
+        )
     states = {a["state"] for a in artifacts}
     good = {"verified", "downloaded", "would-download"}
     report = {
         "version": 1,
         "cache": display_path(cache, root),
         "dry_run": dry_run,
+        "admission": ADMISSION,
         "artifacts": artifacts,
+        "not_fetched_by_default": [
+            {
+                "id": f.id,
+                "version": f.version,
+                "class": f.assessment.compatibility_class if f.assessment else None,
+            }
+            for f in left_out
+        ],
+        "notes": notes,
         "passed": states <= good,
     }
     if states <= good:

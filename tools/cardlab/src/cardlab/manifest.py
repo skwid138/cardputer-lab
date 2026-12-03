@@ -1,9 +1,17 @@
 """The firmware manifest (``manifests/firmware.toml``): declarative firmware definitions in Git.
 
 It pins each firmware's release binary (source, size, SHA-256), states what Launcher 3.0.0
-creates when it installs it and what the firmware mounts at runtime, and keeps two separate
-records: a **source assessment** (what upstream source and the image say) and **hardware
-validation** records (what was observed on the lab's device, with scope and date).
+creates when it installs it and what the firmware mounts at runtime, and rates each guest under
+the firmware catalog's policy A2 (``docs/ecosystem/firmware-compatibility.md``):
+- a **compatibility class** for the exact pinned asset (compatible, compatible-with-conditions,
+  incompatible or unassessed), with the named conditions where the class has them;
+- the **validation level** that class has reached (source-assessed, binary-inspected or
+  hardware-validated), kept separately;
+- **hardware validation** records (what was observed on the lab's device), each bounded by its
+  scope, layout and date.
+
+Only compatible and compatible-with-conditions guests, at their pinned assets, make up the
+**daily-use library**. Nothing else (a download, a cached file, a hardware record) admits one.
 
 Loading is strict and fails closed: unknown keys, missing fields, malformed digests or sizes,
 an upstream digest that disagrees with the pinned SHA-256, or an invalid resident layout are all
@@ -37,7 +45,14 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 FILESYSTEMS = ("spiffs", "littlefs", "fat")
 LOCATE = ("label", "first-of-subtype")
 FORMAT_ON_FAIL = ("never", "at-boot", "on-demand")
-VERDICTS = ("safe", "conditional", "unsafe", "unassessed")
+# Compatibility classes (policy A2). Only the first two make up the daily-use library.
+CLASSES = ("compatible", "compatible-with-conditions", "incompatible", "unassessed")
+DAILY_USE_CLASSES = ("compatible", "compatible-with-conditions")
+WITH_CONDITIONS = "compatible-with-conditions"
+UNASSESSED = "unassessed"
+# Validation levels, each including the ones before it; "none" only for an unassessed guest.
+VALIDATION_LEVELS = ("none", "source-assessed", "binary-inspected", "hardware-validated")
+HARDWARE_VALIDATED = "hardware-validated"
 HW_RESULTS = ("passed", "partial", "failed")
 FORMATS = ("merged", "app-only")
 
@@ -85,13 +100,23 @@ class Mount:
 
 @dataclass(frozen=True)
 class Assessment:
-    """Source assessment: upstream code and the release image, never hardware."""
+    """How a firmware was assessed. For a guest: its compatibility class and validation level.
 
-    verdict: str | None
+    The class is a desk-research finding until it is hardware-validated, and afterwards only
+    within the scope of the hardware records. The launcher and the resident have no class: the
+    layout defines their roles.
+    """
+
+    compatibility_class: str | None
+    validation: str | None
+    conditions: tuple[str, ...]
     date: str
     summary: str
-    conditions: tuple[str, ...]
     sources: tuple[str, ...]
+
+    @property
+    def in_daily_use_library(self) -> bool:
+        return self.compatibility_class in DAILY_USE_CLASSES
 
 
 @dataclass(frozen=True)
@@ -156,6 +181,17 @@ class Manifest:
         if firmware.id == self.layout.launcher:
             return "launcher"
         return "resident" if firmware.id == self.layout.resident else "guest"
+
+    def in_daily_use_library(self, firmware: Firmware) -> bool:
+        """A guest classed compatible or compatible-with-conditions, at its pinned asset.
+
+        Nothing else admits a guest: not a download, a cached file or a hardware record.
+        """
+        return (
+            self.role(firmware) == "guest"
+            and firmware.assessment is not None
+            and firmware.assessment.in_daily_use_library
+        )
 
     def select(self, spec: str) -> Firmware:
         """``id`` or ``id@version``. A bare id must name exactly one version."""
@@ -352,12 +388,33 @@ def _mount(r: _Reader) -> Mount:
 
 
 def _assessment(r: _Reader, *, guest: bool) -> Assessment:
-    verdict = r.choice("verdict", VERDICTS, required=guest)
+    if guest:
+        klass = r.choice("class", CLASSES)
+        validation = r.choice("validation", VALIDATION_LEVELS)
+        conditions = r.strings("conditions")
+    else:
+        klass = validation = ""
+        for key in ("class", "validation", "conditions"):
+            if r._get(key, False) is not None:
+                r.problems.append(
+                    f"{r.where}.{key} applies only to guests (the layout defines the launcher "
+                    "and the resident)"
+                )
+        conditions = ()
+    if klass == WITH_CONDITIONS and not conditions:
+        r.problems.append(f"{r.where}: class {WITH_CONDITIONS} needs at least one condition")
+    if klass and klass != WITH_CONDITIONS and conditions:
+        r.problems.append(f"{r.where}.conditions applies only to class {WITH_CONDITIONS}")
+    if klass and validation and (klass == UNASSESSED) != (validation == "none"):
+        r.problems.append(
+            f"{r.where}.validation must be none exactly when the class is {UNASSESSED}"
+        )
     assessment = Assessment(
-        verdict=verdict or None,
+        compatibility_class=klass or None,
+        validation=validation or None,
+        conditions=conditions,
         date=r.string("date", _DATE),
         summary=r.string("summary"),
-        conditions=r.strings("conditions"),
         sources=r.strings("sources", non_empty=True),
     )
     r.done()
@@ -378,7 +435,7 @@ def _hardware(r: _Reader) -> HardwareRecord:
     return record
 
 
-def _firmware(r: _Reader, roles: dict[str, str]) -> Firmware:
+def _firmware(r: _Reader, roles: dict[str, str], layout_name: str) -> Firmware:
     ident = r.string("id", _ID)
     role = roles.get(ident, "guest")
     source_reader = r.sub("source")
@@ -410,10 +467,25 @@ def _firmware(r: _Reader, roles: dict[str, str]) -> Firmware:
     )
     if role == "launcher" and firmware.sd:
         r.problems.append(f"{r.where}: Launcher is flashed over USB, so sd must be false")
-    verdict = firmware.assessment.verdict if firmware.assessment else None
-    if role == "guest" and firmware.sd and verdict not in ("safe", "conditional"):
+    assessment = firmware.assessment
+    klass = assessment.compatibility_class if assessment else None
+    if role == "guest" and firmware.sd and klass is not None and klass not in DAILY_USE_CLASSES:
         r.problems.append(
-            f"{r.where}: sd = true needs a safe or conditional verdict, not {verdict}"
+            f"{r.where}: sd = true puts it in the daily-use library, which needs class "
+            f"{' or '.join(DAILY_USE_CLASSES)}, not {klass}"
+        )
+    # The level is hardware-validated exactly when a passing record exists in the assessed
+    # layout; records elsewhere (standalone, a disposable configuration) don't raise it.
+    validated = any(h.layout == layout_name and h.result == "passed" for h in firmware.hardware)
+    level = assessment.validation if assessment else None
+    if role == "guest" and level and layout_name and (level == HARDWARE_VALIDATED) != validated:
+        r.problems.append(
+            f"{r.where}.assessment.validation is {level}, but "
+            + (
+                f"a passed hardware record in layout {layout_name} makes it {HARDWARE_VALIDATED}"
+                if validated
+                else f"{HARDWARE_VALIDATED} needs a passed hardware record in layout {layout_name}"
+            )
         )
     r.done()
     return firmware
@@ -480,8 +552,9 @@ def load(path: Path) -> Manifest:
     if layout is not None:
         roles = {layout.launcher: "launcher", layout.resident: "resident"}
     entries = root.tables("firmware", required=True)
+    layout_name = layout.name if layout is not None else ""
     firmware = tuple(
-        _firmware(_Reader(entry, f"firmware[{i}]", problems), roles)
+        _firmware(_Reader(entry, f"firmware[{i}]", problems), roles, layout_name)
         for i, entry in enumerate(entries)
     )
     root.done()

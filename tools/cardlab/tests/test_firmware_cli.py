@@ -84,13 +84,27 @@ def test_committed_manifest_is_valid_and_lists_roles(
     )
     assert by_id["launcher"]["sd_path"] is None
     assert all(f["cache"]["state"] == "missing" for f in report["firmware"])
-    # Source assessment and hardware validation stay separate fields.
-    assert by_id["bit-pirate"]["source_assessment"]["verdict"] == "safe"
+    # The class, its validation level and the hardware records' scope stay separate fields.
+    bit_pirate = by_id["bit-pirate"]["assessment"]
+    assert bit_pirate["class"] == "compatible-with-conditions"
+    assert bit_pirate["conditions"] == [
+        "never use its USB mass-storage mode (it hands the raw SD card to the host)"
+    ]
+    assert bit_pirate["validation"] == "hardware-validated"
     hw = by_id["bit-pirate"]["hardware_validation"]
     assert [h["layout"] for h in hw] == ["launcher-3.0.0-resident"]
-    assert hw[0]["not_validated"]
+    assert "USB mass storage" in hw[0]["not_validated"]
     assert hw[0]["open_issues"]
+    assert by_id["bruce"]["assessment"]["validation"] == "binary-inspected"
     assert by_id["bruce"]["hardware_validation"] == []
+    library = {f["id"]: f["daily_use_library"] for f in report["firmware"]}
+    assert library == {
+        "launcher": None,
+        "zbruceli-meshcore": None,
+        "bit-pirate": True,
+        "bruce": True,
+    }
+    assert by_id["zbruceli-meshcore"]["assessment"]["class"] is None
 
 
 def test_committed_manifest_flags_meshcore_plus_bruce_when_meshcore_keeps_spiffs(
@@ -135,6 +149,12 @@ def test_committed_manifest_reproduces_rehearsal_attempt_1(
     assert "not a hardware observation" in report["basis"]
     bp = next(f for f in report["firmware"] if f["id"] == "bit-pirate")
     assert bp["hardware_validated_in_layout"] is True
+    assert bp["daily_use_library"] is True
+    # Its condition is surfaced, in the report and on stderr, and the scope bounds its validation.
+    condition = "never use its USB mass-storage mode (it hands the raw SD card to the host)"
+    assert report["conditions"] == [{"firmware": "bit-pirate@v1.8", "condition": condition}]
+    assert f"CONDITION bit-pirate@v1.8: {condition}" in err
+    assert any("only within the recorded scope" in n for n in report["notes"])
     assert bp["artifact"] == "missing"
     assert any("not cached" in n for n in report["notes"])
 
@@ -174,6 +194,13 @@ def _set(document: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
 
 _DELETE = object()
 GUEST = "firmware.2"
+PASSED_HERE = {
+    "date": "2026-12-02",
+    "layout": "test-resident",
+    "result": "passed",
+    "scope": ["installed"],
+    "evidence": "synthetic",
+}
 
 
 @pytest.mark.parametrize(
@@ -192,14 +219,40 @@ GUEST = "firmware.2"
         (f"{GUEST}.source.asset", "evil/x.bin", "asset is malformed"),
         (f"{GUEST}.format", "elf", "format must be one of"),
         (f"{GUEST}.assessment", _DELETE, "assessment is missing"),
-        (f"{GUEST}.assessment.verdict", "probably-fine", "verdict must be one of"),
+        # The retired vocabulary is rejected, as a key and as a class.
+        (f"{GUEST}.assessment.verdict", "safe", "verdict is not a known field"),
+        (f"{GUEST}.assessment.class", "safe", "class must be one of"),
+        (f"{GUEST}.assessment.class", "conditional", "class must be one of"),
+        (f"{GUEST}.assessment.class", _DELETE, "class is missing"),
+        (f"{GUEST}.assessment.validation", _DELETE, "validation is missing"),
+        (f"{GUEST}.assessment.validation", "hardware-tested", "validation must be one of"),
+        (f"{GUEST}.assessment.validation", "none", "must be none exactly when the class is"),
+        (
+            f"{GUEST}.assessment.class",
+            "compatible-with-conditions",
+            "compatible-with-conditions needs at least one condition",
+        ),
+        (
+            f"{GUEST}.assessment.conditions",
+            ["never use it"],
+            "conditions applies only to class compatible-with-conditions",
+        ),
+        (
+            f"{GUEST}.assessment.validation",
+            "hardware-validated",
+            "hardware-validated needs a passed hardware record in layout test-resident",
+        ),
+        (f"{GUEST}.hardware", [PASSED_HERE], "in layout test-resident makes it hardware-valid"),
+        ("firmware.1.assessment.class", "compatible", "class applies only to guests"),
+        ("firmware.0.assessment.validation", "source-assessed", "applies only to guests"),
+        ("firmware.1.assessment.conditions", ["x"], "conditions applies only to guests"),
         (f"{GUEST}.install.app_slot", 0x3E1000, "multiple of 64 KiB"),
         (f"{GUEST}.install.data", [{"label": "x", "subtype": "nvs", "size": 1}], "subtype must be"),
         (f"{GUEST}.mounts", [{"filesystem": "littlefs", "locate": "label"}], "label is missing"),
         (f"{GUEST}.sd", "yes", "sd must be true or false"),
         (f"{GUEST}.mounts", _DELETE, "mounts is missing"),
-        (f"{GUEST}.assessment.verdict", "unsafe", "sd = true needs a safe or conditional"),
-        (f"{GUEST}.assessment.verdict", "unassessed", "sd = true needs a safe or conditional"),
+        (f"{GUEST}.assessment.class", "incompatible", "sd = true puts it in the daily-use"),
+        (f"{GUEST}.assessment.class", "unassessed", "sd = true puts it in the daily-use"),
         ("firmware.0.sd", True, "Launcher is flashed over USB"),
         ("layout.resident_data", "nvs", "must name exactly one data/spiffs partition"),
         ("layout.resident", "nobody", "layout.resident must name exactly one"),
@@ -406,8 +459,9 @@ def test_check_passes_a_guest_with_its_own_partition(
         "resident_mounts_its_own_data": True,
         "no_storage_collision": True,
         "no_guest_install_adopts_resident_data": True,
-        "guest@v1.0_source_assessment": True,
+        "guest@v1.0_in_daily_use_library": True,
     }
+    assert report["conditions"] == []
     mounts = {m["firmware"]: m["partition"] for m in report["mounts"]}
     assert mounts == {"meshcore@v1.0": "mcdata", "guest@v1.0": "spiffs"}
     assert any("inherits" in n for n in report["notes"])
@@ -584,17 +638,53 @@ def test_check_flags_two_guests_sharing_spiffs_and_a_guest_that_does_not_fit(
 
 
 @pytest.mark.parametrize(
-    ("verdict", "passes"),
-    [("unsafe", False), ("unassessed", False), ("conditional", True), ("safe", True)],
+    ("klass", "admitted"),
+    [
+        ("compatible", True),
+        ("compatible-with-conditions", True),
+        ("incompatible", False),
+        ("unassessed", False),
+    ],
 )
-def test_check_requires_a_safe_or_conditional_source_assessment(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], verdict: str, passes: bool
+def test_check_admits_only_the_daily_use_library(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], klass: str, admitted: bool
 ) -> None:
-    # Only safe or conditional guests may be selected for the SD card (sd = true).
-    path = setup(tmp_path, [bit_pirate_like(verdict=verdict, sd=False)])
-    code, report, _ = check(capsys, path, "guest")
-    assert checks(report)["guest@v1.0_source_assessment"] is passes
-    assert code == (0 if passes else 1)
+    # sd = false: the manifest itself refuses sd = true outside the daily-use library.
+    path = setup(tmp_path, [bit_pirate_like(klass=klass, sd=False)])
+    code, report, err = check(capsys, path, "guest")
+    assert code == (0 if admitted else 1)
+    # Admission is the only thing that differs: the guest fits and collides with nothing.
+    failed = {name for name, passed in checks(report).items() if not passed}
+    assert failed == (set() if admitted else {"guest@v1.0_in_daily_use_library"})
+    guest = report["firmware"][1]
+    assert (guest["daily_use_library"], guest["assessment"]["class"]) == (admitted, klass)
+    if klass == "compatible-with-conditions":
+        condition = "never use its synthetic factory reset"
+        assert report["conditions"] == [{"firmware": "guest@v1.0", "condition": condition}]
+        assert f"CONDITION guest@v1.0: {condition}" in err
+    else:
+        assert report["conditions"] == []
+        assert "CONDITION" not in err
+    not_admitted = f"guest@v1.0 is {klass}: not in the daily-use library"
+    assert (not_admitted in err) is not admitted
+
+
+def test_hardware_records_elsewhere_do_not_raise_the_validation_level(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A record in another layout (standalone, a disposable configuration) or a partial one
+    leaves the level where it is; only a passed record in the assessed layout validates."""
+    elsewhere = PASSED_HERE | {"layout": "elsewhere"}
+    partial = PASSED_HERE | {"result": "partial"}
+    path = setup(tmp_path, [bit_pirate_like(hardware=[elsewhere, partial])])
+    code, report, err = check(capsys, path, "guest")
+    assert code == 0, err
+    assert report["firmware"][1]["assessment"]["validation"] == "binary-inspected"
+    assert report["firmware"][1]["hardware_validated_in_layout"] is False
+    path = setup(tmp_path, [bit_pirate_like(validation="hardware-validated", hardware=[elsewhere])])
+    code, _, err = check(capsys, path, "guest")
+    assert code == 2
+    assert "needs a passed hardware record in layout test-resident" in err
 
 
 def test_check_cross_checks_the_cached_artifact(
@@ -675,7 +765,7 @@ def test_check_reports_hardware_validation_separately(
             "evidence": "synthetic",
         },
     ]
-    path = setup(tmp_path, [bit_pirate_like(hardware=hardware)])
+    path = setup(tmp_path, [bit_pirate_like(validation="hardware-validated", hardware=hardware)])
     code, report, _ = check(capsys, path, "guest")
     guest = report["firmware"][1]
     assert guest["hardware_validated_in_layout"] is True
@@ -690,9 +780,14 @@ def test_check_reports_hardware_validation_separately(
 # --- fetch ----------
 
 
-def fetch_setup(tmp_path: Path, base: str, blob: bytes) -> Path:
+def fetch_setup(tmp_path: Path, base: str, blob: bytes, **kwargs: Any) -> Path:
     guest = entry(
-        "guest", blob, url=f"{base}/dl/guest.bin", mounts=LITTLEFS_BY_LABEL, data=SPIFFS_DATA
+        "guest",
+        blob,
+        url=f"{base}/dl/guest.bin",
+        mounts=LITTLEFS_BY_LABEL,
+        data=SPIFFS_DATA,
+        **kwargs,
     )
     document = manifest([guest])
     return write_manifest(tmp_path, document)
@@ -739,6 +834,7 @@ def test_fetch_downloads_verifies_and_is_idempotent(
     assert (code, report["artifacts"][0]["state"]) == (0, "verified")
 
 
+@pytest.mark.parametrize("klass", ["compatible", "incompatible", "unassessed"])
 @pytest.mark.parametrize(
     ("change", "detail"),
     [
@@ -747,15 +843,16 @@ def test_fetch_downloads_verifies_and_is_idempotent(
     ],
 )
 def test_fetch_fails_closed_on_digest_mismatch(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str, detail: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str, detail: str, klass: str
 ) -> None:
+    """Research downloads get exactly the same verification as daily-use ones."""
     blob = merged_blob()
     body = {
         "flip": blob[:-1] + bytes([blob[-1] ^ 1]),
         "long": blob + b"extra",
     }[change]
     with http_server({"/dl/guest.bin": body}) as base:
-        path = fetch_setup(tmp_path, base, blob)
+        path = fetch_setup(tmp_path, base, blob, klass=klass, sd=False)
         code, report, _ = fetch(capsys, path, "guest")
     assert code == 1
     assert report["artifacts"][0]["state"] == "digest-mismatch"
@@ -888,6 +985,64 @@ def test_a_symlink_in_the_cache_is_never_trusted(
     code, report, _ = fetch(capsys, path, "guest")
     assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
     assert cached.is_symlink()
+
+
+@pytest.mark.parametrize("klass", ["incompatible", "unassessed"])
+def test_fetch_downloads_named_research_firmware_without_admitting_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], klass: str
+) -> None:
+    """Owner decision A7: an explicitly named incompatible or unassessed firmware is fetched
+    with no override flag, verified like any other, and stays outside the daily-use library."""
+    blob = merged_blob()
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob, klass=klass, sd=False)
+        code, report, err = fetch(capsys, path, "guest")
+    assert code == 0, err
+    artifact = report["artifacts"][0]
+    assert (artifact["state"], artifact["class"]) == ("downloaded", klass)
+    assert artifact["daily_use_library"] is False
+    assert "never admits it to the daily-use library" in report["admission"]
+    assert f"NOTE guest@v1.0 is {klass}: not in the daily-use library" in err
+    assert "fetched for research only" in err
+    assert leftovers(tmp_path) == ["guest/v1.0/guest.bin"]
+    # The verified download changes nothing about admission: check still refuses the guest.
+    code, report, _ = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    result = checks(report)
+    assert result["guest@v1.0_artifact_verified"] is True
+    assert result["guest@v1.0_in_daily_use_library"] is False
+    code, report, _ = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    guest = report["firmware"][2]
+    assert (guest["cache"]["state"], guest["daily_use_library"]) == ("verified", False)
+
+
+def test_default_fetch_is_the_daily_use_library_and_leaves_research_firmware_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With nothing named: Launcher, the resident and admitted guests; the rest are listed."""
+    guests = [
+        entry("kept", merged_blob(app=app_blob(0x111)), klass="compatible-with-conditions"),
+        entry("bad", merged_blob(app=app_blob(0x222)), klass="incompatible", sd=False),
+        entry("new", merged_blob(app=app_blob(0x333)), klass="unassessed", sd=False),
+    ]
+    path = setup(tmp_path, guests)
+    code, report, err = fetch(capsys, path, "--dry-run")
+    assert code == 0
+    fetched = [(a["id"], a["daily_use_library"]) for a in report["artifacts"]]
+    assert fetched == [("launcher", None), ("meshcore", None), ("kept", True)]
+    assert report["not_fetched_by_default"] == [
+        {"id": "bad", "version": "v1.0", "class": "incompatible"},
+        {"id": "new", "version": "v1.0", "class": "unassessed"},
+    ]
+    assert "not fetched by default" in err
+    assert "bad@v1.0, new@v1.0 (name one to fetch it for research)" in err
+    # Named, they are fetched (here: planned), with no flag.
+    code, report, _ = fetch(capsys, path, "--dry-run", "bad", "new")
+    assert code == 0
+    assert [a["state"] for a in report["artifacts"]] == ["would-download"] * 2
+    assert report["not_fetched_by_default"] == []
 
 
 def test_fetch_dry_run_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

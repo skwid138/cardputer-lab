@@ -60,8 +60,10 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         commands,
         "list",
         "list the manifest's firmware, its validation records and cache state",
-        "List every firmware in the manifest: pinned source and digest, SD destination, source "
-        "assessment, hardware validation records, and whether the cache holds the exact file.",
+        "List every firmware in the manifest: pinned source and digest, SD destination, "
+        "compatibility class and conditions, validation level, whether it is in the daily-use "
+        "library, hardware validation records with their scope, and whether the cache holds the "
+        "exact file.",
     )
     listing.add_argument("--cache", type=Path, help="artifact cache directory")
 
@@ -78,13 +80,14 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     check = _command(
         commands,
         "check",
-        "assess installing guests beside the resident layout (storage collisions, fit)",
+        "assess installing guests beside the resident layout (admission, fit, collisions)",
         "Assess installing the named guests, in order, beside the manifest's resident layout "
-        "under Launcher 3.0.0: whether each fits without the layout menu, whether the resident "
-        "still mounts its own data partition, and whether any partition would be mounted by two "
-        "firmwares (a storage collision). Also fails on an unsafe or unassessed guest, and on a "
-        "cached artifact that contradicts the declared install requirements. This is a source "
-        "assessment and an emulation, not a hardware observation.",
+        "under Launcher 3.0.0: whether each is in the daily-use library (class compatible or "
+        "compatible-with-conditions; the conditions are printed), whether each fits without the "
+        "layout menu, whether the resident still mounts its own data partition, and whether any "
+        "partition would be mounted by two firmwares (a storage collision). Also fails on a "
+        "cached artifact that contradicts the declared install requirements. This rests on the "
+        "manifest's classes and an emulation, not on a hardware observation.",
     )
     check.add_argument("firmware", nargs="+", metavar="ID[@VERSION]", help="guests to install")
     check.add_argument("--cache", type=Path, help="artifact cache directory")
@@ -107,9 +110,12 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         commands,
         "fetch",
         "download pinned artifacts into the cache, verifying size and SHA-256",
-        "Download each selected firmware (default: all) into the cache. A download is kept only "
-        "if its size and SHA-256 match the manifest; anything else is deleted and fails. An "
-        "already cached file is verified, never overwritten.",
+        "Download each named firmware into the cache; by default Launcher, the resident and the "
+        "daily-use library. A named incompatible or unassessed firmware is fetched too, for "
+        "research in a disposable test configuration, with no extra flag. Every download is "
+        "kept only if its size and SHA-256 match the manifest; anything else is deleted and "
+        "fails. An already cached file is verified, never overwritten. Downloading never admits "
+        "a firmware to the daily-use library: only its class in the manifest does.",
     )
     fetch.add_argument("firmware", nargs="*", metavar="ID[@VERSION]")
     fetch.add_argument("--cache", type=Path, help="artifact cache directory")
@@ -188,11 +194,9 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int | None]:
                 require_artifacts=args.require_artifacts,
             ), None
         case "fetch":
-            selected = (
-                _select(manifest, args.firmware) if args.firmware else list(manifest.firmware)
-            )
+            selected = _select(manifest, args.firmware) if args.firmware else None
             return firmware.fetch(
-                selected, _cache(args, manifest), _root(manifest), dry_run=args.dry_run
+                manifest, selected, _cache(args, manifest), _root(manifest), dry_run=args.dry_run
             )
     raise UsageError(f"unknown command fw {args.command}")
 
@@ -209,6 +213,8 @@ def _summarize(report: dict[str, Any]) -> None:
         status = "PASS" if c["passed"] else "FAIL"
         detail = f": {c['detail']}" if c["detail"] else ""
         print(f"{status} {c['name']}{detail}", file=sys.stderr)
+    for condition in report.get("conditions", []):
+        print(f"CONDITION {condition['firmware']}: {condition['condition']}", file=sys.stderr)
     for note in report.get("notes", []):
         print(f"NOTE {note}", file=sys.stderr)
     print("passed" if report.get("passed") else "FAILED", file=sys.stderr)
