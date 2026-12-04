@@ -274,6 +274,7 @@ umask 077 && RPHASE=rehearsal &&
 B="$P0" && IMG="$B/flash.bin" &&
 P="$BK/$(date +%Y%m%d-%H%M%S)-stage1" && mkdir -m 700 "$P" && echo "$P" &&
 cp "$LAUNCHER" "$P/launcher.bin" && chmod 400 "$P/launcher.bin" &&
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
 esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
 rgate &&
 echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
@@ -282,8 +283,8 @@ echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
 
-- *Expect:* the folder path, `rgate: rollback image …, bound for phase rehearsal (standalone layout)`, `GATE-OK`, `…/launcher.bin: OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
-- **The write is a read-only copy, checked after `rgate`.** `$LAUNCHER` is copied into `$P` (0400, in the 0700 folder) before anything else. The copy's digest is checked after `rgate`'s minutes of device checks, and the copy is what esptool writes. So a change to `$LAUNCHER` after the copy can't reach the write, and the bytes checked are the bytes written (as `fgate` writes its checked copy). A wrong digest stops the chain after `rgate`, before any write.
+- *Expect:* the folder path, `…/launcher.bin: OK`, `rgate: rollback image …, bound for phase rehearsal (standalone layout)`, `GATE-OK`, `…/launcher.bin: OK` again, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- **The write is a read-only copy, checked after `rgate`.** `$LAUNCHER` is copied into `$P` (0400, in the 0700 folder) before anything else. The copy's digest is checked at once, so a wrong file stops before the device is touched, and again after `rgate`'s minutes of device checks. The copy is what esptool writes. So a change to `$LAUNCHER` after the copy can't reach the write, and the bytes checked are the bytes written (as `fgate` writes its checked copy).
 - **What `rgate` proves first:**
   - the recovery session binds `P0`, unchanged since binding, for phase `rehearsal` and this backup's device (checked before the device is touched);
   - it's this device;
@@ -617,6 +618,7 @@ umask 077 && RPHASE=migration &&
 B="$P1" && IMG="$B/flash.bin" &&
 P="$BK/$(date +%Y%m%d-%H%M%S)-stage8c" && mkdir -m 700 "$P" && echo "$P" &&
 cp "$LAUNCHER" "$P/launcher.bin" && chmod 400 "$P/launcher.bin" &&
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
 esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
 cmp -s "$P1/flash.bin" "$P/flash-current.bin" &&
 echo SAFETY-READ-EQUALS-P1 &&
@@ -627,7 +629,7 @@ echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
 
-- *Expect:* the folder path, `SAFETY-READ-EQUALS-P1`, `rgate: rollback image …, bound for phase migration (standalone layout)`, `GATE-OK`, `…/launcher.bin: OK` (the digest of `$LAUNCHER`'s read-only copy in `$P`, checked after `rgate`; the copy is what is written, as in 1b), `WRITE-COMPLETED`, and esptool's verified-write lines.
+- *Expect:* the folder path, `…/launcher.bin: OK`, `SAFETY-READ-EQUALS-P1`, `rgate: rollback image …, bound for phase migration (standalone layout)`, `GATE-OK`, `…/launcher.bin: OK` again (the digest of `$LAUNCHER`'s read-only copy in `$P`, checked at once and after `rgate`; the copy is what is written, as in 1b), `WRITE-COMPLETED`, and esptool's verified-write lines.
 - No `SAFETY-READ-EQUALS-P1` means the safety read failed or the device changed since `P1`: nothing was written. Take a new `P1` (8a), bind it, and repack (8b).
 - No `GATE-OK` after a session message (another source or phase, or none): nothing was written. `P1` isn't bound for `migration`; check the binding, and rebind only with approval.
 
