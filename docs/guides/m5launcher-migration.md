@@ -659,22 +659,24 @@ mkdir -m 700 "$R2" && esp read-flash 0 ALL "$R2/flash-current.bin" && esp verify
 The agent first runs `egate` on its own (read-only: it writes nothing to the device), with the variables of the block below, and shows the plan:
 
 ```sh
-jq '{passed, failed: [.checks[] | select(.passed == false) | .name], erase, reclaimed, guest: .guest.filesystem?, roles: [.residual[]?.blocks[] | {offset, role, blocks}], retained: [.retained_residual[]? | {destination, roles: [.blocks[] | {offset, role, blocks}]}]}' "$R2/erase-plan.json"
+jq '{passed, failed: [.checks[] | select(.passed == false) | .name], erase, reclaimed, retained, kept_in_place, guest: .guest.filesystem?, guest_app: .guest_app.label?, guest_artifact: (.guest_artifact? // {} | {sha256, format, app_size}), roles: [.residual[]?.blocks[] | {offset, role, blocks}]}' "$R2/erase-plan.json"
 ```
 
 - *Expect:*
   - `passed: true`, no `failed` names, and one range: `0x730000`, length `0xd0000`, last `0x7fffff`;
   - three stretches: `spiffs` → `guest spiffs` (0x730000, 0x70000), `spiffs` → `unallocated` (0x7a0000, 0x50000) and `coredump` → `unallocated` (0x7f0000, 0x10000);
-  - the guest `unformatted`;
-  - block roles by address (the rehearsal found SPIFFS block headers there: `source-spiffs`);
-  - under `retained`, `bitpir`'s stretch 0x670000–0x72FFFF with no `source-spiffs` blocks. Bit Pirate v1.8's image fills its slot [I], and Launcher 3.0.0 writes only the sectors an install needs [V `writeRawFlashBytes`, `src/idf/idf_update.cpp` @ `4b06de6`].
-- If the plan fails on `reclaimed_bytes_unchanged_since_source` (something wrote into the range since `P1`) or `retained_partitions_hold_no_source_node_pages` (old node data left in an app slot's tail, which this step can't erase), **stop and report**. Don't change the range by hand.
+  - `retained`: one stretch, 0x670000, length 0xc0000, `spiffs` → `bitpir` (the old node data's first 768 KiB, now under Bit Pirate's app slot);
+  - `kept_in_place`: `nvs` and `otadata` (the same partitions in both layouts; neither erased nor verified here);
+  - the guest `unformatted`, the guest app `bitpir`, and the guest artifact with `sha256` `822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab`, `format` `merged image` and `app_size` `0x3df920` (the pinned Bit Pirate v1.8 release file);
+  - block roles by address (the rehearsal found SPIFFS block headers there: `source-spiffs`).
+- If the plan fails on `reclaimed_bytes_consistent_with_source` (the range no longer looks like `P1`'s bytes, partly or wholly erased), `retained_source_data_only_in_guest_app`, `guest_app_holds_artifact` or `retained_source_data_erased_past_artifact` (old node data kept somewhere this step can't account for), or any `guest_artifact_…` check, **stop and report**. Don't change the range by hand.
 
 Then the owner runs:
 
 ```sh
 umask 077 && RPHASE=migration &&
 B="$P1" && IMG="$B/flash.bin" && P="$R2" && RESIDENT=mcdata && RESIDENTSIZE=0x70000 && GUEST=spiffs && GUESTSIZE=0x70000 && ERASEOFF=0x730000 && ERASELEN=0xd0000 &&
+GUESTAPP=bitpir && GUESTFW="$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" && GUESTFWSHA=822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab &&
 W="$BK/$(date +%Y%m%d-%H%M%S)-stage8e2-erase" && mkdir -m 700 "$W" &&
 egate &&
 esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")" > "$W/erase-region.log" 2>&1 &&
@@ -687,34 +689,36 @@ grep -hE "Erasing flash memory region|erased successfully|Staying" "$W/erase-reg
   - `EGATE-OK erase 0x730000 length 0xd0000`;
   - `ERASE-COMPLETED`;
   - "Erasing flash memory region…", "Flash memory region erased successfully in … seconds." and "Staying in bootloader." [V esptool 5.7.0 `erase_region` messages; the last line as for every `--after no-reset` command].
-- **What `egate` proves first:**
-  - every `rgate` check: this device, security off, `R2` still matches the flash, and `P1` is the session's rollback image for phase `migration`, verifies, and is unchanged after the device checks;
-  - the plan, on files only:
-    - valid tables;
+- **What `egate` checks first.** Every check reads the flash as it is now; none can show what happened to it in between. **That the guest hasn't used its storage is established by the procedure:** Bit Pirate was powered off at its first screen (8d), and the device is untouched since the pre-erase read (8e). The checks only support that.
+  - every `rgate` check: this device (its MAC equal to the backup's and the session's), security off, `R2` still matches the flash, and `P1` is the session's standalone rollback image for phase `migration`, verifies, and is unchanged after the device checks;
+  - `GUESTFW` copied read-only into `R2` as `erase-artifact.bin`; the plan and every later check use that copy, whose digest must be `GUESTFWSHA`;
+  - the plan, on files only (`P1`, `R2`'s read and the copy):
+    - valid partition tables;
     - `P1` standalone;
     - the Launcher layout holds exactly `mcdata` and the guest `spiffs` (stated sizes) and otherwise only apps and `nvs`/`otadata`/`phy`/`coredump`;
-    - the guest holds no filesystem yet;
-    - every sector in the range still holds `P1`'s bytes (or those bytes partly erased);
-    - no retained partition keeps old node pages;
-    - the range is 4 KiB aligned and clear of the bootloader, the table and every partition but the guest;
-  - the plan is exactly `ERASEOFF`/`ERASELEN`;
-  - after the device checks, the whole plan is proven again against `P1` and `R2` as they are then. Only then are `ERASEOFF` and `ERASELEN` recorded for the erase.
+    - the guest's data partition shows no filesystem signature;
+    - every sector in the range is consistent with `P1`'s bytes: every bit `P1` set is still set (bytes erased since then pass, bytes written usually don't);
+    - the old node data the new layout keeps lies only in `bitpir`, which starts with exactly the app Launcher installs from the pinned file, and every byte past that app in the kept stretch is `0xFF`;
+    - the range is 4 KiB aligned and clear of the bootloader, the table and every partition but the guest's data partition;
+  - the plan is exactly `ERASEOFF`/`ERASELEN`, for `bitpir` and `GUESTFWSHA`;
+  - after the device checks, the plan must be the same file, and is proven again against `P1`, `R2` and the copy as they are then. Only then are its digest, `ERASEOFF` and `ERASELEN` recorded for the erase.
 - **The erase prints nothing while it runs. Don't interrupt it or unplug the device;** wait for the summary. An interrupted erase leaves the range partly erased (see below).
 - **Never `erase-flash`, never `--force`.** No `EGATE-OK` means nothing was erased.
 - **Run `egate` and this block on `R2` only until the erase has run, never afterwards**, not even the agent's gate-only run. A new run first sets aside the erase's recorded range (into `$R2/gate-history/`) and then refuses at `verify-flash`. It erases nothing more, but `echeck` can then no longer check the erase (`holds no passed egate run`); see [If something goes wrong](#if-something-goes-wrong).
-- **Evidence:** `egate`'s records (`erase-plan.json`, `erase-offset.txt`, `erase-length.txt`) stay in `R2` (its `P`), the erase log in `W`.
+- **Evidence:** `egate`'s records (`erase-plan.json` and its digest, `erase-artifact.bin`, `erase-offset.txt`, `erase-length.txt`) stay in `R2` (its `P`), the erase log in `W`.
 
 **Post-erase verification (read-only, before any boot):**
 
 ```sh
 umask 077 && E="$BK/$(date +%Y%m%d-%H%M%S)-stage8e2-posterase" &&
 P="$R2" && IMG="$P1/flash.bin" && RESIDENT=mcdata && RESIDENTSIZE=0x70000 && GUEST=spiffs && GUESTSIZE=0x70000 &&
+GUESTAPP=bitpir && GUESTFW="$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" && GUESTFWSHA=822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab &&
 mkdir -m 700 "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$E/mac.txt" && security_ok "$E/security.txt" && esp read-flash 0 ALL "$E/flash-current.bin" && esp verify-flash 0x0 "$E/flash-current.bin" && echeck "$E/flash-current.bin" && cardlab image verify "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem erased > "$E/verify.json" && echo "$E" && echo POSTERASE-OK | tee "$E/posterase-ok.txt"
 ```
 
 - *Expect:* `Verification successful (digest matched)`, `ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged`, the folder path, `POSTERASE-OK`.
 - `POSTERASE-OK` also goes into `$E/posterase-ok.txt`, written only when every step before it passed. 8f requires that file in `E`, so it can't run on a read whose erase wasn't verified.
-- That proves the range is all `0xFF` and every other byte equals `R2`; the resident still holds the (throwaway) identity, and the guest reads `erased`.
+- That proves the range is all `0xFF` and every other byte equals `R2`, for the very plan, guest app, firmware copy and kept stretches `egate` recorded; the resident still holds the (throwaway) identity, and the guest reads `erased`.
 - **`E` is now the device's exact state and replaces `R2` from here on.** Don't boot anything before 8f's write is verified.
 - **If `ECHECK-OK` is missing, don't boot.** Keep both reads. List the failing checks: `jq -r '.checks[] | select(.passed == false) | .name' "$R2/erase-check.json"`.
   - If the only failing check is `range_0_erased` (an interrupted or short erase), nothing outside the range changed. With a new approval, set `R2="$E"` (that post-erase read, which matches the flash) and repeat 8e2 from the agent's gate-only run. The plan is the same range (a partly erased guest still plans), and the retry is checked against exactly what the interrupted erase left.
@@ -833,7 +837,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | `rgate` says the recovery session binds another source or phase, or is missing or invalid | Nothing was written: it stopped before its device checks. Compare the binding (`jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"`) with the block's `B`/`RB` and `RPHASE`, and fix the block. Rebind only with approval ([recovery session](#recovery-session)) |
 | `egate` prints no `EGATE-OK` | Nothing was erased. Read the reason it names (and `$R2/erase-plan.json`); don't change the range by hand |
 | `echeck` prints no `ECHECK-OK` | Don't boot. Keep both reads. If only `range_0_erased` fails, set `R2="$E"` and repeat 8e2 with a new approval. If anything outside the range changed, use the [emergency rollback](#emergency-rollback-write) to `P1`, with approval |
-| `echeck` says `$R2 holds no passed egate run` after the erase | `egate` was run on `R2` again after the erase and set its recorded range aside. Nothing more was erased. Don't move files back by hand; check the erase read-only instead: `cardlab region verify-erase "$P1/flash.bin" "$R2/flash-current.bin" "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000` must end with `passed`. Then report before 8f (8f needs `posterase-ok.txt`, which this path doesn't write) |
+| `echeck` says `$R2 holds no passed egate run` after the erase | `egate` was run on `R2` again after the erase and set its recorded range aside. Nothing more was erased. Don't move files back by hand; check the erase read-only instead: `cardlab region verify-erase "$P1/flash.bin" "$R2/flash-current.bin" "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-app bitpir --guest-artifact "$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" --guest-artifact-sha256 822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` must end with `passed`. Then report before 8f (8f needs `posterase-ok.txt`, which this path doesn't write) |
 | 8f stops before `pgate` with no message | `E` holds no `posterase-ok.txt`: 8e2's post-erase verification didn't pass, or `E` isn't its folder. Nothing was written. Use the folder 8e2's post-erase block printed above `POSTERASE-OK` |
 | A gate prints `…; nothing was written` about `gate-history` | An earlier run's records couldn't be moved aside (for example a file named `gate-history` in the folder). Nothing was written; fix the folder and run the gate again |
 | MeshCore shows onboarding after a write | **Don't complete it.** Power off. With approval, the [emergency rollback](#emergency-rollback-write) to `P0` (`RPHASE=rehearsal`) or `P1` (`RPHASE=migration`) |

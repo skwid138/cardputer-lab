@@ -601,12 +601,16 @@ fcheck() {
 }
 
 # _egate_plan_holds: $P/erase-plan.json passed, is for the session's image (the digest egate
-# loaded from the recorded session) and for the pre-erase read as it is now, and is exactly
-# one range: ERASEOFF, ERASELEN.
+# loaded from the recorded session), for the pre-erase read as it is now, for GUESTAPP and for
+# egate's copy of the guest's firmware as it is now (whose digest must be GUESTFWSHA), and is
+# exactly one range: ERASEOFF, ERASELEN.
 _egate_plan_holds() {
   jq -e --arg off "$ERASEOFF" --arg len "$ERASELEN" --arg sha "$_rs_sha256" \
-    --arg pre "$(_sha256_of "$P/flash-current.bin")" '
+    --arg pre "$(_sha256_of "$P/flash-current.bin")" --arg app "$GUESTAPP" \
+    --arg fw "$(_sha256_of "$P/erase-artifact.bin")" --arg want "$GUESTFWSHA" '
       .passed == true and .source.sha256 == $sha and .preerase.sha256 == $pre
+      and .guest_app.label == $app and .guest_artifact.sha256 == $fw
+      and $fw == ($want | ascii_downcase)
       and (.erase.ranges | length) == 1
       and .erase.ranges[0].offset == $off and .erase.ranges[0].length == $len' \
     "$P/erase-plan.json" >/dev/null 2>&1
@@ -623,13 +627,21 @@ _egate_plan_holds() {
 #   GUEST GUESTSIZE        the guest's new data partition, before its first use (spiffs, 0x70000)
 #   ERASEOFF ERASELEN      the one range the owner expects to erase, as cardlab writes it
 #                          (e.g. 0x730000 and 0xd0000)
-# cardlab region plan computes the reclaimed ranges on files only (IMG and the pre-erase
-# read): 4 KiB aligned, clear of the bootloader, the table and every retained partition, still
-# holding nothing but the source's bytes (or those bytes partly erased), and the guest holds
-# no filesystem yet. The plan must be exactly one range, equal to ERASEOFF and ERASELEN, and
-# for the bound image and this pre-erase read. After the device checks the plan must be the
-# same file (same SHA-256) and is proven again against the files as they are then; its
-# digest (erase-plan.sha256), ERASEOFF and ERASELEN themselves are then recorded.
+#   GUESTAPP GUESTFW GUESTFWSHA  the guest's app partition (bitpir), the pinned firmware
+#                          file Launcher installed there, and its SHA-256
+# egate copies GUESTFW to $P/erase-artifact.bin (read-only) and plans with that copy, as
+# fgate does with its artifact. cardlab region plan computes the reclaimed ranges on files
+# only (IMG, the pre-erase read and the copy): 4 KiB aligned, clear of the bootloader, the
+# table and every retained partition, and consistent with the source's bytes (every bit the
+# source set still set); the guest's data partition shows no filesystem signature; and the
+# source data the destination keeps lies only in GUESTAPP, which holds exactly the app from
+# the artifact, with 0xFF past it. These are checks of the flash as it is now, not of its
+# history: that the guest has not used its storage is a prerequisite the procedure
+# establishes (migration guide 8d and 8e2). The plan must be exactly one range, equal to
+# ERASEOFF and ERASELEN, and for the bound image, this pre-erase read, GUESTAPP and the copy
+# (GUESTFWSHA). After the device checks the plan must be the same file (same SHA-256) and is
+# proven again against the files as they are then; its digest (erase-plan.sha256), ERASEOFF
+# and ERASELEN themselves are then recorded.
 # Nothing is in $P/erase-offset.txt or $P/erase-length.txt before that. The erase is:
 #   egate && esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")"
 # Never erase-flash, never --force. Then, before any boot and without resetting the device:
@@ -637,24 +649,34 @@ _egate_plan_holds() {
 # it is not isolation between firmware.
 egate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" \
-    "${GUEST:?}" "${GUESTSIZE:?}" "${ERASEOFF:?}" "${ERASELEN:?}"
-  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 plan_sha256
+    "${GUEST:?}" "${GUESTSIZE:?}" "${ERASEOFF:?}" "${ERASELEN:?}" "${GUESTAPP:?}" "${GUESTFW:?}" \
+    "${GUESTFWSHA:?}"
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs plan_sha256
   # As with fgate's offset: only this run's range may ever reach an erase.
   if ! _keep_earlier egate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     backup-verify.json backup-verify.log session-now.json erase-plan.json erase-plan.log \
-    erase-plan.sha256 erase-offset.txt erase-length.txt erase-check.json erase-check.log; then
+    erase-plan.sha256 erase-offset.txt erase-length.txt erase-artifact.bin erase-check.json \
+    erase-check.log; then
     rm -f "$P/erase-offset.txt" "$P/erase-length.txt" "$P/erase-plan.sha256"
     return 1
   fi
   _rollback_offline egate || return 1
+  # The path GUESTFW names may change while the device is checked; the plan and the checks
+  # use only this read-only copy.
+  if ! (umask 077 && cp "$GUESTFW" "$P/erase-artifact.bin" && chmod 400 "$P/erase-artifact.bin"); then
+    echo "egate: cannot copy GUESTFW to $P/erase-artifact.bin" >&2
+    return 1
+  fi
   if ! cardlab region plan "$IMG" "$P/flash-current.bin" --resident "$RESIDENT" \
     --resident-size "$RESIDENTSIZE" --guest "$GUEST" --guest-size "$GUESTSIZE" \
-    >"$P/erase-plan.json" 2>"$P/erase-plan.log"; then
+    --guest-app "$GUESTAPP" --guest-artifact "$P/erase-artifact.bin" \
+    --guest-artifact-sha256 "$GUESTFWSHA" >"$P/erase-plan.json" 2>"$P/erase-plan.log"; then
     echo "egate: the layouts, the guest or the reclaimed ranges are not as required; see $P/erase-plan.log" >&2
     return 1
   fi
   if ! _egate_plan_holds; then
-    echo "egate: the plan is not exactly one range at ERASEOFF of ERASELEN bytes (write them as cardlab does, e.g. 0x730000 and 0xd0000); see $P/erase-plan.json" >&2
+    echo "egate: the plan is not exactly one range at ERASEOFF of ERASELEN bytes (write them as cardlab does, e.g. 0x730000 and 0xd0000), for GUESTAPP and GUESTFWSHA; see $P/erase-plan.json" >&2
     return 1
   fi
   plan_sha256="$(_sha256_of "$P/erase-plan.json")"
@@ -664,7 +686,7 @@ egate() {
   # digest, ERASEOFF and ERASELEN, which it has just been proven to hold, are recorded.
   if [ -z "$plan_sha256" ] || [ "$(_sha256_of "$P/erase-plan.json")" != "$plan_sha256" ] ||
     ! _egate_plan_holds; then
-    echo "egate: the pre-erase read or the plan changed after the plan; nothing was written" >&2
+    echo "egate: the pre-erase read, the firmware copy or the plan changed after the plan; nothing was written" >&2
     return 1
   fi
   if ! printf '%s\n' "$plan_sha256" >"$P/erase-plan.sha256" ||
@@ -681,11 +703,13 @@ egate() {
 # is a new full read taken after the erase (newer than egate's range record, not the
 # pre-erase read itself) and confirmed with verify-flash. Uses egate's variables. Passes only
 # when the plan is the file egate passed (erase-plan.sha256), the pre-erase read egate planned
-# on is unchanged, the check covers the very range egate planned and recorded, that range is
-# all 0xFF, and every other byte is unchanged.
+# on and its firmware copy are unchanged, the check (run on that copy) covers the very range,
+# guest app, artifact and retained stretches egate planned and recorded, that range is all
+# 0xFF, and every other byte is unchanged.
 echeck() {
   local post="${1:?usage: echeck POST_ERASE_READ}"
-  : "${P:?}" "${IMG:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" "${GUEST:?}" "${GUESTSIZE:?}"
+  : "${P:?}" "${IMG:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" "${GUEST:?}" "${GUESTSIZE:?}" \
+    "${GUESTAPP:?}" "${GUESTFW:?}" "${GUESTFWSHA:?}"
   _keep_earlier echeck erase-check.json erase-check.log || return 1
   if [ ! -s "$P/erase-offset.txt" ] || [ ! -s "$P/erase-length.txt" ] ||
     ! jq -e '.passed == true' "$P/erase-plan.json" >/dev/null 2>&1; then
@@ -700,19 +724,27 @@ echeck() {
     echo "echeck: $P/flash-current.bin changed after egate planned the erase" >&2
     return 1
   fi
+  if ! jq -e --arg fw "$(_sha256_of "$P/erase-artifact.bin")" --arg want "$GUESTFWSHA" \
+    --arg app "$GUESTAPP" '.guest_artifact.sha256 == $fw and $fw == ($want | ascii_downcase)
+      and .guest_app.label == $app' "$P/erase-plan.json" >/dev/null 2>&1; then
+    echo "echeck: egate's firmware copy $P/erase-artifact.bin, GUESTAPP or GUESTFWSHA is not the one planned" >&2
+    return 1
+  fi
   if [ ! -f "$post" ] || [ "$post" -ef "$P/flash-current.bin" ] || ! [ "$post" -nt "$P/erase-offset.txt" ]; then
     echo "echeck: $post must be a new read taken after the erase (not the pre-erase read)" >&2
     return 1
   fi
   if ! cardlab region verify-erase "$IMG" "$P/flash-current.bin" "$post" --resident "$RESIDENT" \
     --resident-size "$RESIDENTSIZE" --guest "$GUEST" --guest-size "$GUESTSIZE" \
-    >"$P/erase-check.json" 2>"$P/erase-check.log"; then
+    --guest-app "$GUESTAPP" --guest-artifact "$P/erase-artifact.bin" \
+    --guest-artifact-sha256 "$GUESTFWSHA" >"$P/erase-check.json" 2>"$P/erase-check.log"; then
     echo "echeck: the flash is not exactly the planned erase; don't boot it; see $P/erase-check.log" >&2
     return 1
   fi
   if ! jq -e -s --arg off "$(cat "$P/erase-offset.txt")" --arg len "$(cat "$P/erase-length.txt")" '
       .[1].passed == true and .[0].erase == .[1].erase and .[0].source.sha256 == .[1].source.sha256
-      and .[0].preerase.sha256 == .[1].preerase.sha256
+      and .[0].preerase.sha256 == .[1].preerase.sha256 and .[0].guest_artifact == .[1].guest_artifact
+      and .[0].guest_app == .[1].guest_app and .[0].retained == .[1].retained
       and .[1].erase.ranges[0].offset == $off and .[1].erase.ranges[0].length == $len' \
     "$P/erase-plan.json" "$P/erase-check.json" >/dev/null 2>&1; then
     echo "echeck: this check is not for the erase egate planned and recorded" >&2

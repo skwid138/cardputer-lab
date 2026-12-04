@@ -1416,17 +1416,6 @@ def gate_run(tmp_path: Path, source: bytes, preerase: bytes, post: bytes, **env:
     return f"exit {proc.returncode}\n{proc.stdout}{proc.stderr}"
 
 
-# region plan and verify-erase need the guest app and its pinned artifact (#63 review R63.2);
-# recovery.sh's egate and echeck don't pass them yet, so cardlab refuses with a usage error and
-# every gate test below fails (each checks its own reason). strict: they start passing, and so
-# fail, once egate and echeck pass GUESTAPP, GUESTFW and GUESTFWSHA; then remove the marker.
-EGATE_PENDING = pytest.mark.xfail(
-    strict=True,
-    reason="egate/echeck must pass --guest-app/--guest-artifact/--guest-artifact-sha256",
-)
-
-
-@EGATE_PENDING
 def test_egate_and_echeck_pass_for_exactly_the_planned_erase(
     tmp_path: Path, source: bytes, preerase: bytes
 ) -> None:
@@ -1441,7 +1430,6 @@ def test_egate_and_echeck_pass_for_exactly_the_planned_erase(
     assert FAKE_SECRET[:16].hex() not in out
 
 
-@EGATE_PENDING
 def test_echeck_refuses_an_erase_that_stopped_one_sector_short(
     tmp_path: Path, source: bytes, preerase: bytes
 ) -> None:
@@ -1452,7 +1440,6 @@ def test_echeck_refuses_an_erase_that_stopped_one_sector_short(
     assert "ECHECK-OK" not in out
 
 
-@EGATE_PENDING
 @pytest.mark.parametrize(
     ("env", "guest_bytes", "failing"),
     [

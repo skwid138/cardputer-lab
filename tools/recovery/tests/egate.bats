@@ -14,8 +14,8 @@ GOOD_VERIFY='{"version": 1, "passed": true, "partition_table": {"partitions": [{
 # A report as cardlab region plan/verify-erase prints it: [OFFSET [LENGTH [SOURCE_SHA]]].
 plan_json() {
   local off="${1:-0x730000}" len="${2:-0xd0000}" src="${3:-$SRC_SHA}"
-  printf '{"version": 1, "passed": true, "source": {"sha256": "%s"}, "preerase": {"sha256": "%s"}, "reclaimed": [{"offset": "0x730000", "length": "0x70000", "source": "spiffs", "destination": "guest spiffs"}, {"offset": "0x7a0000", "length": "0x60000", "source": "spiffs", "destination": "unallocated"}], "erase": {"ranges": [{"offset": "%s", "length": "%s", "end": "0x800000", "last": "0x7fffff"}], "bytes": 851968}}\n' \
-    "$src" "$PRE_SHA" "$off" "$len"
+  printf '{"version": 1, "passed": true, "source": {"sha256": "%s"}, "preerase": {"sha256": "%s"}, "guest_app": {"label": "bitpir", "type": "app", "subtype": "ota_1", "offset": "0x350000", "size": "0x3e0000"}, "guest_artifact": {"bytes": 24, "sha256": "%s", "format": "merged image", "app_offset": "0x10000", "app_size": "0x3df920"}, "reclaimed": [{"offset": "0x730000", "length": "0x70000", "source": "spiffs", "destination": "guest spiffs"}, {"offset": "0x7a0000", "length": "0x60000", "source": "spiffs", "destination": "unallocated"}], "retained": [{"offset": "0x670000", "length": "0xc0000", "source": "spiffs", "destination": "bitpir"}], "kept_in_place": [], "erase": {"ranges": [{"offset": "%s", "length": "%s", "end": "0x800000", "last": "0x7fffff"}], "bytes": 851968}}\n' \
+    "$src" "$PRE_SHA" "$GUESTFWSHA" "$off" "$len"
 }
 
 setup() {
@@ -47,9 +47,14 @@ JSON
   GUESTSIZE=0x70000
   ERASEOFF=0x730000
   ERASELEN=0xd0000
+  GUESTAPP=bitpir
+  GUESTFW="$BATS_TEST_TMPDIR/guest-firmware.bin"
+  printf 'fake pinned guest firmware' >"$GUESTFW"
+  GUESTFWSHA="$(shasum -a 256 <"$GUESTFW" | cut -d' ' -f1)"
   PORT=/dev/null
   ESP_READ_MAC_OUT="MAC:                $FAKE_MAC"
-  export B P IMG BK RPHASE RESIDENT RESIDENTSIZE GUEST GUESTSIZE ERASEOFF ERASELEN PORT
+  export B P IMG BK RPHASE RESIDENT RESIDENTSIZE GUEST GUESTSIZE ERASEOFF ERASELEN GUESTAPP \
+    GUESTFW GUESTFWSHA PORT
 
   esp() {
     echo "esp $*" >>"$CALLS"
@@ -70,7 +75,15 @@ JSON
     echo "cardlab $*" >>"$CALLS"
     case "$1 $2" in
       "image verify") echo "$GOOD_VERIFY"; return "${CARDLAB_VERIFY_RC:-0}" ;;
-      "region plan") printf '%s\n' "${PLAN_JSON-$(plan_json)}"; return "${PLAN_RC:-0}" ;;
+      "region plan")
+        # Like the real planner: an artifact whose digest is not the stated one fails.
+        if [ "$(shasum -a 256 <"${16}" | cut -d' ' -f1)" != "${18}" ]; then
+          echo '{"version": 1, "passed": false}'
+          return 1
+        fi
+        printf '%s\n' "${PLAN_JSON-$(plan_json)}"
+        return "${PLAN_RC:-0}"
+        ;;
       "region verify-erase") printf '%s\n' "${CHECK_JSON-$(plan_json)}"; return "${CHECK_RC:-0}" ;;
     esac
   }
@@ -99,7 +112,7 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
 @test "egate: plans on the bound image and the safety read with exactly the stated roles" {
   run egate
   [ "$status" -eq 0 ]
-  grep -qx "cardlab region plan $IMG $P/flash-current.bin --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000" "$CALLS"
+  grep -qx "cardlab region plan $IMG $P/flash-current.bin --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-app bitpir --guest-artifact $P/erase-artifact.bin --guest-artifact-sha256 $GUESTFWSHA" "$CALLS"
   # The plan runs before the device is touched.
   [ "$(grep -n '' "$CALLS" | grep -m1 'region plan' | cut -d: -f1)" -lt "$(grep -n '' "$CALLS" | grep -m1 '^[0-9]*:esp ' | cut -d: -f1)" ]
 }
@@ -168,14 +181,14 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
 }
 
 @test "egate and echeck: every unset variable is refused by its own check, before anything runs" {
-  for var in B P IMG BK RPHASE RESIDENT RESIDENTSIZE GUEST GUESTSIZE ERASEOFF ERASELEN; do
+  for var in B P IMG BK RPHASE RESIDENT RESIDENTSIZE GUEST GUESTSIZE ERASEOFF ERASELEN GUESTAPP GUESTFW GUESTFWSHA; do
     : >"$CALLS"
     run bash -c "source '$LIB'; unset $var; esp() { echo \"esp \$*\" >>'$CALLS'; }; cardlab() { echo cardlab >>'$CALLS'; }; (egate && esp erase-region 0x730000 0xd0000) || exit 1"
     [ "$status" -eq 1 ] || { echo "egate accepted without $var" >&2; return 1; }
     has "$var: parameter null or not set"
     [ ! -s "$CALLS" ]
   done
-  for var in P IMG RESIDENT RESIDENTSIZE GUEST GUESTSIZE; do
+  for var in P IMG RESIDENT RESIDENTSIZE GUEST GUESTSIZE GUESTAPP GUESTFW GUESTFWSHA; do
     : >"$CALLS"
     run bash -c "source '$LIB'; unset $var; cardlab() { echo cardlab >>'$CALLS'; }; (echeck '$P/flash-current.bin') || exit 1"
     [ "$status" -eq 1 ] || { echo "echeck accepted without $var" >&2; return 1; }
@@ -229,7 +242,7 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
   ESP_VERIFY_HOOK='printf x | dd of="$P/flash-current.bin" bs=1 seek=8192 conv=notrunc 2>/dev/null'
   run erase
   [ "$status" -ne 0 ]
-  has "the pre-erase read or the plan changed after the plan; nothing was written"
+  has "the pre-erase read, the firmware copy or the plan changed after the plan; nothing was written"
   refute_erased
   refute_range
 }
@@ -246,7 +259,7 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
     : >"$CALLS"
     run erase
     [ "$status" -ne 0 ] || { echo "erased after the plan became: $json" >&2; return 1; }
-    has "the pre-erase read or the plan changed after the plan; nothing was written"
+    has "the pre-erase read, the firmware copy or the plan changed after the plan; nothing was written"
     refute_erased
     refute_range
   done
@@ -257,7 +270,7 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
   ESP_VERIFY_HOOK='cp "$BATS_TEST_TMPDIR/rewritten.json" "$P/erase-plan.json"'
   run erase
   [ "$status" -ne 0 ]
-  has "the pre-erase read or the plan changed after the plan; nothing was written"
+  has "the pre-erase read, the firmware copy or the plan changed after the plan; nothing was written"
   refute_erased
   refute_range
 }
@@ -274,6 +287,85 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
   [ "$status" -ne 0 ]
   has "not the plan egate passed"
   ! grep -q 'verify-erase' "$CALLS"
+}
+
+# --- the guest app and its pinned firmware (R63.2 wiring) ---
+
+@test "egate: plans and checks a read-only copy of GUESTFW, so a rebuild of GUESTFW can't matter" {
+  cp "$GUESTFW" "$BATS_TEST_TMPDIR/planned.bin"
+  ESP_VERIFY_HOOK='printf "a different build" >"$GUESTFW"'
+  run erase
+  [ "$status" -eq 0 ]
+  cmp -s "$BATS_TEST_TMPDIR/planned.bin" "$P/erase-artifact.bin"
+  [ "$(ls -l "$P/erase-artifact.bin" | cut -c1-10)" = "-r--------" ]
+}
+
+@test "egate: a GUESTFW that is not GUESTFWSHA, or that can't be copied, blocks the erase before the device" {
+  printf 'another build' >"$GUESTFW"
+  run erase
+  [ "$status" -ne 0 ]
+  refute_erased
+  refute_device
+  refute_range
+  rm -f "$GUESTFW"
+  : >"$CALLS"
+  run erase
+  [ "$status" -ne 0 ]
+  has "cannot copy GUESTFW"
+  refute_device
+  [ "$(grep -c 'region plan' "$CALLS")" = 0 ]
+}
+
+@test "egate: the firmware copy changed during the device checks blocks the erase" {
+  ESP_VERIFY_HOOK='chmod 600 "$P/erase-artifact.bin" && printf x >>"$P/erase-artifact.bin"'
+  run erase
+  [ "$status" -ne 0 ]
+  has "the pre-erase read, the firmware copy or the plan changed after the plan"
+  refute_erased
+  refute_range
+}
+
+@test "egate: a plan for another guest app or firmware than stated blocks the erase" {
+  local json
+  for json in "$(plan_json | jq -c '.guest_app.label = "meshco"')" \
+    "$(plan_json | jq -c '.guest_artifact.sha256 = "'"$(printf '%064d' 3)"'"')" \
+    "$(plan_json | jq -c 'del(.guest_artifact)')"; do
+    PLAN_JSON="$json"
+    : >"$CALLS"
+    run erase
+    [ "$status" -ne 0 ] || { echo "erased with: $json" >&2; return 1; }
+    refute_erased
+    refute_device
+    refute_range
+  done
+}
+
+@test "echeck: a firmware copy changed after egate, or another GUESTAPP or GUESTFWSHA, fails the check" {
+  after_erase
+  GUESTAPP=meshco run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  has "is not the one planned"
+  GUESTFWSHA="$(printf '%064d' 4)" run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  has "is not the one planned"
+  chmod 600 "$P/erase-artifact.bin" && printf x >>"$P/erase-artifact.bin"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  has "is not the one planned"
+  ! grep -q 'verify-erase' "$CALLS"
+}
+
+@test "echeck: a check for another guest app, artifact or retained stretches than planned fails" {
+  after_erase
+  local json
+  for json in "$(plan_json | jq -c '.guest_app.offset = "0x360000"')" \
+    "$(plan_json | jq -c '.guest_artifact.app_size = "0x3df900"')" \
+    "$(plan_json | jq -c '.retained = []')"; do
+    CHECK_JSON="$json"
+    run echeck "$V/flash-current.bin"
+    [ "$status" -ne 0 ] || { echo "accepted: $json" >&2; return 1; }
+    has "not for the erase egate planned and recorded"
+  done
 }
 
 @test "egate: an earlier run's range never outlives a later failing run" {
@@ -352,7 +444,7 @@ after_erase() {
   run echeck "$V/flash-current.bin"
   [ "$status" -eq 0 ]
   has "ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged"
-  grep -qx "cardlab region verify-erase $IMG $P/flash-current.bin $V/flash-current.bin --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000" "$CALLS"
+  grep -qx "cardlab region verify-erase $IMG $P/flash-current.bin $V/flash-current.bin --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-app bitpir --guest-artifact $P/erase-artifact.bin --guest-artifact-sha256 $GUESTFWSHA" "$CALLS"
   refute_device
 }
 
@@ -516,6 +608,7 @@ after_erase() {
 source "$LIB"
 B="$B"; P="$P"; IMG="$IMG"; BK="$BK"; RPHASE=migration; PORT=/dev/null
 RESIDENT=mcdata; RESIDENTSIZE=0x70000; GUEST=spiffs; GUESTSIZE=0x70000; ERASEOFF=0x730000; ERASELEN=0xd0000
+GUESTAPP=bitpir; GUESTFW="$GUESTFW"; GUESTFWSHA=$GUESTFWSHA
 esp() {
   case "\$1" in
     read-mac) print "MAC:                $FAKE_MAC" ;;
