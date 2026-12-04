@@ -26,13 +26,16 @@ Slot: Launcher's `meshco` app partition, 0x170000 = 1,507,328 B.
 | `combined-opt` | `8f9fc03b21d5feacab1bba7f7dd07b19a6a1c0e7a6960640c2b6073c21c83b94` |
 
 - **Same inputs as the earlier builds 2 and 3 [V]:** tree `e34760b`, epoch, flags and toolchain are identical; the only addition is the `FW_VERSION` define. The fallback grew 16 B; the target kept its size (alignment). RAM is unchanged at 115,724 B.
-- **Checked by the script on these builds [V]** (the clone check is the optional `--repo`):
-  - the source tar is git tree `e34760b`;
-  - the base and both patch commits are in the fork clone with the recipe's trees, each patch descends from the base, and neither contains the other;
-  - the cached PlatformIO Core, platform, packages and seeded libraries match the recipe's pins, before building and again in the build log;
-  - the image is a valid ESP32-S3 app image (chip id 9, appended SHA-256 correct);
-  - the image contains `MeshCore Cardputer v<lab version>` and no longer the stock splash `MeshCore Cardputer v0.5.0`, and still contains the app-reported `cardputer-v0.5.0`.
-- **Reproducibility of the target [V]:** built from four absolute work directories of three lengths (up to 48 characters apart), `firmware.bin` and `firmware.elf` are byte-identical. Scope and caveats are those of the earlier build 3 (below): only the tree path was varied, not the PlatformIO core path.
+- **Slot capacity [V]** (cardlab `slot plan`, Launcher layout):
+  - Target: 89,952 B free. The write erases 0x170000–0x2cafff, leaving 86,016 B of the slot unerased.
+  - Fallback: 2,496 B free. Its erase range is the whole slot (0x170000–0x2dffff), so it fits, with no spare sector.
+- **Checked by the script on every recipe build [V]** ([Checks](#checks-on-a-recipe-build) below). The fork-clone check is the optional `--repo`; these builds used it.
+- **Revalidated with the strengthened checks (R61, 2026-12-03) [V]:** both retained artifacts pass every check below unchanged. Their recipes, digests, versions and bytes are unchanged.
+  - **Source:** `--integrate` rebuilt tree `e34760b` from the fork's three public commits and the tracked resolution. Its tar is byte-identical to the retained source tar (`31c5de0b…`).
+  - **Target:** the strengthened script rebuilt it from that tar at two work paths. `firmware.bin` and `firmware.elf` are byte-identical to the retained target.
+  - **Fallback:** rebuilt at its original work path, it is byte-identical to the retained fallback.
+  - **Slot:** cardlab's `slot plan` passes for both retained `firmware.bin` files.
+- **Reproducibility of the target [V]:** built from six absolute work directories of four lengths (up to 48 characters apart), `firmware.bin` and `firmware.elf` are byte-identical. Two of those builds used the strengthened R61 script. Scope and caveats are those of the earlier build 3 (below): only the tree path was varied, not the PlatformIO core path.
 - **The fallback has no prefix map** (no compiler changes, by B3), so its digests are specific to its build and core paths, like the earlier build 2. Rebuilt from a work directory of the same length but another name, it differed in exactly 64 bytes [V]. They are the embedded ELF SHA-256 (32 bytes at 0xb0) and the appended image SHA-256. Its size and code were unchanged. The table gives the retained build.
 - **The stock control is not rebuilt or stamped.** A `FW_VERSION` define would need no source patch, but a source build is not the release binary (build 1a below differs from it even without the define). So the control stays the unmodified release asset, the binary of record. It identifies itself as `v0.5.0`, distinct from both lab versions.
 - **Validate the versioned binaries, not the earlier unversioned ones.** On the device, Settings → Firmware shows `v0.5.0-lab.1+8f9fc03b` (target) or `v0.5.0-lab.1+12750f77` (fallback), and the serial boot line prints `MeshCore Cardputer v<version>, boot ok` [HW]. Give #48's `fgate` this exact `firmware.bin`; its read-only `fcheck` then confirms the slot holds exactly that artifact.
@@ -55,8 +58,57 @@ A recipe is one JSON file in [`recipes/`](recipes/). It describes one build comp
 
 - **Canonical form and digest.** The canonical form is `jq -jSc .` of the recipe: keys sorted, no whitespace, no trailing newline. The **recipe digest** is its SHA-256: `jq -jSc . recipes/combined-opt.json | shasum -a 256`. Reformatting or reordering keys keeps the digest; any value or patch-order change makes a new one.
   - Recipes may hold only objects, arrays and printable-ASCII strings (the epoch is a string). Then no jq version can change the canonical form. For such documents it coincides with RFC 8785 (JCS) [I].
-- **Conflict resolutions (C2).** The two fork PRs conflict in `README.md` and `src/main.cpp`. The resolution is retained privately with the artifacts, and the result is pinned by `source.tree`, which the build verifies. It is not tracked in Git: the retained source tar and resolution patch preserve it. Under C2, a tracked resolution would be needed only if that private copy were the sole record of work that could not be redone.
-- **What the digest does not cover.** The script itself (its SHA-256 is in each build's provenance), the host, and the PlatformIO core path.
+- **Conflict resolutions (C2, R61.3).** The two fork PRs conflict in `README.md` and `src/main.cpp`. Their resolution is tracked as [`resolutions/<source.tree>.patch`](resolutions/), named after the tree it produces.
+  - The patch is `git diff` from PR #1's head to the result, for those two files only. It contains public PR source and about 5 lines of merge glue.
+  - The recipe does not name the patch, so the recipe digests did not change. `source.tree` pins the result, and `--integrate` checks it.
+  - No fork branch was changed, and no integration branch is needed.
+- **Integration (`--integrate`) [V].** It merges the patches onto the base in order with `git merge-tree`, using the base as the merge base. It reads the clone's objects through `GIT_ALTERNATE_OBJECT_DIRECTORIES` and writes nothing to the clone. Then:
+  1. every conflicted file must be listed in `conflicts_resolved`, and every listed file must conflict;
+  2. each conflicted file takes the accumulated side's version (PR #1's here);
+  3. the tracked resolution is applied, and it may touch only those files;
+  4. the result must be `source.tree`; it is written with `git archive --mtime=@<epoch>`.
+
+  This reproduces `e34760b` and the retained source tar exactly. Needs git ≥ 2.40 (`merge-tree --merge-base`).
+- **Essential package pins (R61.5).** Every recipe must pin:
+  - `framework-arduinoespressif32`, `toolchain-xtensa-esp32s3` and `tool-esptoolpy`, which PlatformIO lists under `PACKAGES:` in its build log;
+  - `tool-scons`, which runs the build and is not listed. Its version is checked only through its `package.json` in the cache.
+
+  All pins are checked against the cache before the build. After it, the log must report every pinned package except `tool-scons`, each at its pinned version, and nothing unpinned.
+- **What the digest does not cover.** The script itself and cardlab (each build's provenance records their SHA-256s), the resolution file (pinned through the tree id it must produce), the host, and the PlatformIO core path.
+
+### Checks on a recipe build
+
+A recipe build is a deployment candidate. A failure stops the build. A failure after the build leaves only the log in `--out`, because images are checked in the build directory before they are copied.
+
+1. **Input snapshots (R61.1).** The recipe and source tar are copied first and hashed at once. Everything after reads only the copies, in `--work/inputs`:
+   - validation, pins, unpacking and the build;
+   - the recorded digests;
+   - the copies kept with the artifacts.
+
+   After the build, the copies must still have their starting digests. The source tree, minus `.pio`, must still be the verified tree. If an original path changed during the build, the script warns and records `origin_unchanged: false`; the build is still the snapshot's.
+2. **Source:** the tar is the recipe's git tree, with no `.git` entries. With `--repo`, the base and patch commits have the recipe's trees, each patch descends from the base, and neither contains the other.
+3. **Pins:** PlatformIO Core, the platform, every pinned package's `package.json`, and the seeded libraries' entry types and manifest digest. The seeded copy the build consumes must have the same digest.
+4. **Build log:** the pinned platform and every pinned package except `tool-scons`, as above.
+5. **Image and slot (R61.2, R61.4):** cardlab's `slot plan`, the check `fgate` (#48) runs before a real write. The script runs it against a synthetic 8 MiB image that holds only the manifest layout's partition table (`synthetic-prewrite.py`).
+   - **Structure:** one ESP32-S3 app image (segment structure, checksum, chip id, appended SHA-256, app description) ending exactly at the end of the file, with no trailing bytes.
+   - **Slot fit:** it fits the `meshco` slot, and its erase range (whole 4 KiB sectors) stays inside the slot and clear of every other partition.
+
+   No ESP image parsing is done in shell.
+6. **Stamp:** the image contains `MeshCore Cardputer v<lab version>`, no longer the stock splash, and still the app-reported `cardputer-v0.5.0`.
+
+### Seeded libraries (R61.6)
+
+The libraries come from the lab's own cache, which is trusted. The checks only make the digest's scope exact:
+
+- **Manifest digest:** `find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256`, run in the seed directory. It establishes the relative path and the contents of every regular file, except macOS `.DS_Store` files.
+- **Refused entries:** a symlink, FIFO, socket or device anywhere in the seed fails the build (exit 3) before anything is created. None of those can reach the build uncovered.
+- **Not covered:** file modes, timestamps, ownership, extended attributes and empty directories. They don't change this build [I]:
+  - GCC and SCons read contents;
+  - each build starts with an empty build directory;
+  - the 28 executable-bit files in the seed are headers, JSON and scripts that the build does not execute.
+
+  The seed has no symlinks, special files, `.DS_Store` or empty directories (checked 2026-12-03).
+- **Pinned by version only:** packages (framework, toolchain, tools) are checked by the version in their `package.json`, not by content.
 
 ## Lab version (C3)
 
@@ -137,15 +189,24 @@ Tokens: `<fork>` = a clone of the MeshCore fork (`skwid138/meshcore_cardputer`);
 5. **The result must be git tree `e34760b04ca064bf4ddcfce902f67fd8808e9e55`.**
 6. `git archive --format=tar --mtime=@1796259925 e34760b0…` gives the source tar (SHA-256 `31c5de0bb83004cb830fad995f402091e651b72bba947c923dddce3a41c9e4e3`).
 
-- The resolution patch and the source tar are retained with the private artifacts (C2), not published here. The tree id pins the result.
+- These manual steps are how the tree was first made. `--integrate` now reproduces them from the fork's commits and the tracked resolution ([`resolutions/`](resolutions/)); see "Reproducing the recipe builds".
 - The fork's host tests (`test/host/run.sh`) pass on this tree.
 
 **Build.** [`mc-test-build.sh`](mc-test-build.sh) builds env `cardputer_adv_lora1262` offline.
 - **Inputs:** the lab's cached PlatformIO packages and seeded libraries.
-- **Network:** HTTP(S) goes to a dead proxy, so any download fails the build.
+- **Downloads:** the HTTP(S) proxy variables point at a dead local port, so ordinary proxy-respecting downloads by PlatformIO fail. **This is not network isolation:** a tool that ignores the proxy variables could still reach the network.
 - **Outputs:** the images, the map, the log, a `build-info.json` and `SHA256SUMS`.
-- `--help` documents the options. Exit codes: 0 built; 1 a check or the build failed; 2 usage or invalid recipe; 3 missing cache or a pin mismatch.
-- The commands below are the script's **legacy mode** (`--epoch`, `--flags`), kept unchanged so the earlier builds stay reproducible. The same script's legacy mode rebuilt build 3 from a third directory with the #54 digests (`c5869b77…`, `7165a9dc…`) [V].
+- `--help` documents the options. Exit codes:
+  - 0: built;
+  - 1: a check or the build failed;
+  - 2: usage error or invalid recipe;
+  - 3: missing cache, unsupported seed entry or a pin mismatch.
+- **Legacy mode is experimental (R54.3).** The commands below are the script's legacy mode (`--epoch`, `--flags`). It is kept so the earlier builds stay reproducible.
+  - It makes none of the recipe, tree, pin, image or slot checks.
+  - Its summary says `"mode": "legacy-experimental", "deployment_candidate": false`, and it warns on stderr.
+  - Its artifacts are evidence, never deployment candidates.
+  - Like recipe mode, it now snapshots the source tar at its start and records that snapshot's SHA-256 (R54.1).
+  - After the R61 changes it still rebuilt build 3 with the #54 digests (`c5869b77…`, `7165a9dc…`) [V].
 
 ```sh
 cd <lab>/research/meshcore-builds
@@ -166,11 +227,15 @@ git -C <fork> archive --format=tar a06ed3a > <w>/a06ed3a.tar
 
 ## Reproducing the recipe builds
 
-The source tar is the `git archive` of tree `e34760b`, made by the steps above. It can also come from any repository that already holds the tree, e.g. `git -C <repo> archive --format=tar --mtime=@1796259925 e34760b04ca064bf4ddcfce902f67fd8808e9e55`. The script refuses any other tree. Set `LAB_CACHE` when running from a worktree without `.cache/`.
+`--integrate` rebuilds the source tar from durable contents: the fork's three pinned public commits and the tracked resolution. The script refuses any other tree.
+
+- Set `LAB_CACHE` when running from a worktree without `.cache/`.
+- cardlab runs from `tools/cardlab/src` with uv's Python 3.12 (`uv run --offline --no-project --python 3.12`); `CARDLAB_PYTHON` overrides it. Nothing is installed.
 
 ```sh
 cd <lab>/research/meshcore-builds
 ./mc-test-build.sh --recipe recipes/combined-opt.json --describe --repo <fork>
+./mc-test-build.sh --recipe recipes/combined-opt.json --repo <fork> --integrate <w>/combined-e34760b.tar
 ./mc-test-build.sh --recipe recipes/combined-opt.json --repo <fork> --source <w>/combined-e34760b.tar --work <w>/r3 --out <w>/r3-out
 ./mc-test-build.sh --recipe recipes/combined-opt.json --source <w>/combined-e34760b.tar --work <w>/a-longer-second-path/r3 --out <w>/r3b-out
 ./mc-test-build.sh --recipe recipes/combined.json --repo <fork> --source <w>/combined-e34760b.tar --work <w>/r2 --out <w>/r2-out
@@ -178,16 +243,30 @@ cmp <w>/r3-out/firmware.bin <w>/r3b-out/firmware.bin
 cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
 ```
 
-- **Expected:** `--describe` prints the digest and version in the tables above, with `"inputs_verified": true`. The target's digests match the table from other tree paths with the same PlatformIO core path [V for the four paths tried]; the fallback's match in size only, except at the original paths.
+- **Expected:**
+  - `--describe` prints the digest and version in the tables above, with `"inputs_verified": true`.
+  - `--integrate` prints `"tar_sha256": "31c5de0b…"`.
+  - The target's digests match the table from other tree paths with the same PlatformIO core path [V for the six paths tried]. The fallback's match in size only, except at its original path.
 - **Outputs (recipe mode):** the images, the map and the log, plus:
-  - `recipe.json`, the recipe as given;
+  - `recipe.json` and `source.tar`, the input snapshots the build consumed;
   - `recipe.canonical.json`, whose SHA-256 is the recipe digest;
-  - `build-info.json`, the provenance: full recipe digest, version, verified tree and inputs, source-tar SHA-256, flags, pinned and reported toolchain, libraries, host, script SHA-256, artifact sizes and SHA-256s, slot headroom and image checks;
+  - `slot-plan.json`, cardlab's report;
+  - `build-info.json`, the provenance: the full recipe digest and version; the snapshots' SHA-256s and whether the originals changed; the tree verified before and after the build; the inputs check; flags; pinned toolchain and how each pin was checked; the seeded copy's digest; libraries; slot geometry, headroom and erase range; cardlab's checks and app description; host; the script's and cardlab's SHA-256s; artifact sizes and SHA-256s;
   - `SHA256SUMS` over all of them.
-  A failed check leaves only the log: images are checked in the build directory before they are copied.
-- `--repo` only reads the clone (`cat-file`, `rev-parse`, `merge-base`).
-- **Tests:** `bats research/meshcore-builds/tests` (35 tests). They cover argument and recipe validation, digest properties, input verification against a fixture repository, and recipe builds against a fake cache. The fake cache's `pio` ([`tests/fixtures/pio`](tests/fixtures/pio)) writes a minimal image and the log lines the script checks. They also cover every refusal path (wrong tree, `.git` in the tar, pin mismatches, a log with unpinned or no packages, missing stamp, leftover stock splash, missing app version, bad image header or hash, failed build) and legacy mode's summary. CI doesn't run them.
-- **Targeted mutation check (2026-12-03):** In a scratch copy, each of the 28 guarded conditions (tree, `.git`, pins, log, image header and hash, stamp, app version, version base, stamp order, recipe validation, input checks, digest) was broken in turn. A test failed for every one. The first pass left 5 survivors (image magic, chip id and hash flag, an empty package list, a leftover stock splash) and 1 that changed only the error message (a missing commit). Each was closed with a stub knob and a test.
+- `--repo` and `--integrate` only read the clone (`cat-file`, `rev-parse`, `merge-base`, and objects through alternates).
+- **The app description cardlab reports is the framework's** (`arduino-lib-builder`, `esp-idf: v4.4.7 38eeba213a`), not the lab version [V]. The lab version is in the splash string.
+- **Tests:** `bats research/meshcore-builds/tests` (50 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`). CI doesn't run them. They cover:
+  - argument and recipe validation, digest properties, and input checks against a fixture repository;
+  - integration from a fixture repository, clean and with a tracked resolution. They check the clone is untouched and every refusal: unlisted conflicts, listed non-conflicts, a missing resolution, one touching other files, one giving another tree, and one for a recipe without conflicts;
+  - recipe builds against a fake cache. Its `pio` ([`tests/fixtures/pio`](tests/fixtures/pio)) writes a structurally valid ESP32-S3 app made with cardlab's own test builders ([`tests/fixtures/make-app-image.py`](tests/fixtures/make-app-image.py)), and the log lines the script checks;
+  - every build refusal: wrong tree, `.git` in the tar, pin mismatches, symlinks and FIFOs in the seed, a log with an unpinned, missing or no package, a bad checksum, bad hash, malformed segment, trailing bytes, wrong chip, missing app description, an otherwise valid oversized image, a missing stamp, a leftover stock splash, a missing app version, and a failed build;
+  - input snapshots: an original replaced after the snapshot, originals changed during the build, a snapshot changed during the build, and a source file changed during the build;
+  - legacy mode's labelling and snapshot.
+- **Targeted mutation checks (2026-12-03):** each guarded condition was broken in turn in a scratch copy.
+  - **First pass (28 guards):** tree, `.git`, pins, log, stamp, app version, version base, stamp order, recipe validation, input checks and digest. Each now fails a test; 6 gaps were closed with stub knobs and tests.
+  - **R61 pass (25 guards):** snapshots, origin flags, tree after the build, seed entries, log coverage, cardlab verdict, essential pins, every integration rule and the legacy label. Two gaps were closed with tests: the unpack must use the snapshot, and the unlisted-conflict message. Two equivalent mutants remain, both defence in depth that the full suite cannot reach:
+    - the digest check on the seeded copy (the copy always equals the seed checked just before);
+    - `synthetic-prewrite.py`'s read-back comparison (the encoder always reproduces the layout).
 
 ## Provenance
 
@@ -200,7 +279,9 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
 | Toolchain | `toolchain-xtensa-esp32s3` 8.4.0+2021r2-patch5 (GCC 8.4.0); `tool-scons` 4.41101.0; `tool-esptoolpy` 1.40501.0 |
 | Libraries | MeshCore 1.10.0+sha.81dbae5, RadioLib 7.7.1, M5Cardputer 1.1.1, M5Unified 0.2.29, M5GFX 0.2.36, Crypto 0.4.0, RTClib 2.1.4, Melopero RV3028 1.2.0, CayenneLPP 1.6.1, base64 1.4.0, ArduinoJson 7.4.3, Adafruit BusIO 1.17.4, IRremote 5.0.0 (seeded set: 2,249 files, manifest digest `2137862d0f16759cdcd9daa900113f0d02a44d900af0e97c4d240a51b79b4f7b`) |
 | Stock release | `zbruceli/meshcore_cardputer` `v0.5.0`, published 2026-11-25; GitHub's asset digest equals the pinned SHA-256 |
-| Network | none: no download or install in any build log |
+| Downloads | none in any build log. The dead proxy blocks only proxy-respecting downloads; the build is not network-isolated |
+| cardlab | `tools/cardlab/src` at the commit of this branch, run with Python 3.12.15 (uv); `slot plan` and its parser, reused unchanged |
+| Integration | `--integrate` from the fork clone (read-only, objects through alternates) and `resolutions/e34760b04ca064bf4ddcfce902f67fd8808e9e55.patch` (SHA-256 `d9c4166dcc6c8d87371ddbdb22c1d574066dbf75ee2a47ae6c2e628b255d75dc`); git 2.56.1 |
 | Recipe builds | 2026-12-03, same host, cache and core path; script mode `--recipe`; inputs checked against the fork clone (`--repo`); `jq` 1.8.2 for the canonical form |
 | Fork state used | fork `main` = upstream `main` = tag `v0.5.0` = `a06ed3a` (clean mirror); PR #1 head = `7f27c7d` (8 commits on the base), PR #2 head = `010cfcb` (7 commits on the base); neither contains the other |
 
@@ -213,7 +294,9 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
 - **The recipe digest pins the recipe, not the script, host or core path.** The provenance records the script's SHA-256 and the host. A changed script that still accepts a recipe could in principle build differently; the pinned tree, toolchain and flags make that unlikely [I].
 - **The version stamp is verified in the image's splash string only.** That Settings and the serial line show the same value follows from the define applying to every file [I]. Check it on the device [HW]. That the splash is clipped is [I].
 - **The phone app cannot tell the builds apart.** All report `cardputer-v0.5.0` by design. Use Settings → Firmware or the serial boot line.
-- **The fallback's digests are path-dependent** (no prefix map), and the fallback has only 2,496 B of slot headroom.
-- **The conflict resolution is private.** The public steps describe it and the tree id pins it. Rebuilding the tree from public sources alone means redoing those 5 lines of merge glue.
+- **The fallback's digests are path-dependent** (no prefix map). It has only 2,496 B of slot headroom, and its erase range is the whole slot.
+- **The slot check uses a synthetic table, not a device read.** It establishes that the image fits the manifest's Launcher layout. `fgate` must still plan against the real pre-write read (#48).
+- **Packages are pinned by version metadata, not content**, and the seed digest does not cover file modes or timestamps (see "Seeded libraries").
+- **Snapshots guard the inputs, not the cache.** The cached packages and libraries are checked before the build, not after it.
 
 Privacy review before committing: no keys, MACs, device data, flash-image digests, private folder names or absolute paths.

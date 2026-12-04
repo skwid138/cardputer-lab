@@ -72,6 +72,10 @@ _Avoid_: build script (the script executes a recipe), integration branch
 **Recipe digest**:
 The SHA-256 of a build recipe's canonical form; its first 8 hex digits identify the build in its lab version.
 
+**Deployment candidate**:
+A lab build from a **Build recipe** that passed every build-time check, including cardlab's slot plan for its target slot; only such a build is written to the device for validation or use.
+_Avoid_: release; a legacy build (experimental evidence, never a deployment candidate)
+
 **Lab version**:
 The on-screen version of a lab build, `<upstream version>-lab.<n>+<short recipe digest>`, for example `0.5.0-lab.1+8f9fc03b`.
 _Avoid_: release (lab builds are not upstream releases)
