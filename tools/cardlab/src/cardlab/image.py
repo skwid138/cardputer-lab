@@ -322,6 +322,15 @@ def _verify_apps(
     entry = report["boot_app"]
     valid = "error" not in entry and entry["checksum_valid"] and entry["sha256_valid"] is not False
     checks.append(Check("boot_app_valid", bool(valid), entry.get("error", "")))
+    if "error" not in entry:
+        # The bootloader refuses an app built for another chip (ESP-IDF v4.4.7
+        # esp_image_format.c verify_image_header, bootloader_common_check_chip_validity) and
+        # falls back to another slot, which cardlab doesn't model (R60.1).
+        chip = entry["chip_id"]
+        detail = (
+            "" if chip == ESP32S3_CHIP_ID else f"chip id {chip}, not ESP32-S3 ({ESP32S3_CHIP_ID})"
+        )
+        checks.append(Check("boot_app_chip_esp32s3", chip == ESP32S3_CHIP_ID, detail))
 
 
 def _verify_data(

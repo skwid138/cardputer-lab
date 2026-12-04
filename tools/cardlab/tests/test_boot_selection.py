@@ -16,8 +16,19 @@ from typing import Any
 import pytest
 from test_cli import SPIFFS_SIZE, failed_checks, run, write_image
 from test_compare_context import CONTEXT, compare, failed_conditions, launcher_read
+from test_rollback_context import LAUNCHER, session_verify
 
-from builders import Entry, app_image, default_8mb_entries, otadata, partition_table, place
+from builders import (
+    Entry,
+    ImageSpec,
+    app_description,
+    app_image,
+    default_8mb_entries,
+    esp_image,
+    otadata,
+    partition_table,
+    place,
+)
 
 PENDING_VERIFY, UNDEFINED = 1, 0xFFFFFFFF
 SECOND_OTADATA = Entry(1, 0x00, 0x6F0000, 0x2000, "otadata2")  # free space below coredump
@@ -300,3 +311,110 @@ def test_compare_with_a_context_never_finds_two_open_selections_identical(
     assert report["boot_slot_identical"] is False
     detail = next(c["detail"] for c in report["checks"] if c["name"] == "boot_slot_identical")
     assert detail == "which app boots is not established in a and b"
+
+
+# --- The boot app must be built for the ESP32-S3 (R60.1) ---
+
+
+def other_chip_app(chip_id: int = 0) -> bytes:
+    """A checksum- and SHA-256-valid app with a description, built for another chip (0 is
+    the original ESP32, 5 the ESP32-C3: ESP-IDF v4.4.7 esp_app_format.h esp_chip_id_t)."""
+    data = app_description(project="other_chip_app") + b"rodata" * 40
+    return esp_image(ImageSpec(segments=[(0x3C000020, data)], chip_id=chip_id))
+
+
+def with_app(path: Path, offset: int, app: bytes) -> Path:
+    flash = bytearray(path.read_bytes())
+    place(flash, offset, app)
+    path.write_bytes(bytes(flash))
+    return path
+
+
+def chip_detail(report: dict[str, Any]) -> str:
+    found: str = next(c["detail"] for c in report["checks"] if c["name"] == "boot_app_chip_esp32s3")
+    return found
+
+
+@pytest.mark.parametrize("chip_id", [0, 5], ids=["esp32", "esp32c3"])
+@pytest.mark.parametrize(
+    ("ota", "partition", "offset"),
+    [((None, None), "app0", 0x10000), ((1, 2), "app1", 0x340000)],
+    ids=["default-ota_0", "otadata-selected"],
+)
+def test_a_boot_app_built_for_another_chip_fails(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    ota: tuple[int | None, int | None],
+    partition: str,
+    offset: int,
+    chip_id: int,
+) -> None:
+    # The bootloader refuses it (verify_image_header, bootloader_common_check_chip_validity)
+    # and tries another slot, which cardlab doesn't model: integrity alone is not enough.
+    code, report, _ = verify(
+        capsys, with_app(image(tmp_path, ota=ota), offset, other_chip_app(chip_id))
+    )
+    assert code == 1
+    assert failed_checks(report) == {"boot_app_chip_esp32s3"}
+    assert report["boot_selection"]["partition"] == partition
+    boot = report["boot_app"]
+    assert (boot["chip_id"], boot["checksum_valid"], boot["sha256_valid"]) == (chip_id, True, True)
+    assert chip_detail(report) == f"chip id {chip_id}, not ESP32-S3 (9)"
+
+
+def test_an_esp32s3_boot_app_passes_the_chip_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, report, text = verify(capsys, image(tmp_path, ota=(1, None)))
+    assert code == 0, text
+    passed = {c["name"]: c["passed"] for c in report["checks"]}
+    assert passed["boot_app_chip_esp32s3"] is True
+    assert chip_detail(report) == ""
+
+
+def test_an_app_for_another_chip_that_does_not_boot_changes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Under Launcher a slot that doesn't boot may hold anything; only the boot app is judged.
+    path = with_app(image(tmp_path, ota=(1, None)), 0x340000, other_chip_app())
+    code, report, text = verify(capsys, path)
+    assert code == 0, text
+    assert report["boot_selection"]["partition"] == "app0"
+
+
+def test_an_open_selection_still_fails_only_boot_app_valid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The app to judge is not known, so no chip is judged: the open selection is the one
+    # failure, whatever the slots hold.
+    path = image(tmp_path, ota=(1, 2), states=(UNDEFINED, PENDING_VERIFY))
+    for offset in (0x10000, 0x340000):
+        with_app(path, offset, other_chip_app())
+    code, report, _ = verify(capsys, path)
+    assert code == 1
+    assert failed_checks(report) == {"boot_app_valid"}
+    assert report["boot_selection"]["status"] == "ambiguous"
+
+
+def test_rgate_refuses_a_rollback_image_whose_boot_app_is_for_another_chip(
+    tmp_path: Path,
+) -> None:
+    # The Launcher layout with no otadata selection boots MeshCore's app0 (ota_0).
+    mixed = launcher_read(tmp_path, "mixed.bin")
+    assert session_verify(tmp_path, mixed, "launcher", **LAUNCHER) == 0  # guard
+    assert session_verify(
+        tmp_path, with_app(mixed, 0x170000, other_chip_app()), "launcher", **LAUNCHER
+    )
+
+
+def test_expect_boot_b_still_needs_the_selected_app_built_for_the_esp32s3(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # b's otadata selects bitpir as expected, but bitpir is built for another chip; both reads
+    # hold the same apps, so only b's verification differs.
+    a = with_app(launcher_read(tmp_path, "a.bin", boot=(1, None)), 0x350000, other_chip_app())
+    b = with_app(launcher_read(tmp_path, "b.bin", boot=(2, None)), 0x350000, other_chip_app())
+    code, report, _ = compare(capsys, a, b, *CONTEXT, "--expect-boot-b", "bitpir")
+    assert code == 1
+    assert failed_conditions(report) == {"b_passes_verify"}
+    assert report["b"]["failed_checks"] == ["boot_app_chip_esp32s3"]
