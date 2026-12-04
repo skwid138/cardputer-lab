@@ -659,11 +659,11 @@ mkdir -m 700 "$R2" && esp read-flash 0 ALL "$R2/flash-current.bin" && esp verify
 The agent first runs `egate` on its own (read-only: it writes nothing to the device), with the variables of the block below, and shows the plan:
 
 ```sh
-jq '{passed, erase, reclaimed, guest: .guest.filesystem, roles: [.residual[].blocks[] | {offset, role, blocks}], retained: [.retained_residual[] | {destination, roles: [.blocks[] | {offset, role, blocks}]}]}' "$R2/erase-plan.json"
+jq '{passed, failed: [.checks[] | select(.passed == false) | .name], erase, reclaimed, guest: .guest.filesystem?, roles: [.residual[]?.blocks[] | {offset, role, blocks}], retained: [.retained_residual[]? | {destination, roles: [.blocks[] | {offset, role, blocks}]}]}' "$R2/erase-plan.json"
 ```
 
 - *Expect:*
-  - `passed: true`, and one range: `0x730000`, length `0xd0000`, last `0x7fffff`;
+  - `passed: true`, no `failed` names, and one range: `0x730000`, length `0xd0000`, last `0x7fffff`;
   - three stretches: `spiffs` → `guest spiffs` (0x730000, 0x70000), `spiffs` → `unallocated` (0x7a0000, 0x50000) and `coredump` → `unallocated` (0x7f0000, 0x10000);
   - the guest `unformatted`;
   - block roles by address (the rehearsal found SPIFFS block headers there: `source-spiffs`);
@@ -699,7 +699,9 @@ grep -hE "Erasing flash memory region|erased successfully|Staying" "$W/erase-reg
     - the range is 4 KiB aligned and clear of the bootloader, the table and every partition but the guest;
   - the plan is exactly `ERASEOFF`/`ERASELEN`;
   - after the device checks, the whole plan is proven again against `P1` and `R2` as they are then. Only then are `ERASEOFF` and `ERASELEN` recorded for the erase.
+- **The erase prints nothing while it runs. Don't interrupt it or unplug the device;** wait for the summary. An interrupted erase leaves the range partly erased (see below).
 - **Never `erase-flash`, never `--force`.** No `EGATE-OK` means nothing was erased.
+- **Run `egate` and this block on `R2` only until the erase has run, never afterwards**, not even the agent's gate-only run. A new run first sets aside the erase's recorded range (into `$R2/gate-history/`) and then refuses at `verify-flash`. It erases nothing more, but `echeck` can then no longer check the erase (`holds no passed egate run`); see [If something goes wrong](#if-something-goes-wrong).
 - **Evidence:** `egate`'s records (`erase-plan.json`, `erase-offset.txt`, `erase-length.txt`) stay in `R2` (its `P`), the erase log in `W`.
 
 **Post-erase verification (read-only, before any boot):**
@@ -707,21 +709,23 @@ grep -hE "Erasing flash memory region|erased successfully|Staying" "$W/erase-reg
 ```sh
 umask 077 && E="$BK/$(date +%Y%m%d-%H%M%S)-stage8e2-posterase" &&
 P="$R2" && IMG="$P1/flash.bin" && RESIDENT=mcdata && RESIDENTSIZE=0x70000 && GUEST=spiffs && GUESTSIZE=0x70000 &&
-mkdir -m 700 "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$E/mac.txt" && security_ok "$E/security.txt" && esp read-flash 0 ALL "$E/flash-current.bin" && esp verify-flash 0x0 "$E/flash-current.bin" && echeck "$E/flash-current.bin" && cardlab image verify "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem erased > "$E/verify.json" && echo POSTERASE-OK
+mkdir -m 700 "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$E/mac.txt" && security_ok "$E/security.txt" && esp read-flash 0 ALL "$E/flash-current.bin" && esp verify-flash 0x0 "$E/flash-current.bin" && echeck "$E/flash-current.bin" && cardlab image verify "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem erased > "$E/verify.json" && echo "$E" && echo POSTERASE-OK | tee "$E/posterase-ok.txt"
 ```
 
-- *Expect:* `Verification successful (digest matched)`, `ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged`, `POSTERASE-OK`.
+- *Expect:* `Verification successful (digest matched)`, `ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged`, the folder path, `POSTERASE-OK`.
+- `POSTERASE-OK` also goes into `$E/posterase-ok.txt`, written only when every step before it passed. 8f requires that file in `E`, so it can't run on a read whose erase wasn't verified.
 - That proves the range is all `0xFF` and every other byte equals `R2`; the resident still holds the (throwaway) identity, and the guest reads `erased`.
 - **`E` is now the device's exact state and replaces `R2` from here on.** Don't boot anything before 8f's write is verified.
-- **If `ECHECK-OK` is missing, don't boot.** Keep both reads.
-  - If the only failing check in `$R2/erase-check.json` is `range_0_erased` (an interrupted or short erase), nothing outside the range changed. With a new approval, take a new 8e read and repeat 8e2: the plan is the same range, and a partly erased guest still plans.
+- **If `ECHECK-OK` is missing, don't boot.** Keep both reads. List the failing checks: `jq -r '.checks[] | select(.passed == false) | .name' "$R2/erase-check.json"`.
+  - If the only failing check is `range_0_erased` (an interrupted or short erase), nothing outside the range changed. With a new approval, set `R2="$E"` (that post-erase read, which matches the flash) and repeat 8e2 from the agent's gate-only run. The plan is the same range (a partly erased guest still plans), and the retry is checked against exactly what the interrupted erase left.
   - If anything outside the range changed (`unchanged_before_range_0`, `unchanged_after_ranges`), stop. With approval, use the [emergency rollback](#emergency-rollback-write) to `P1`.
 
-**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e2; the agent's read-only `pgate` passes first. Its safety read is 8e2's post-erase read `E`, which matches the flash (`R2` no longer does):
+**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e2; the agent's read-only `pgate` passes first. Its safety read is 8e2's post-erase read `E`, which matches the flash (`R2` no longer does). The block stops before `pgate` unless `E` holds `posterase-ok.txt`, the record that 8e2's erase was verified:
 
 ```sh
 umask 077 && RPHASE=migration &&
 B="$P1" && P="$E" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
+[ -s "$P/posterase-ok.txt" ] &&
 W="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-write" && mkdir -m 700 "$W" &&
 pgate &&
 [ "$(cat "$P/part-offset.txt")" = "0x2e0000" ] &&
@@ -812,7 +816,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 
 - The real identity is intact after the migration (8g: My ID on screen, `R3` with the real prefix) and after the guest's save, three switches and reload (8h step 4's read; 8i on the mesh). Every checkpoint from 8f on passes `identity_matches_source`: the identity file is byte-identical to `P1`'s.
 - **The guest's data persists:** it saves a profile (8h step 1), its saved bytes are unchanged after three switches (8h step 4, `--guest-sha256`), and the app loads the profile again (8h step 5) [HW].
-- The reclaimed flash was erased once before the guest's first storage use, and verified: the range all `0xFF`, every other byte unchanged (8e2, `ECHECK-OK`).
+- The reclaimed flash was erased before the guest's first storage use (once, or repeated after an interrupted erase), and verified: the range all `0xFF`, every other byte unchanged (8e2, `ECHECK-OK`).
 - The guest's first storage use left `mcdata` unchanged (8h step 2).
 - With MeshCore as a Launcher resident, the runbook's verification checklist passes on the mesh, and Bluetooth connects and synchronises with the Cap fitted (8i).
 - **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests, with every difference accounted for and its checksums recorded.
@@ -828,7 +832,9 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | A gate prints no `GATE-OK`/`PGATE-OK` | Fix the reason it names; nothing was written |
 | `rgate` says the recovery session binds another source or phase, or is missing or invalid | Nothing was written: it stopped before its device checks. Compare the binding (`jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"`) with the block's `B`/`RB` and `RPHASE`, and fix the block. Rebind only with approval ([recovery session](#recovery-session)) |
 | `egate` prints no `EGATE-OK` | Nothing was erased. Read the reason it names (and `$R2/erase-plan.json`); don't change the range by hand |
-| `echeck` prints no `ECHECK-OK` | Don't boot. Keep both reads. If only `range_0_erased` fails, repeat 8e and 8e2 with a new approval. If anything outside the range changed, use the [emergency rollback](#emergency-rollback-write) to `P1`, with approval |
+| `echeck` prints no `ECHECK-OK` | Don't boot. Keep both reads. If only `range_0_erased` fails, set `R2="$E"` and repeat 8e2 with a new approval. If anything outside the range changed, use the [emergency rollback](#emergency-rollback-write) to `P1`, with approval |
+| `echeck` says `$R2 holds no passed egate run` after the erase | `egate` was run on `R2` again after the erase and set its recorded range aside. Nothing more was erased. Don't move files back by hand; check the erase read-only instead: `cardlab region verify-erase "$P1/flash.bin" "$R2/flash-current.bin" "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000` must end with `passed`. Then report before 8f (8f needs `posterase-ok.txt`, which this path doesn't write) |
+| 8f stops before `pgate` with no message | `E` holds no `posterase-ok.txt`: 8e2's post-erase verification didn't pass, or `E` isn't its folder. Nothing was written. Use the folder 8e2's post-erase block printed above `POSTERASE-OK` |
 | A gate prints `…; nothing was written` about `gate-history` | An earlier run's records couldn't be moved aside (for example a file named `gate-history` in the folder). Nothing was written; fix the folder and run the gate again |
 | MeshCore shows onboarding after a write | **Don't complete it.** Power off. With approval, the [emergency rollback](#emergency-rollback-write) to `P0` (`RPHASE=rehearsal`) or `P1` (`RPHASE=migration`) |
 | MeshCore shows onboarding after a guest was installed or used | **Don't complete it.** Power off and take a checkpoint read into a new directory, as evidence. The guest probably shares MeshCore's partition (rehearsal attempt 1). A rollback needs approval |
