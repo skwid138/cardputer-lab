@@ -18,6 +18,7 @@ from firmware_builders import (
     SPIFFS_DATA,
     app_blob,
     entry,
+    malformed_app,
     manifest,
     merged_blob,
     write_manifest,
@@ -299,6 +300,26 @@ def test_plan_blocks_when_the_artifact_is_not_cached_or_wrong(
     reasons = {a["id"]: a["reason"] for a in report["actions"]}
     assert "cached artifact mismatch" in reasons["meshcore"]
     assert "run cardlab fw fetch guest@v1.0" in reasons["guest"]
+    assert checks(report)["artifacts_available"] is False
+
+
+def test_plan_never_copies_a_malformed_artifact_even_when_its_digest_is_pinned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.1: the cache holds the pinned bytes, but the app image fails its checksum."""
+    broken = merged_blob(app=malformed_app("checksum"))
+    guest = entry("guest", broken, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
+    repo = write_manifest(tmp_path / "repo", manifest([guest], resident_blob=RESIDENT))
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    cache = cache_with(repo, ("guest", broken))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "blocked"}
+    reason = next(a["reason"] for a in report["actions"] if a["id"] == "guest")
+    assert reason == (
+        "cached artifact invalid (app checksum is invalid); review its pin in the manifest"
+    )
     assert checks(report)["artifacts_available"] is False
 
 

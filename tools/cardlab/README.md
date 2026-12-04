@@ -154,7 +154,7 @@ uv run cardlab slot verify-write PREWRITE POSTWRITE --label app0 --subtype ota_0
 
 The firmware manifest, [`manifests/firmware.toml`](../../manifests/firmware.toml), is the declarative part of the firmware library. Three kinds of state stay apart:
 - **Declarations, in Git:** each firmware's pinned release binary (repository, tag, commit, asset, URL, size, SHA-256 and the upstream digest), license, chip and format, its SD destination, what Launcher 3.0.0 creates when it installs it, what it mounts at runtime, and its assessment. Also the resident layout guests are assessed against.
-- **Reproducible artifacts, in a git-ignored cache:** `.cache/firmware/<id>/<version>/<asset>`, accepted only when size and SHA-256 match.
+- **Reproducible artifacts, in a git-ignored cache:** `.cache/firmware/<id>/<version>/<asset>`, accepted only when size and SHA-256 match and the file is a sound image: the app Launcher would install passes its checksum, and its appended SHA-256 when it has one. A pinned digest proves only that the bytes are the ones pinned.
 - **Mutable state** (identities, configs, app data): never read or written here. The manifest is not a backup.
 
 **Each guest is rated under the [firmware catalog](../../docs/ecosystem/firmware-compatibility.md#classes-and-validation-levels)'s policy A2**, in its `[firmware.assessment]`, and three things stay separate:
@@ -173,16 +173,17 @@ uv run cardlab fw check bit-pirate
 uv run cardlab fw check bruce --resident-label spiffs
 ```
 
-- **`fw list`** prints every entry with its role (launcher, resident or guest), SD path, `assessment` (class, conditions, validation level, summary and sources), `daily_use_library` (`true` or `false` for a guest, `null` for the launcher and the resident), hardware validation records, and cache state (`missing`, `verified`, `mismatch`). It fails if a cached file is not the pinned one.
+- **`fw list`** prints every entry with its role (launcher, resident or guest), SD path, `assessment` (class, conditions, validation level, summary and sources), `daily_use_library` (`true` or `false` for a guest, `null` for the launcher and the resident), hardware validation records, and cache state (`missing`, `verified`, `mismatch`, or `invalid`: the pinned bytes, but not a sound image). It fails if a cached file is not the pinned one (`cache_has_no_mismatched_artifacts`) or is invalid (`cache_has_no_invalid_artifacts`, which names the problem: the pin itself needs review).
 - **`fw fetch [ID[@VERSION] ...]`** downloads into the cache.
   - **With no names, it fetches Launcher, the resident and the daily-use library.** The other guests are listed under `not_fetched_by_default`.
   - **A named firmware is fetched whatever its class.** Incompatible and unassessed firmware may be downloaded for research, to explore in a [disposable test configuration](../../docs/ecosystem/firmware-compatibility.md#classes-and-validation-levels); no override flag is needed.
   - **Downloading never admits a firmware to the daily-use library.** Each artifact reports its `class` and `daily_use_library`, the report states this in `admission`, and an incompatible or unassessed firmware gets a note (class and validation level) saying a download is for research only.
   - Every download, whatever its class, goes to a temporary file and is kept only if its size and SHA-256 match.
     - Wrong bytes, or more than the pinned size, are deleted and fail (exit 1).
+    - The pinned bytes that aren't a sound image are deleted too, as `invalid` (exit 1): fetching again brings the same bytes.
     - A network or HTTP error, a short transfer, a dropped connection or a local write error deletes the partial file and exits 5 (worth retrying).
   - Redirects are followed, but never from https to plain http (except to a loopback host).
-  - A cached file is verified, never overwritten; a mismatched one is left for you to inspect. `--dry-run` downloads nothing.
+  - A cached file is verified, never overwritten; a mismatched or invalid one is left for you to inspect. `--dry-run` downloads nothing.
 - **`fw inspect FILE...`** reads bytes only and reports:
   - merged or app-only, the embedded partition table, chip and app description;
   - what Launcher 3.0.0 would install: app size and slot, data partitions with their sizes, payload copies, and apps a multi-app image would drop;
@@ -253,7 +254,7 @@ uv run cardlab sd plan /path/to/staging bit-pirate
   - `skip`: verified;
   - `copy`: from the cache, only if the cached file is verified;
   - `conflict`: a modified file, a non-file, an ambiguous name, or a file or symlink where a directory must be. Never overwritten or written through;
-  - `blocked`: the artifact is missing from the cache or mismatched (`cardlab fw fetch` first).
+  - `blocked`: the artifact is missing from the cache or mismatched (`cardlab fw fetch` first), or invalid (the pinned bytes, but not a sound image: review the pin).
   - `blocked` (`selection_allowed` fails), checked before anything else: Launcher, which is flashed over USB; a guest outside the daily-use library (`incompatible` or `unassessed`); an entry with `sd = false`, even when named. The manifest already refuses `sd = true` on such guests.
 
   Each action carries the entry's `class` and `daily_use_library`. A guest the plan keeps or copies has its conditions listed in `conditions` and printed as `CONDITION` lines: it is usable only while they hold.

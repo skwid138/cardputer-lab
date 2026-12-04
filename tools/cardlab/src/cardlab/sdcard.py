@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from cardlab.firmware import cache_state, daily_use_library, display_path, rating
+from cardlab.firmware import daily_use_library, display_path, rating, read_cached
 from cardlab.manifest import Firmware, Manifest
 
 LIBRARY = "firmware"
@@ -277,6 +277,17 @@ def _refusal(manifest: Manifest, firmware: Firmware) -> str | None:
     return None
 
 
+def _cache_refusal(cache: Path, firmware: Firmware) -> str | None:
+    """Why the cached artifact can't be copied: None when it is verified."""
+    state, _, problem = read_cached(cache, firmware)
+    if state == "verified":
+        return None
+    if state == "invalid":
+        # Fetching again brings the same bytes: the pin itself needs review.
+        return f"cached artifact invalid ({problem}); review its pin in the manifest"
+    return f"cached artifact {state}; run cardlab fw fetch {firmware.key}"
+
+
 def free_space(root: Path) -> tuple[int, int]:
     """Free bytes for an unprivileged writer, and the allocation block size."""
     stats = os.statvfs(root)
@@ -341,11 +352,8 @@ def plan(
                 "action": "conflict",
                 "reason": f"/{blocker.path} is a {blocker.kind}, not a directory",
             }
-        elif (cached := cache_state(cache, firmware)) != "verified":
-            action |= {
-                "action": "blocked",
-                "reason": f"cached artifact {cached}; run cardlab fw fetch {firmware.key}",
-            }
+        elif (cached := _cache_refusal(cache, firmware)) is not None:
+            action |= {"action": "blocked", "reason": cached}
         else:
             source = cache / firmware.id / firmware.version / firmware.source.asset
             action |= {

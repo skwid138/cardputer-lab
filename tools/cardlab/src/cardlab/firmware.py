@@ -92,29 +92,59 @@ def cache_path(cache: Path, firmware: Firmware) -> Path:
     return cache / firmware.id / firmware.version / firmware.source.asset
 
 
-def file_digest(path: Path) -> tuple[int, str]:
-    digest = hashlib.sha256()
-    size = 0
+def integrity_problems(blob: bytes) -> list[str]:
+    """Why a firmware file is not a sound image, whatever its digest: empty when it is.
+
+    A pinned digest proves only that the bytes are the ones pinned, and a release can be
+    broken. The app Launcher would install (the whole file when it is app-only) must pass its
+    checksum, and its appended SHA-256 when the image has one.
+    """
+    try:
+        offset = launcher.install_plan(blob).app_offset
+    except launcher.LauncherError as error:
+        return [f"no app image to check: {error}"]
+    try:
+        image = parse_esp_image(blob[offset:])
+    except AppImageError as error:
+        return [f"app image at {_hex(offset)}: {error}"]
+    problems = []
+    if not image.checksum_valid:
+        problems.append("app checksum is invalid")
+    if image.sha256_valid is False:
+        problems.append("app's appended SHA-256 is invalid")
+    return problems
+
+
+def _accept(firmware: Firmware, blob: bytes) -> tuple[str, str]:
+    """verified, mismatch (not the pinned bytes) or invalid (pinned bytes, not a sound image)."""
+    pinned = (firmware.source.size, firmware.source.sha256)
+    if (len(blob), hashlib.sha256(blob).hexdigest()) != pinned:
+        return "mismatch", ""
+    problems = integrity_problems(blob)
+    return ("invalid", "; ".join(problems)) if problems else ("verified", "")
+
+
+def read_cached(cache: Path, firmware: Firmware) -> tuple[str, bytes | None, str]:
+    """(state, the verified bytes or None, detail) for one entry's cached artifact.
+
+    The state is missing, verified, mismatch (anything present that is not exactly the pinned
+    file) or invalid (the pinned bytes, but not a sound image). Bytes come back only when
+    verified, so callers use exactly the bytes that were checked.
+    """
+    path = cache_path(cache, firmware)
+    if not path.exists() and not path.is_symlink():
+        return "missing", None, ""
+    if path.is_symlink() or not path.is_file():
+        return "mismatch", None, ""
     with path.open("rb") as handle:
-        while chunk := handle.read(_CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-    return size, digest.hexdigest()
+        blob = handle.read(firmware.source.size + 1)  # one byte more shows a longer file
+    state, detail = _accept(firmware, blob)
+    return state, (blob if state == "verified" else None), detail
 
 
 def cache_state(cache: Path, firmware: Firmware) -> str:
-    """missing, verified, or mismatch (anything present that is not exactly the pinned file)."""
-    path = cache_path(cache, firmware)
-    if not path.exists() and not path.is_symlink():
-        return "missing"
-    if path.is_symlink() or not path.is_file():
-        return "mismatch"
-    size, digest = file_digest(path)
-    return (
-        "verified"
-        if (size, digest) == (firmware.source.size, firmware.source.sha256)
-        else "mismatch"
-    )
+    """missing, verified, mismatch or invalid: see :func:`read_cached`."""
+    return read_cached(cache, firmware)[0]
 
 
 # --- list ----------
@@ -173,8 +203,11 @@ def _hardware(firmware: Firmware) -> list[dict[str, Any]]:
 
 def list_firmware(manifest: Manifest, cache: Path, root: Path) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
+    invalid: list[str] = []
     for f in manifest.firmware:
-        state = cache_state(cache, f)
+        state, _, detail = read_cached(cache, f)
+        if state == "invalid":
+            invalid.append(f"{f.key} ({detail})")
         entries.append(
             {
                 "id": f.id,
@@ -206,15 +239,18 @@ def list_firmware(manifest: Manifest, cache: Path, root: Path) -> dict[str, Any]
     mismatched = [
         e["id"] + "@" + e["version"] for e in entries if e["cache"]["state"] == "mismatch"
     ]
+    checks = [
+        Check("cache_has_no_mismatched_artifacts", not mismatched, ", ".join(mismatched)),
+        # The pinned bytes, but not a sound image: the pin itself needs review.
+        Check("cache_has_no_invalid_artifacts", not invalid, ", ".join(invalid)),
+    ]
     return {
         "version": 1,
         "manifest": display_path(manifest.path, root),
         "layout": manifest.layout.name,
         "firmware": entries,
-        "checks": _checks(
-            [Check("cache_has_no_mismatched_artifacts", not mismatched, ", ".join(mismatched))]
-        ),
-        "passed": not mismatched,
+        "checks": _checks(checks),
+        "passed": all(c.passed for c in checks),
     }
 
 
@@ -350,7 +386,7 @@ def _artifact_checks(
     firmware: Firmware, cache: Path, checks: list[Check], notes: list[str], *, require: bool
 ) -> str:
     """Cross-check the declared install requirements against the cached release binary."""
-    state = cache_state(cache, firmware)
+    state, blob, problem = read_cached(cache, firmware)
     key = firmware.key
     if state == "missing" and require:
         checks.append(Check(f"{key}_artifact_verified", False, "not cached"))
@@ -361,10 +397,10 @@ def _artifact_checks(
             "cross-checked against the binary (run cardlab fw fetch)"
         )
         return state
-    checks.append(Check(f"{key}_artifact_verified", state == "verified", state))
-    if state != "verified" or firmware.install is None:
+    detail = f"{state}: {problem}" if problem else state
+    checks.append(Check(f"{key}_artifact_verified", state == "verified", detail))
+    if blob is None or firmware.install is None:
         return state
-    blob = cache_path(cache, firmware).read_bytes()
     differences = []
     try:
         plan = launcher.install_plan(blob)
@@ -396,11 +432,12 @@ def _artifact_checks(
 
 
 def _payload(firmware: Firmware, label: str, cache: Path) -> bool | None:
-    """Whether Launcher would copy the image's payload into ``label``; None if not cached."""
-    if cache_state(cache, firmware) != "verified":
+    """Whether Launcher would copy the image's payload into ``label``; None if not verified."""
+    _, blob, _ = read_cached(cache, firmware)
+    if blob is None:
         return None
     try:
-        plan = launcher.install_plan(cache_path(cache, firmware).read_bytes())
+        plan = launcher.install_plan(blob)
     except launcher.LauncherError:
         return None
     return any(d.payload for d in plan.data if d.label == label)
@@ -623,8 +660,9 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
     """Download to a temporary file beside ``destination``; keep it only if it verifies.
 
     Returns (state, detail): downloaded, digest-mismatch (the wrong bytes, or more than the
-    pinned size: a definite no) or download-failed (network, HTTP, a short transfer or a local
-    write error: worth retrying). Nothing but a verified file is ever left at ``destination``.
+    pinned size: a definite no), invalid (the pinned bytes, but not a sound image: a definite
+    no) or download-failed (network, HTTP, a short transfer or a local write error: worth
+    retrying). Nothing but a verified file is ever left at ``destination``.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(
@@ -633,23 +671,24 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
     temp_path = Path(temporary)
     expected = firmware.source.size
     try:
-        digest = hashlib.sha256()
-        received = 0
+        received = bytearray()
         request = urllib.request.Request(firmware.source.url, headers={"User-Agent": "cardlab"})
         with os.fdopen(handle, "wb") as out, opener(request, 60.0) as response:
             while chunk := response.read(_CHUNK):
-                received += len(chunk)
-                if received > expected:
+                if len(received) + len(chunk) > expected:
                     return "digest-mismatch", f"larger than the pinned {expected} bytes"
-                digest.update(chunk)
+                received += chunk
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
-        actual = digest.hexdigest()
-        if received < expected:
-            return "download-failed", f"short transfer: {received} of {expected} bytes"
-        if received != expected or actual != firmware.source.sha256:
-            return "digest-mismatch", f"got {received} bytes, sha256 {actual}"
+        if len(received) < expected:
+            return "download-failed", f"short transfer: {len(received)} of {expected} bytes"
+        state, problem = _accept(firmware, bytes(received))
+        if state == "mismatch":
+            actual = hashlib.sha256(received).hexdigest()
+            return "digest-mismatch", f"got {len(received)} bytes, sha256 {actual}"
+        if state == "invalid":
+            return "invalid", f"the pinned bytes, but {problem}; not cached (review the pin)"
         temp_path.chmod(0o644)
         os.replace(temp_path, destination)
         return "downloaded", ""
@@ -698,10 +737,12 @@ def fetch(
     notes = [ADMISSION]
     for firmware in selected:
         destination = cache_path(cache, firmware)
-        state = cache_state(cache, firmware)
+        state, _, problem = read_cached(cache, firmware)
         detail = ""
         if state == "mismatch":
             detail = "a different file is cached here; it was left untouched (remove it to refetch)"
+        elif state == "invalid":
+            detail = f"the cached file is the pinned bytes, but {problem}; left untouched"
         elif state == "missing":
             if dry_run:
                 state = "would-download"
@@ -751,7 +792,7 @@ def fetch(
     }
     if states <= good:
         return report, EXIT_OK
-    # A wrong file is a definite "no"; a network failure is worth retrying.
-    if states & {"mismatch", "digest-mismatch"}:
+    # A wrong or broken file is a definite "no"; a network failure is worth retrying.
+    if states & {"mismatch", "digest-mismatch", "invalid"}:
         return report, EXIT_FAILED
     return report, EXIT_UPSTREAM

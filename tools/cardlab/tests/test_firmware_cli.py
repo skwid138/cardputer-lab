@@ -21,6 +21,7 @@ from firmware_builders import (
     app_blob,
     entry,
     http_server,
+    malformed_app,
     manifest,
     merged_blob,
     sha256,
@@ -39,13 +40,13 @@ def checks(report: dict[str, Any]) -> dict[str, bool]:
     return {c["name"]: c["passed"] for c in report["checks"]}
 
 
-def bit_pirate_like(**kwargs: Any) -> dict[str, Any]:
+def bit_pirate_like(blob: bytes | None = None, **kwargs: Any) -> dict[str, Any]:
     defaults: dict[str, Any] = {
         "app_slot": 0x3E0000,
         "data": SPIFFS_DATA,
         "mounts": LITTLEFS_BY_LABEL,
     }
-    return entry("guest", merged_blob(), **(defaults | kwargs))
+    return entry("guest", blob or merged_blob(), **(defaults | kwargs))
 
 
 def setup(tmp_path: Path, guests: list[dict[str, Any]], **kwargs: Any) -> Path:
@@ -344,6 +345,55 @@ def test_list_fails_on_a_mismatched_cached_artifact(
     assert code == 1
     assert report["firmware"][2]["cache"]["state"] == "mismatch"
     assert "FAIL cache_has_no_mismatched_artifacts: guest@v1.0" in err
+
+
+def cache_file(tmp_path: Path, blob: bytes, ident: str = "guest") -> Path:
+    cached = tmp_path / "cache" / ident / "v1.0" / f"{ident}.bin"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(blob)
+    return cached
+
+
+@pytest.mark.parametrize(
+    ("part", "problem"),
+    [("checksum", "app checksum is invalid"), ("sha256", "app's appended SHA-256 is invalid")],
+)
+def test_a_malformed_artifact_is_never_verified_even_when_its_digest_is_pinned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], part: str, problem: str
+) -> None:
+    """R45.1: the pinned size and SHA-256 match, but the app image itself is broken."""
+    blob = merged_blob(app=malformed_app(part))
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "invalid"
+    assert checks(report) == {
+        "cache_has_no_mismatched_artifacts": True,
+        "cache_has_no_invalid_artifacts": False,
+    }
+    assert f"FAIL cache_has_no_invalid_artifacts: guest@v1.0 ({problem})" in err
+    code, report, _ = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    failed = {name for name, passed in checks(report).items() if not passed}
+    assert failed == {"guest@v1.0_artifact_verified"}
+    assert report["firmware"][1]["artifact"] == "invalid"
+
+
+def test_an_app_without_an_appended_hash_can_be_verified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The SHA-256 is checked only when the image says one is appended."""
+    blob = merged_blob(app=app_blob(hash_appended=False))
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 0, err
+    assert report["firmware"][2]["cache"]["state"] == "verified"
 
 
 # --- inspect ----------
@@ -905,6 +955,22 @@ def test_fetch_fails_closed_on_digest_mismatch(
     assert report["artifacts"][0]["state"] == "digest-mismatch"
     assert detail in report["artifacts"][0]["detail"]
     assert leftovers(tmp_path) == []  # nothing kept, not even a partial file
+
+
+def test_fetch_never_caches_a_malformed_download_even_when_its_digest_is_pinned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.1: the right bytes, by the pin, but a broken app image: a definite no, nothing kept."""
+    blob = merged_blob(app=malformed_app("checksum"))
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code, report, err = fetch(capsys, path, "guest")
+    assert code == 1
+    artifact = report["artifacts"][0]
+    assert artifact["state"] == "invalid"
+    assert "app checksum is invalid" in artifact["detail"]
+    assert "INVALID cache/guest/v1.0/guest.bin" in err
+    assert leftovers(tmp_path) == []
 
 
 def test_fetch_treats_short_or_broken_transfers_as_retryable(
