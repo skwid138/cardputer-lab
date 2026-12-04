@@ -8,7 +8,7 @@ The MeshCore builds for the disposable hardware session: the stock control, the 
   - **C1:** lightweight recipe-based integration builds from clean upstream mirrors, ordered independent contribution patches, pinned inputs and verified source trees.
   - **C2:** local builds; the artifacts are retained privately (git-ignored). No binary is in Git. Durable snapshots or tracked conflict resolutions only where work would otherwise be unreproducible.
   - **C3:** deterministic lab versions, `0.5.0-lab.1+<short recipe digest>`. Interoperability-sensitive protocol identifiers are preserved; provenance records the full recipe digest.
-- **Not a release.** C4–C10 (fork CI, upstream work and the rest) are undecided and not prerequisites for these builds.
+- **Not a release.** C4–C10 were approved on 2026-12-03. C4 is centralized build-only CI in cardputer-lab on Linux and macOS runners, using the shared recipes, with no workflows on upstream-facing branches. Running this suite in CI is deferred to C4. None of C4–C10 is a prerequisite for these builds.
 
 ## Hardware candidates: versioned recipe builds (built 2026-12-03)
 
@@ -29,13 +29,20 @@ Slot: Launcher's `meshco` app partition, 0x170000 = 1,507,328 B.
 - **Slot capacity [V]** (cardlab `slot plan`, Launcher layout):
   - Target: 89,952 B free. The write erases 0x170000–0x2cafff, leaving 86,016 B of the slot unerased.
   - Fallback: 2,496 B free. Its erase range is the whole slot (0x170000–0x2dffff), so it fits, with no spare sector.
-- **Checked by the script on every recipe build [V]** ([Checks](#checks-on-a-recipe-build) below). The fork-clone check is the optional `--repo`; these builds used it.
-- **Revalidated with the strengthened checks (R61, 2026-12-03) [V]:** both retained artifacts pass every check below unchanged. Their recipes, digests, versions and bytes are unchanged.
+- **Checked by the script on every recipe build [V]** ([Checks](#checks-on-a-recipe-build) below). These builds used `--repo` for the commit checks. The in-build reconstruction (R61.7) was added afterwards; for these builds, the retained `--integrate` evidence below covers it.
+- **Derivation of each candidate's source (R61.7) [V].** Each retained build checked the recipe's commits (`--repo`) and verified that its source tar, `31c5de0b…` in its provenance, is tree `e34760b`. That the tree is derived from those commits and the resolution is established by retained reconstruction evidence, one run per recipe. It is kept privately with the revalidation evidence.
+  - **Target `0.5.0-lab.1+8f9fc03b`:** `--integrate` with `recipes/combined-opt.json` rebuilt `e34760b` from the three pinned commits and the tracked resolution (`d9c4166d…`). It wrote a tar byte-identical to the target's recorded source tar (`31c5de0b…`).
+  - **Fallback `0.5.0-lab.1+12750f77`:** the same with `recipes/combined.json` (same tree, resolution and tar).
+  - **Current script:** `--describe --repo` reports `"integration_verified": true` for both recipes.
+- **Revalidated with the strengthened checks (R61, 2026-12-03) [V]:** both retained artifacts pass every check below unchanged; the in-build reconstruction is covered by the evidence above. Their recipes, digests, versions and bytes are unchanged.
   - **Source:** `--integrate` rebuilt tree `e34760b` from the fork's three public commits and the tracked resolution. Its tar is byte-identical to the retained source tar (`31c5de0b…`).
-  - **Target:** the final script rebuilt it from that tar at two work paths, under the environment allowlist. `firmware.bin` and `firmware.elf` are byte-identical to the retained target, and every check passed: tooling, seeded copy and output binding.
+  - **Target:** two of the ten target builds counted below used the R61 review-fix script on the tree merged with `main`, under the environment allowlist. `firmware.bin` and `firmware.elf` are byte-identical to the retained target, and every check passed: tooling, seeded copy and output binding.
   - **Fallback:** rebuilt at its original work path, it is byte-identical to the retained fallback.
   - **Slot:** cardlab's `slot plan` (after #60) passes for both retained `firmware.bin` files.
-- **Reproducibility of the target [V]:** built from ten absolute work directories of six lengths (up to 57 characters apart), `firmware.bin` and `firmware.elf` are byte-identical. The last two builds used the final script on the tree merged with `main` (cardlab after #60). Scope and caveats are those of the earlier build 3 (below): only the tree path was varied, not the PlatformIO core path.
+- **Reproducibility [V]:**
+  - **Target:** built ten times, each from a different absolute work directory (six distinct path lengths, 129–186 characters), with four versions of the script. `firmware.bin` and `firmware.elf` are byte-identical in all ten.
+  - **Scope:** all ten used the same PlatformIO core path, so only the tree path was varied. The caveats of the earlier build 3 apply (below).
+  - **Fallback:** it is path-dependent. It was rebuilt three times at its original work path, byte-identical each time.
 - **The fallback has no prefix map** (no compiler changes, by B3), so its digests are specific to its build and core paths, like the earlier build 2. Rebuilt from a work directory of the same length but another name, it differed in exactly 64 bytes [V]. They are the embedded ELF SHA-256 (32 bytes at 0xb0) and the appended image SHA-256. Its size and code were unchanged. The table gives the retained build.
 - **The stock control is not rebuilt or stamped.** A `FW_VERSION` define would need no source patch, but a source build is not the release binary (build 1a below differs from it even without the define). So the control stays the unmodified release asset, the binary of record. It identifies itself as `v0.5.0`, distinct from both lab versions.
 - **Validate the versioned binaries, not the earlier unversioned ones.** On the device, Settings → Firmware shows `v0.5.0-lab.1+8f9fc03b` (target) or `v0.5.0-lab.1+12750f77` (fallback), and the serial boot line prints `MeshCore Cardputer v<version>, boot ok` [HW]. Give #48's `fgate` this exact `firmware.bin`; its read-only `fcheck` then confirms the slot holds exactly that artifact.
@@ -82,7 +89,12 @@ A recipe is one JSON file in [`recipes/`](recipes/). It describes one build comp
 
 ### Checks on a recipe build
 
-A recipe build that passes every check is a deployment candidate (`"deployment_candidate": true`), but only with `--repo`, which verifies the recipe's commits. Without `--repo` the build still runs and records `false`, with a warning.
+A recipe build that passes every check is a deployment candidate (`"deployment_candidate": true`) only with `--repo`, which adds two verification levels:
+
+- **Commits (`inputs_verified`):** the recipe's commits exist with their trees and ancestry.
+- **Reconstruction (`integration_verified`, R61.7):** before the build, merging those commits with the tracked resolution gives the recipe's tree, as `--integrate` does. The build then checks that its tar is that tree, so its source is derived from those commits.
+
+Without `--repo` the build is only tree-verified: it runs and records `false`, with a warning. **Deployment workflow:** write only an artifact whose provenance says `"deployment_candidate": true`.
 
 A failure stops the build. A failure after the build leaves no images in `--out`, and never a `SHA256SUMS`: images are checked in the build directory before they are copied.
 
@@ -98,7 +110,7 @@ A failure stops the build. A failure after the build leaves no images in `--out`
    - the tooling: the script, `synthetic-prewrite.py`, the manifest and cardlab's source.
 
    If an original path changed during the build, the script warns and records `origin_unchanged: false`; the build is still the snapshot's.
-2. **Source:** the tar is the recipe's git tree, with no `.git` entries. It contains only regular files and directories, so no symlink can lead to content the tree id doesn't cover; the MeshCore tree has none. With `--repo`, the base and patch commits have the recipe's trees, each patch descends from the base, and neither contains the other.
+2. **Source:** the tar is the recipe's git tree, with no `.git` entries. It contains only regular files and directories, so no symlink can lead to content the tree id doesn't cover; the MeshCore tree has none. With `--repo`, the base and patch commits have the recipe's trees, each patch descends from the base, and neither contains the other. The recipe's tree is also reconstructed from them and the tracked resolution (R61.7).
 3. **Pins:** PlatformIO Core, the platform, every pinned package's `package.json`, and the seeded libraries' entry types and manifest digest. The seeded copy the build consumes must have the same digest.
 4. **Environment:** every `pio` call gets an allowlisted environment and nothing else the caller exported:
    - `PATH`, `HOME`, `TMPDIR` and the locale variables;
@@ -120,7 +132,9 @@ A failure stops the build. A failure after the build leaves no images in `--out`
 The libraries come from the lab's own cache, which is trusted. The checks only make the digest's scope exact:
 
 - **Manifest digest:** `find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256`, run in the seed directory. It establishes the relative path and the contents of every regular file, except macOS `.DS_Store` files.
-- **Refused entries:** a symlink, FIFO, socket or device anywhere in the seed fails the build (exit 3) before anything is created. None of those can reach the build uncovered.
+- **Refused entries:** a symlink, FIFO, socket or device is refused in two places, so none can reach the build uncovered:
+  - in the cached seed: exit 3, before anything is created;
+  - in the seeded copy the build consumes, before and after compilation (R61.8): exit 1. The regular-file digest alone cannot see a new symlink.
 - **Not covered:** file modes, timestamps, ownership, extended attributes and empty directories. They don't change this build [I]:
   - GCC and SCons read contents;
   - each build starts with an empty build directory;
@@ -265,7 +279,7 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
 - **Expected:**
   - `--describe` prints the digest and version in the tables above, with `"inputs_verified": true`.
   - `--integrate` prints `"tar_sha256": "31c5de0b…"`.
-  - The target's digests match the table from other tree paths with the same PlatformIO core path [V for the six paths tried]. The fallback's match in size only, except at its original path.
+  - The target's digests match the table from other tree paths with the same PlatformIO core path [V for the ten paths tried]. The fallback's match in size only, except at its original path.
 - **Outputs (recipe mode):** the images, the map and the log, plus:
   - `recipe.json` and `source.tar`, the input snapshots the build consumed;
   - `recipe.canonical.json`, whose SHA-256 is the recipe digest;
@@ -274,7 +288,7 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
   - `SHA256SUMS` over all of them.
 - `--repo` and `--integrate` only read the clone (`cat-file`, `rev-parse`, `merge-base`, and objects through alternates).
 - **The app description cardlab reports is the framework's** (`arduino-lib-builder`, `esp-idf: v4.4.7 38eeba213a`), not the lab version [V]. The lab version is in the splash string.
-- **Tests:** `bats research/meshcore-builds/tests` (61 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`, and git ≥ 2.45). CI doesn't run them. They cover:
+- **Tests:** `bats research/meshcore-builds/tests` (66 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`, and git ≥ 2.45). CI does not run them yet; that is deferred to C4. They cover:
   - argument and recipe validation, digest properties, and input checks against a fixture repository;
   - integration from a fixture repository, clean and with a tracked resolution. They check the clone is untouched and every refusal: unlisted conflicts, listed non-conflicts, a missing resolution, one touching other files, one giving another tree, and one for a recipe without conflicts;
   - recipe builds against a fake cache. Its `pio` ([`tests/fixtures/pio`](tests/fixtures/pio)) writes a structurally valid ESP32-S3 app made with cardlab's own test builders ([`tests/fixtures/make-app-image.py`](tests/fixtures/make-app-image.py)), and the log lines the script checks;
@@ -290,6 +304,8 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
     - a hostile git configuration (a `tar.umask`, autocrlf, and an attributes file with a clean filter);
     - git older than 2.45;
     - deployment-candidate status without `--repo`;
+    - the in-build reconstruction: with a resolution, refusing a tree the commits do not produce, and refusing a wrong resolution;
+    - a symlink in the seeded copy before and after compilation;
   - reproducibility: the stub, like the compiler, keeps the build path unless a prefix map maps it. So the second-directory comparison can see a path leak, and the test shows it does without the map;
   - legacy mode's labelling and snapshot.
 - **Targeted mutation checks (2026-12-03):** each guarded condition was broken in turn in a scratch copy.
@@ -297,7 +313,9 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
     - **Correction:** the independent review later showed the stamp-presence guard still survived. The test's knob also tripped the stock-splash check, and the test matched only "version". The knob now embeds an unrelated version, the test matches the guard's own message, and the mutant is killed.
   - **R61 pass (25 guards):** snapshots, origin flags, tree after the build, seed entries, log coverage, cardlab verdict, essential pins, every integration rule and the legacy label. Two gaps were closed: the unpack must use the snapshot, and the unlisted-conflict message.
   - **Review-fix pass (15 guards):** tooling hashes, the seeded copy before and after the build, the plan binding, the output re-hash, the environment allowlist, the `PACKAGES:` block, the source tree's entry types, physical paths, the `--repo` rule for candidates, the git scrubbing, the git version check, and the stamp. A test fails for each, after one more test was added (an image changed after cardlab checked it).
+  - **R61.7/R61.8 pass (5 guards):** the in-build reconstruction, the copy's entry types before and after compilation, and `--integrate`'s optional tar. A test fails for each, after one test was fixed: its "pio never ran" assertion had been vacuous.
   - **Equivalent mutants (defence in depth, documented):**
+    - the candidate rule's check of `integration_verified`: with `--repo` the reconstruction always runs or the build stops, so commits verified implies reconstruction verified;
     - `synthetic-prewrite.py`'s read-back comparison: the encoder always reproduces the layout;
     - the explicit `tar.umask`: once the config scrubbing is in place, no configuration source is left that could set it.
 
