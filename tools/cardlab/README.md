@@ -56,6 +56,20 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     ```sh
     uv run cardlab image compare BEFORE_LAUNCH AFTER_LAUNCH --resident mcdata --guest spiffs --expect-boot-b bitpir
     ```
+- **`image compare-unallocated OLDER NEWER`** checks the flash `image compare` doesn't cover: every byte outside the bootloader and table area (0x0–0x8FFF) and outside every partition, including the free tail after the last partition (review finding R59.5, [#5](https://github.com/skwid138/cardputer-lab/issues/5)). It is a separate command so that `compare`'s checks, report and exit status stay exactly as they are.
+  - It passes only when:
+    - both reads are complete 8 MiB images with valid, **byte-identical** partition tables (`same_size`, `a_partition_table_valid`, `b_partition_table_valid`, `same_layout`). Reads of different layouts are not compared;
+    - every unallocated byte is unchanged from `OLDER` (`unallocated_unchanged`), except inside an **`--expect-erased OFFSET:LENGTH`** range;
+    - inside such a range, every unallocated byte of `NEWER` is `0xFF`, whatever `OLDER` held (`expected_ranges_erased`), and each range covers some unallocated flash (`expected_ranges_cover_unallocated`), since one that covers none was stated for another layout.
+  - `--expect-erased` is repeatable; ranges must be 4 KiB aligned, inside the 8 MiB flash and clear of 0x0–0x8FFF. Partition bytes inside a range (such as a guest's partition) are not judged here: `compare` and `verify` judge them.
+  - **The one expected change is the sanitation erase** (owner decision B6, [#50](https://github.com/skwid138/cardputer-lab/issues/50)): on the Launcher layout, `0x730000:0xd0000` (the guest's `spiffs`, the free space and the old core dump's place). Afterwards the free tail must stay `0xFF`, so later checkpoints pass the same range:
+
+    ```sh
+    uv run cardlab image compare-unallocated PRE_ERASE POST_ERASE --expect-erased 0x730000:0xd0000
+    uv run cardlab image compare-unallocated POST_ERASE LATER --expect-erased 0x730000:0xd0000
+    ```
+
+  - **The report is allow-listed:** per range `offset`, `end`, `length`, `expect` (`unchanged` or `erased`), `equal`, `differing_sectors` and whether it is all `0xFF` in each read (`a_erased`, `b_erased`); `unallocated` (range and byte counts); `expect_erased` (each range with the unallocated bytes it covers); and the reads' sizes. Never contents or digests.
 
 ### Migration commands
 

@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import image, library_cli, slot, spiffsgen, transplant
+from cardlab import image, library_cli, slot, spiffsgen, transplant, unallocated
 from cardlab.partitions import PartitionTableError
 
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
@@ -67,6 +67,20 @@ def _size(value: str) -> int:
     if size <= 0:
         raise argparse.ArgumentTypeError("size must be positive")
     return size
+
+
+def _expected_range(value: str) -> tuple[int, int]:
+    offset_text, colon, length_text = value.partition(":")
+    try:
+        offset, length = int(offset_text, 0), int(length_text, 0)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected OFFSET:LENGTH, e.g. 0x730000:0xd0000") from error
+    if not colon:
+        raise argparse.ArgumentTypeError("expected OFFSET:LENGTH, e.g. 0x730000:0xd0000")
+    problem = unallocated.check_expected_range(offset, length)
+    if problem:
+        raise argparse.ArgumentTypeError(problem)
+    return offset, length
 
 
 def _command(
@@ -264,6 +278,31 @@ def _parser() -> argparse.ArgumentParser:
             "the OTA app partition (e.g. bitpir) that the second read's otadata must select, "
             "for reads around a launch in Launcher; replaces boot_slot_identical with "
             "b_boots_expected_app, and every other check stays (needs --resident)"
+        ),
+    )
+
+    free = _command(
+        commands,
+        "compare-unallocated",
+        "compare the unallocated flash of two reads of one layout",
+        "Passes only when OLDER and NEWER are complete 8 MiB reads with valid, byte-identical "
+        "partition tables, every byte outside the bootloader and table area and outside every "
+        "partition is unchanged, except inside an --expect-erased range, where NEWER must "
+        "hold 0xFF, and each --expect-erased range covers some unallocated flash. Partition "
+        "bytes are image compare's to judge. Reports offsets, lengths, sector counts and "
+        "whether ranges are all 0xFF, never contents.",
+    )
+    free.add_argument("older", type=Path, help="the earlier full read")
+    free.add_argument("newer", type=Path, help="the later full read of the same layout")
+    free.add_argument(
+        "--expect-erased",
+        type=_expected_range,
+        action="append",
+        default=[],
+        metavar="OFFSET:LENGTH",
+        help=(
+            "a range whose unallocated bytes NEWER must hold as 0xFF, e.g. the sanitation "
+            "erase 0x730000:0xd0000 (4 KiB aligned; repeatable)"
         ),
     )
 
@@ -499,6 +538,10 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 )
             return image.compare(
                 _read(args.first), _read(args.second), context, expect_boot_b=args.expect_boot_b
+            )
+        case ("image", "compare-unallocated"):
+            return unallocated.compare_unallocated(
+                _read(args.older), _read(args.newer), args.expect_erased
             )
         case ("image", "extract-spiffs"):
             try:
