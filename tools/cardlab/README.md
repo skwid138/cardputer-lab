@@ -183,7 +183,7 @@ uv run cardlab fw check bruce --resident-label spiffs
     - The pinned bytes that aren't a sound image are deleted too, as `invalid` (exit 1): fetching again brings the same bytes.
     - A network or HTTP error, a short transfer, a dropped connection or a local write error deletes the partial file and exits 5 (worth retrying).
   - Redirects are followed, but never from https to plain http (except to a loopback host).
-  - A cached file is verified, never overwritten; a mismatched or invalid one is left for you to inspect. `--dry-run` downloads nothing.
+  - A cached file is verified, never overwritten; a mismatched or invalid one is left for you to inspect. That holds for a file that appears while the download runs, too: a verified download is published with a hard link, which never replaces an existing name, and the file that got there first is judged like any cached file. The cache must therefore be on a filesystem with hard links. `--dry-run` downloads nothing.
 - **`fw inspect FILE...`** reads bytes only and reports:
   - merged or app-only, the embedded partition table, chip and app description;
   - what Launcher 3.0.0 would install: app size and slot, data partitions with their sizes, payload copies, and apps a multi-app image would drop;

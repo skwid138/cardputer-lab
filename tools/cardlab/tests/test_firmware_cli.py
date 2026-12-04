@@ -1085,6 +1085,44 @@ def test_fetch_never_overwrites_a_mismatched_cached_file(
     assert cached.read_bytes() == b"someone else's file"
 
 
+@pytest.mark.parametrize(
+    ("appears", "state", "code"),
+    [
+        (b"someone else's file", "mismatch", 1),
+        (None, "verified", 0),  # another fetch published the pinned file first
+    ],
+)
+def test_fetch_never_overwrites_a_file_that_appears_during_the_download(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    appears: bytes | None,
+    state: str,
+    code: int,
+) -> None:
+    """R45.4: the destination was free when checked, but is taken before publication."""
+    from cardlab import firmware
+
+    blob = merged_blob()
+    cached = tmp_path / "cache" / "guest" / "v1.0" / "guest.bin"
+    content = appears if appears is not None else blob
+
+    class Racing(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            if not cached.exists():
+                cached.write_bytes(content)  # arrives after the check, before publication
+            return super().read(size)
+
+    monkeypatch.setattr(firmware, "_open", lambda request, timeout: Racing(blob))
+    path = fetch_setup(tmp_path, "https://example.invalid", blob)
+    code_, report, err = fetch(capsys, path, "guest")
+    artifact = report["artifacts"][0]
+    assert (code_, artifact["state"]) == (code, state), err
+    assert "appeared during the download" in artifact["detail"]
+    assert cached.read_bytes() == content
+    assert leftovers(tmp_path) == ["guest/v1.0/guest.bin"]
+
+
 def test_a_symlink_in_the_cache_is_never_trusted(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -745,9 +745,10 @@ def _download(firmware: Firmware, cache: Path, opener: Opener) -> tuple[str, str
 
     Returns (state, detail): downloaded, digest-mismatch (the wrong bytes, or more than the
     pinned size: a definite no), invalid (the pinned bytes, but not a sound image: a definite
-    no), mismatch (a symlink or file where a cache directory must be: nothing is written) or
+    no), mismatch (a symlink or file where a cache directory must be: nothing is written),
+    taken (a file appeared at the artifact's path during the download: left untouched) or
     download-failed (network, HTTP, a short transfer or a local write error: worth retrying).
-    Nothing but a verified file is ever left at the artifact's path.
+    Nothing but a verified file is ever published, and nothing is ever overwritten.
     """
     try:
         with _artifact_directory(cache, firmware, create=True) as directory:
@@ -785,7 +786,12 @@ def _download_into(directory: int, firmware: Firmware, opener: Opener) -> tuple[
             return "digest-mismatch", f"got {len(received)} bytes, sha256 {actual}"
         if state == "invalid":
             return "invalid", f"the pinned bytes, but {problem}; not cached (review the pin)"
-        os.replace(temporary, asset, src_dir_fd=directory, dst_dir_fd=directory)
+        try:
+            # link() never replaces an existing name, unlike rename(): a file that appeared
+            # since the cache was checked is left as it is.
+            os.link(temporary, asset, src_dir_fd=directory, dst_dir_fd=directory)
+        except FileExistsError:
+            return "taken", ""
         os.fsync(directory)
         return "downloaded", ""
     except urllib.error.URLError as error:
@@ -796,6 +802,15 @@ def _download_into(directory: int, firmware: Firmware, opener: Opener) -> tuple[
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temporary, dir_fd=directory)
+
+
+def _taken(cache: Path, firmware: Firmware) -> tuple[str, str]:
+    """What took the artifact's path during the download, judged like any cached file."""
+    state, _, problem = read_cached(cache, firmware)
+    if state == "verified":
+        return state, "the pinned file appeared during the download; the download was discarded"
+    detail = "a file appeared during the download and was left untouched"
+    return state, f"{detail} ({problem})" if problem else detail
 
 
 def default_fetch(manifest: Manifest) -> tuple[list[Firmware], list[Firmware]]:
@@ -848,6 +863,8 @@ def fetch(
                 state = "would-download"
             else:
                 state, detail = _download(firmware, cache, opener or _open)
+                if state == "taken":
+                    state, detail = _taken(cache, firmware)
         admitted = daily_use_library(manifest, firmware)
         if admitted is False:
             notes.append(_not_admitted_note(firmware) + "; a download is for research only")
