@@ -266,7 +266,9 @@ def test_status_matches_paths_case_insensitively_like_fat(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = card(tmp_path, library=False)
-    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    # One spelling of /firmware: firmware/ beside FIRMWARE/ would be an ambiguous directory
+    # on a case-sensitive filesystem (R46.1), which this test is not about.
+    put(root, "FIRMWARE/meshcore/v1.0/meshcore.bin", RESIDENT)
     put(root, "FIRMWARE/Guest/V1.0/GUEST.BIN", GUEST)
     code, report, err = sd(capsys, repo, "status", str(root))
     guest = next(e for e in report["library"] if e["id"] == "guest")
