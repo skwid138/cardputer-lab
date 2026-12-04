@@ -54,7 +54,10 @@ JSON
   esp() {
     echo "esp $*" >>"$CALLS"
     case "$1" in
-      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
+      read-mac)
+        [ -z "${ESP_READ_MAC_HOOK-}" ] || eval "$ESP_READ_MAC_HOOK"
+        printf '%s\n' "$ESP_READ_MAC_OUT"
+        ;;
       get-security-info) printf '%s\n' "${ESP_SECURITY_OUT-$SECURITY_DISABLED}" ;;
       verify-flash)
         [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
@@ -184,7 +187,7 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
 @test "egate: every rollback condition of rgate still blocks the erase" {
   local case
   for case in no-mac-record short-read no-session other-source stale-phase other-device \
-    security-on read-mismatch backup-fails image-changes; do
+    security-on read-mismatch backup-fails image-changes session-record-changes mac-record-swapped; do
     rm -rf "$BATS_TEST_TMPDIR/saved" && cp -R "$BK" "$BATS_TEST_TMPDIR/saved"
     (
       case "$case" in
@@ -198,6 +201,8 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
         read-mismatch) ESP_VERIFY_RC=1 ;;
         backup-fails) CARDLAB_VERIFY_RC=1 ;;
         image-changes) ESP_VERIFY_HOOK='printf x | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null' ;;
+        session-record-changes) ESP_VERIFY_HOOK='jq -c ".created_utc = \"20261204T000000Z\"" "$P/session-now.json" >"$P/s.tmp" && mv "$P/s.tmp" "$P/session-now.json"' ;;
+        mac-record-swapped) ESP_READ_MAC_HOOK='printf "%s\n" "$OTHER_MAC" >"$B/mac.txt"' && ESP_READ_MAC_OUT="MAC:                $OTHER_MAC" ;;
       esac
       # errexit does not apply inside a subshell tested with ||: every check exits itself.
       : >"$CALLS"
@@ -245,6 +250,30 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
     refute_erased
     refute_range
   done
+}
+
+@test "egate: a plan file rewritten with the same meaning during the device checks blocks the erase" {
+  plan_json | jq -c '.note = "rewritten"' >"$BATS_TEST_TMPDIR/rewritten.json"
+  ESP_VERIFY_HOOK='cp "$BATS_TEST_TMPDIR/rewritten.json" "$P/erase-plan.json"'
+  run erase
+  [ "$status" -ne 0 ]
+  has "the pre-erase read or the plan changed after the plan; nothing was written"
+  refute_erased
+  refute_range
+}
+
+@test "egate leaves no captured session values behind in the caller's shell" {
+  egate >/dev/null
+  [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]
+}
+
+@test "echeck: a plan file changed after egate passed fails the check" {
+  after_erase
+  jq -c '.note = "edited"' "$P/erase-plan.json" >"$P/plan.tmp" && mv "$P/plan.tmp" "$P/erase-plan.json"
+  run echeck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  has "not the plan egate passed"
+  ! grep -q 'verify-erase' "$CALLS"
 }
 
 @test "egate: an earlier run's range never outlives a later failing run" {
@@ -299,8 +328,8 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
   [ "$status" -eq 0 ]
   kept="$(ls -d "$P/gate-history/"*-before-egate)"
   cmp -s "$BATS_TEST_TMPDIR/first-plan.json" "$kept/erase-plan.json"
-  for f in erase-offset.txt erase-length.txt erase-plan.log session-now.json mac-now.txt \
-    backup-verify.json verify-current.log security-now.txt; do
+  for f in erase-offset.txt erase-length.txt erase-plan.sha256 erase-plan.log session-now.json \
+    mac-now.txt backup-verify.json verify-current.log security-now.txt; do
     [ -e "$kept/$f" ] || { echo "not kept: $f" >&2; return 1; }
   done
   grep -q '"run":2' "$P/erase-plan.json"

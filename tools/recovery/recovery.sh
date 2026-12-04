@@ -588,11 +588,11 @@ fcheck() {
   echo "FCHECK-OK $SLOT holds the artifact; every other byte is unchanged"
 }
 
-# _egate_plan_holds: $P/erase-plan.json passed, is for the session's image and for the
-# pre-erase read as it is now, and is exactly one range: ERASEOFF, ERASELEN.
+# _egate_plan_holds: $P/erase-plan.json passed, is for the session's image (the digest egate
+# loaded from the recorded session) and for the pre-erase read as it is now, and is exactly
+# one range: ERASEOFF, ERASELEN.
 _egate_plan_holds() {
-  jq -e --arg off "$ERASEOFF" --arg len "$ERASELEN" \
-    --arg sha "$(jq -r .image_sha256 "$P/session-now.json")" \
+  jq -e --arg off "$ERASEOFF" --arg len "$ERASELEN" --arg sha "$_rs_sha256" \
     --arg pre "$(_sha256_of "$P/flash-current.bin")" '
       .passed == true and .source.sha256 == $sha and .preerase.sha256 == $pre
       and (.erase.ranges | length) == 1
@@ -615,9 +615,9 @@ _egate_plan_holds() {
 # read): 4 KiB aligned, clear of the bootloader, the table and every retained partition, still
 # holding nothing but the source's bytes (or those bytes partly erased), and the guest holds
 # no filesystem yet. The plan must be exactly one range, equal to ERASEOFF and ERASELEN, and
-# for the bound image and this pre-erase read. After the device checks the whole plan is
-# proven again against the files as they are then, and ERASEOFF and ERASELEN themselves are
-# recorded.
+# for the bound image and this pre-erase read. After the device checks the plan must be the
+# same file (same SHA-256) and is proven again against the files as they are then; its
+# digest (erase-plan.sha256), ERASEOFF and ERASELEN themselves are then recorded.
 # Nothing is in $P/erase-offset.txt or $P/erase-length.txt before that. The erase is:
 #   egate && esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")"
 # Never erase-flash, never --force. Then, before any boot and without resetting the device:
@@ -626,11 +626,12 @@ _egate_plan_holds() {
 egate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" \
     "${GUEST:?}" "${GUESTSIZE:?}" "${ERASEOFF:?}" "${ERASELEN:?}"
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 plan_sha256
   # As with fgate's offset: only this run's range may ever reach an erase.
   if ! _keep_earlier egate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     backup-verify.json backup-verify.log session-now.json erase-plan.json erase-plan.log \
-    erase-offset.txt erase-length.txt erase-check.json erase-check.log; then
-    rm -f "$P/erase-offset.txt" "$P/erase-length.txt"
+    erase-plan.sha256 erase-offset.txt erase-length.txt erase-check.json erase-check.log; then
+    rm -f "$P/erase-offset.txt" "$P/erase-length.txt" "$P/erase-plan.sha256"
     return 1
   fi
   _rollback_offline egate || return 1
@@ -644,16 +645,20 @@ egate() {
     echo "egate: the plan is not exactly one range at ERASEOFF of ERASELEN bytes (write them as cardlab does, e.g. 0x730000 and 0xd0000); see $P/erase-plan.json" >&2
     return 1
   fi
+  plan_sha256="$(_sha256_of "$P/erase-plan.json")"
   _rollback_device egate || return 1
-  # The plan file is read again, minutes later: prove all of it again against the files as
-  # they are now, then record ERASEOFF and ERASELEN, which it has just been proven to hold.
-  if ! _egate_plan_holds; then
+  # The plan file is read again, minutes later: it must be the very file proven above (same
+  # SHA-256), and all of it is proven again against the files as they are now. Then its
+  # digest, ERASEOFF and ERASELEN, which it has just been proven to hold, are recorded.
+  if [ -z "$plan_sha256" ] || [ "$(_sha256_of "$P/erase-plan.json")" != "$plan_sha256" ] ||
+    ! _egate_plan_holds; then
     echo "egate: the pre-erase read or the plan changed after the plan; nothing was written" >&2
     return 1
   fi
-  if ! printf '%s\n' "$ERASEOFF" >"$P/erase-offset.txt" ||
+  if ! printf '%s\n' "$plan_sha256" >"$P/erase-plan.sha256" ||
+    ! printf '%s\n' "$ERASEOFF" >"$P/erase-offset.txt" ||
     ! printf '%s\n' "$ERASELEN" >"$P/erase-length.txt"; then
-    rm -f "$P/erase-offset.txt" "$P/erase-length.txt"
+    rm -f "$P/erase-offset.txt" "$P/erase-length.txt" "$P/erase-plan.sha256"
     return 1
   fi
   echo "egate: erasing $(jq -r '.erase.ranges[0] | "\(.offset)-\(.last) (\(.length) bytes)"' "$P/erase-plan.json"): $(jq -r '[.reclaimed[] | "\(.source) to \(.destination)"] | join(", ")' "$P/erase-plan.json")"
@@ -663,8 +668,9 @@ egate() {
 # echeck POSTREAD: the read-only check after an egate erase, before anything boots. POSTREAD
 # is a new full read taken after the erase (newer than egate's range record, not the
 # pre-erase read itself) and confirmed with verify-flash. Uses egate's variables. Passes only
-# when the pre-erase read egate planned on is unchanged, the check covers the very range egate
-# planned and recorded, that range is all 0xFF, and every other byte is unchanged.
+# when the plan is the file egate passed (erase-plan.sha256), the pre-erase read egate planned
+# on is unchanged, the check covers the very range egate planned and recorded, that range is
+# all 0xFF, and every other byte is unchanged.
 echeck() {
   local post="${1:?usage: echeck POST_ERASE_READ}"
   : "${P:?}" "${IMG:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" "${GUEST:?}" "${GUESTSIZE:?}"
@@ -672,6 +678,10 @@ echeck() {
   if [ ! -s "$P/erase-offset.txt" ] || [ ! -s "$P/erase-length.txt" ] ||
     ! jq -e '.passed == true' "$P/erase-plan.json" >/dev/null 2>&1; then
     echo "echeck: $P holds no passed egate run" >&2
+    return 1
+  fi
+  if [ ! -s "$P/erase-plan.sha256" ] || [ "$(_sha256_of "$P/erase-plan.json")" != "$(cat "$P/erase-plan.sha256")" ]; then
+    echo "echeck: $P/erase-plan.json is not the plan egate passed (its SHA-256 differs from the one egate recorded)" >&2
     return 1
   fi
   if [ "$(_sha256_of "$P/flash-current.bin")" != "$(jq -r .preerase.sha256 "$P/erase-plan.json")" ]; then
