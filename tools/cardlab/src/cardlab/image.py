@@ -63,7 +63,11 @@ def _slice(blob: bytes, partition: Partition) -> bytes:
 
 @dataclass(frozen=True)
 class BootSelection:
-    """The app partition ESP-IDF v4.4.7's bootloader boots from an image, or why that is open.
+    """The app partition cardlab infers ESP-IDF v4.4.7's bootloader boots, or why that is open.
+
+    An inference under cardlab's model of that bootloader, not proof of what a device boots:
+    the model leaves out the bootloader's fallback to another slot when the selected app won't
+    load, and how the bootloader on the device was built (Launcher ships its own).
 
     ``status`` is ``otadata`` (a valid otadata entry selects it), ``default`` (otadata selects
     nothing, so the factory app boots, else ota_0), ``ambiguous`` (the image doesn't decide
@@ -90,7 +94,8 @@ _SLOTS_IRREGULAR = "the OTA app slots are not ota_0 to ota_N without gaps or dup
 
 
 def _boot_selection(blob: bytes, table: PartitionTable) -> BootSelection:
-    """Which app boots: the one reading shared by ``verify``, ``compare`` and --expect-boot-b.
+    """Which app boots, as inferred from a model of the bootloader: the one reading shared by
+    ``verify``, ``compare`` and --expect-boot-b (see BootSelection for what it leaves out).
 
     ESP-IDF v4.4.7 bootloader_utility.c: bootloader_utility_load_partition_table keeps the
     *last* otadata and factory entries in table order and indexes OTA slots by subtype;
