@@ -99,7 +99,7 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
   - `macrec FILE` records the device's MAC. It fails, leaving no file, unless esptool succeeds and prints exactly one valid address. esptool prints the MAC twice (connect banner and `read-mac`); duplicates are collapsed.
   - `security_ok FILE` succeeds only if secure boot and flash encryption are both disabled.
   - `rbind` writes the **recovery session**, `$BK/recovery-session.json` (0600, never in the repository). It binds the one rollback image that `rgate` will accept: this device (the backup's `mac.txt`), the backup folder and image with its SHA-256, the phase (`--phase`, e.g. `restore` or `migration`), and the image's layout (`--standalone`, or a Launcher layout's `--resident … --guest … --guest-filesystem …`). It runs offline and binds nothing unless the image passes `cardlab image verify` with that layout. An existing session is replaced only with `--replaces` naming its phase; the old one moves to `$BK/recovery-session-history/`.
-  - `rgate` is the **restore gate**. Every restore write below starts with `rgate &&`, so nothing is written unless all of these hold:
+  - `rgate` is the **restore gate**. Every restore write below runs `rgate` first in its `&&` chain, so nothing is written unless all of these hold:
     - the backup has a MAC record;
     - the safety read is a complete 8 MiB image;
     - **the recovery session is valid and binds exactly this phase (`RPHASE`), backup folder (`B`), image (`IMG`, unchanged since binding) and device.** Checked before the device is touched;
@@ -108,7 +108,14 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
     - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's);
     - the backup still passes `cardlab image verify` with the session's layout. A standalone image must also have exactly one SPIFFS partition, named `spiffs`.
   - The session guards against operator mistakes, such as selecting an older backup while a newer one is authoritative, a binding left from an earlier phase, or the wrong layout. **It is not an authorization mechanism or a security boundary:** anyone who can run these helpers can rebind.
+  - **`RPHASE` is set literally on the first line of every block that runs `rgate` or `fgate`** (for example `RPHASE=restore && rgate && …`). Never leave it from an earlier block or read it from the session: the phase check would then check nothing.
   - `r2check` and `r2extract` add the SPIFFS-only restore's own preconditions (see R2).
+  - `fgate` and `fcheck` ([#48](https://github.com/skwid138/cardputer-lab/issues/48)) gate a write of **one application slot**: one app image into one app partition, for example a MeshCore build into the Launcher layout's `meshco` slot (`ota_0` at 0x170000). Neither guide uses them yet; the migration installs firmware through Launcher from SD.
+    - `fgate` needs `rgate`'s variables (`$P/flash-current.bin` is the fresh pre-write read; `RPHASE` literal) plus `FW` and its pinned `FWSHA`, and the exact target `SLOT`, `SLOTSUB`, `SLOTOFF` and `SLOTSIZE`. It makes every `rgate` check, copies `FW` read-only to `$P/slot-artifact.bin`, and has `cardlab slot plan` check on the files that the target, the artifact and the sectors the write erases are as stated (inside the slot, clear of the bootloader, the table and every other partition).
+    - The write is `fgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "$(cat "$P/slot-offset.txt")" "$P/slot-artifact.bin"`: the checked copy, never `$FW`. Never add `--diff-with` or `--trust-flash-content`.
+    - A block that runs `fgate` sets `FW` literally to the artifact. The migration guide's session setup uses `FW` for the firmware cache folder; `fgate` refuses a folder (the copy fails), but never rely on an inherited `FW`.
+    - Then, before any boot and without a reset: a new full read into a new folder, confirmed by `verify-flash`, and `fcheck` on it. It passes only if the slot holds exactly the artifact, the rest of the erased sectors are `0xFF`, and every other byte is unchanged.
+    - **If `fcheck` fails, don't boot.** Keep the evidence, and recover with a full `rgate` restore of the bound image, its own approval.
   - Unset `B`, `P`, `IMG`, `BK` or `RPHASE` stop the command.
 - **Pinning:** esptool, Python 3.12 and their dependencies (resolved as of 2026-11-30) are pinned and run through `uvx`/`uv` with no global install [V].
 
@@ -273,23 +280,22 @@ So it can rebuild channels and contacts on a *new* identity, but it cannot resto
 **Preamble (new session):** run [Session setup](#session-setup-every-session-including-restores) first, then:
 
 ```sh
-B="$BK/BACKUP_DIR_NAME"
-IMG="$B/IMAGE_FILE_NAME.bin"
-RPHASE=restore
-P="$BK/pre-restore-$(date +%Y%m%d-%H%M%S)"
-mkdir -m 700 "$P"
-(cd "${B:?}" && shasum -a 256 -c SHA256SUMS)
-cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" > "$P/backup-verify.json"
+umask 077 && B="$BK/BACKUP_DIR_NAME" && IMG="$B/IMAGE_FILE_NAME.bin" &&
+P="$BK/pre-restore-$(date +%Y%m%d-%H%M%S)" && mkdir -m 700 "$P" && echo "$P" &&
+(cd "${B:?}" && shasum -a 256 -c SHA256SUMS) &&
+cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" > "$P/backup-verify.json" &&
 jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 ```
 
 The checksum line must say `OK`, and the summary must end with `passed`.
 
-The last line shows the current recovery session. Its `phase`, `backup_dir` and `image` must be the restore you mean. If there is none, bind this backup (offline; ends with `RBIND-OK`):
+The last line shows the current recovery session. Its `phase`, `backup_dir` and `image` must be the restore you mean. If there is none (`jq` can't open the file), bind this backup (offline; ends with `RBIND-OK`):
 
 ```sh
-rbind --phase restore --standalone
+umask 077 && rbind --phase restore --standalone
 ```
+
+- **During the M5Launcher migration** the session binds `P0` for phase `rehearsal` or `P1` for `migration`, so this section's `RPHASE=restore` is refused. Use the migration guide's [emergency rollback](m5launcher-migration.md#emergency-rollback-write) instead: it selects its source and phase explicitly.
 
 - **A session for another phase or backup** is replaced only deliberately, with `rbind --phase restore --replaces OLD_PHASE --standalone`. `rbind` then names the binding it replaced.
   - **This backup, bound for another phase:** rebinding it is enough.
@@ -300,13 +306,16 @@ rbind --phase restore --standalone
 Then enter download mode (L1 step 1) and take a **safety read of the current flash** before writing anything. That preserves anything newer than the backup:
 
 ```sh
-PORT=/dev/cu.usbmodemXXXX
-esp read-flash 0 ALL "$P/flash-current.bin"
-cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
+umask 077 && RPHASE=restore && PORT=/dev/cu.usbmodemXXXX &&
+[ ! -e "$P/flash-current.bin" ] &&
+esp read-flash 0 ALL "$P/flash-current.bin" &&
 rgate
+cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
 ```
 
-- *Expect:* `GATE-OK` on the last line.
+- *Expect:* `GATE-OK` as the gate's last line, then `compare`'s summary.
+- The `compare` line is deliberately not chained: it fails when the identity was lost or replaced, which is the reason to restore. It writes nothing.
+- **One safety read per folder.** The block stops if `$P` already holds one, so a repeated paste can never replace the pre-restore state (everything newer than the backup) with a later read. For another attempt, start again from the preamble, which makes a new `P`.
 - **No `GATE-OK`** means one of:
   - a missing or invalid recovery session, or one that binds another backup, image, device or phase (`rgate` stopped before contacting the device);
   - a different device;
@@ -315,7 +324,7 @@ rgate
   - an incomplete safety read, or one that no longer matches the device;
   - a backup that no longer verifies with the session's layout.
   
-  The line above `GATE-OK` names the reason. The writes below would then do nothing.
+  Look for `GATE-OK` above `compare`'s summary; without it, the last `rgate:` line (or the helper's message just before `compare`'s output) names the reason. The writes below would then do nothing.
 - **The `compare` summary lists what the restore will change.**
   - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
   - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
@@ -327,7 +336,7 @@ rgate
 **R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds.
 
 ```sh
-rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
+umask 077 && RPHASE=restore && rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
 ```
 
 **R2: SPIFFS only.** Use this only when the device still has the backup's partition table and the same firmware build, and only the data needs to go back. Before writing:
@@ -339,7 +348,7 @@ rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0
 - `r2extract` cuts exactly 1,572,864 bytes.
 
 ```sh
-rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
+umask 077 && RPHASE=restore && rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
 ```
 
 **R3: into an M5Launcher layout.** Superseded by the [M5Launcher migration guide](m5launcher-migration.md): the identity is repacked into a dedicated 0x70000 `mcdata` partition with Espressif's `spiffsgen.py`, then written behind `pgate`. **Rehearsed with a disposable identity** (migration guide Stage 6, 2026-12-02); not yet run with the real identity.
@@ -349,7 +358,7 @@ rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
 - `esp` leaves the chip in download mode, so power-cycle to boot.
 - Run the verification checklist below.
 - Never use `--encrypt`, `--force` or `erase-flash` as part of a restore.
-- An interrupted write is recoverable: the ROM is unaffected, so re-enter download mode and rerun the write.
+- An interrupted write is recoverable: the ROM is unaffected. Don't boot. Re-enter download mode and start again from the preamble, in a new folder: its new safety read becomes evidence of the partly written state, and the first folder keeps the pre-restore read. Another attempt is a new write with its own approval.
 
 ## Verification checklist (after any restore or migration)
 
