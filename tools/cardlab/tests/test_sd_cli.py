@@ -5,7 +5,7 @@ import json
 import os
 import stat
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -262,6 +262,83 @@ def test_names_differing_only_in_case_are_ambiguous(
     assert next(e for e in report["library"] if e["id"] == "guest")["state"] == "ambiguous"
     code, report, _ = sd(capsys, repo, "plan", str(root))
     assert next(a for a in report["actions"] if a["id"] == "guest")["action"] == "conflict"
+
+
+def add_case_twin(root: Path, twin: str, monkeypatch: pytest.MonkeyPatch, listing: str) -> None:
+    """Put ``twin`` beside the library, in directories that differ from it only in case.
+
+    ``real`` needs a case-sensitive filesystem (CI's ext4). ``simulated`` lists the twin's
+    directories and file as a case-sensitive directory would, on any filesystem; the twin file
+    is never opened (it is no library path), so it needn't exist.
+    """
+    if listing == "real":
+        if not _case_sensitive(root):
+            pytest.skip("needs a case-sensitive filesystem (CI's ext4)")
+        put(root, twin, b"beside the library")
+        return
+    parts = PurePosixPath(twin).parts
+    extra = [sdcard.Item("/".join(parts[:i]), "dir", 0) for i in range(1, len(parts))]
+    extra.append(sdcard.Item(twin, "file", 18))
+    real_walk = sdcard._walk
+
+    def walk(directory: Path) -> list[sdcard.Item]:
+        items = real_walk(directory)
+        found = {i.path for i in items}
+        return sorted([*items, *(i for i in extra if i.path not in found)], key=lambda i: i.path)
+
+    monkeypatch.setattr(sdcard, "_walk", walk)
+
+
+@pytest.mark.parametrize("listing", ["real", "simulated"])
+@pytest.mark.parametrize(
+    ("twin", "ambiguous"),
+    [
+        ("FIRMWARE/notes.txt", "/firmware"),
+        ("firmware/Guest/v1.0/notes.txt", "/firmware/guest"),
+        ("firmware/guest/V1.0/notes.txt", "/firmware/guest/v1.0"),
+    ],
+)
+def test_ancestors_differing_only_in_case_are_ambiguous(
+    tmp_path: Path,
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    twin: str,
+    ambiguous: str,
+    listing: str,
+) -> None:
+    """R46.1: the library file's own name is unique, but a directory above it isn't on FAT."""
+    root = card(tmp_path)
+    add_case_twin(root, twin, monkeypatch, listing)
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    guest = next(e for e in report["library"] if e["id"] == "guest")
+    assert guest["state"] == "ambiguous"
+    assert "FAIL library_files_verified: " in err
+    code, report, _ = sd(capsys, repo, "plan", str(root))
+    action = next(a for a in report["actions"] if a["id"] == "guest")
+    assert action["action"] == "conflict"
+    assert f"{ambiguous} differs only in case from another name" in action["reason"]
+
+
+@pytest.mark.parametrize("listing", ["real", "simulated"])
+def test_plan_never_copies_into_a_directory_that_differs_only_in_case(
+    tmp_path: Path,
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    listing: str,
+) -> None:
+    """R46.1: the file is missing, but which of two case twins it would land in is not known."""
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    put(root, "firmware/guest/readme.txt", b"an unmanaged file")
+    add_case_twin(root, "firmware/GUEST/other.txt", monkeypatch, listing)
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "conflict"}
+    assert report["bytes_to_copy"] == 0
 
 
 # --- plan ----------

@@ -112,14 +112,26 @@ class Inventory:
     def find(self, path: str) -> Item | None:
         return self.by_key.get(path.casefold())
 
+    def ambiguous_at(self, path: str) -> str | None:
+        """The first of ``path``'s directories, or ``path`` itself, that names two entries.
+
+        Two directories that differ only in case would be one directory on the FAT card, so
+        what lies below them is ambiguous too, even where the file names themselves are unique.
+        """
+        pure = PurePosixPath(path)
+        for candidate in (*reversed(pure.parents[:-1]), pure):
+            if str(candidate).casefold() in self.ambiguous:
+                return str(candidate)
+        return None
+
 
 def _library_state(inventory: Inventory, firmware: Firmware) -> tuple[str, Item | None]:
     """verified, modified, missing, not-a-file or ambiguous, for one entry's library path."""
     item = inventory.find(firmware.sd_path)
+    if inventory.ambiguous_at(firmware.sd_path) is not None:
+        return "ambiguous", item
     if item is None:
         return "missing", None
-    if firmware.sd_path.casefold() in inventory.ambiguous:
-        return "ambiguous", item
     if item.kind != "file":
         return "not-a-file", item
     if item.size != firmware.source.size:
@@ -143,8 +155,8 @@ def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any
     library: list[dict[str, Any]] = []
     for firmware in manifest.firmware:
         state, item = _library_state(inventory, firmware)
-        if state == "missing" and not firmware.sd:
-            continue  # catalogued only; not wanted on the card
+        if item is None and not firmware.sd:
+            continue  # catalogued only, not wanted on the card, and not there
         library.append(
             {
                 "path": "/" + (item.path if item else firmware.sd_path),
@@ -346,7 +358,13 @@ def plan(
             refused.append(path)
         elif state == "verified":
             action |= {"action": "skip", "reason": "verified against the pinned SHA-256"}
-        elif state in ("modified", "not-a-file", "ambiguous"):
+        elif (twin := inventory.ambiguous_at(firmware.sd_path)) is not None:
+            action |= {
+                "action": "conflict",
+                "reason": f"ambiguous: /{twin} differs only in case from another name, and FAT "
+                "would make them one; never written into; resolve it by hand",
+            }
+        elif state in ("modified", "not-a-file"):
             action |= {
                 "action": "conflict",
                 "reason": f"{state}: never overwritten; inspect and resolve it by hand",

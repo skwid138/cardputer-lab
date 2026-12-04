@@ -244,7 +244,7 @@ uv run cardlab sd plan /path/to/staging bit-pirate
 ```
 
 - **`sd status DIR`** reports each library file as `verified`, `modified`, `missing`, `not-a-file` or `ambiguous`.
-  - `ambiguous`: two names that differ only in case, which a FAT card would treat as one.
+  - `ambiguous`: two names that differ only in case, which a FAT card would treat as one: the file's own name, or any directory above it (`/firmware`, `/firmware/<id>`, `/firmware/<id>/<version>`). Only a case-sensitive staging directory can hold both.
   - Only library files are opened, to hash them.
   - `missing` counts only entries with `sd = true`. Entries with `sd = false` are reported when present.
   - Each entry carries its `class` and `daily_use_library` (`null` for the launcher and the resident).
@@ -254,7 +254,7 @@ uv run cardlab sd plan /path/to/staging bit-pirate
 - **`sd plan DIR [ID[@VERSION] ...]`** is a dry run for the `sd = true` entries, or the named ones. Each path gets one action:
   - `skip`: verified;
   - `copy`: from the cache, only if the cached file is verified;
-  - `conflict`: a modified file, a non-file, an ambiguous name, or a file or symlink where a directory must be. Never overwritten or written through;
+  - `conflict`: a modified file, a non-file, an ambiguous name (the file's or a directory's above it), or a file or symlink where a directory must be. Never overwritten or written through;
   - `blocked`: the artifact is missing from the cache or mismatched (`cardlab fw fetch` first), or invalid (the pinned bytes, but not a sound image: review the pin).
   - `blocked` (`selection_allowed` fails), checked before anything else: Launcher, which is flashed over USB; a guest outside the daily-use library (`incompatible` or `unassessed`); an entry with `sd = false`, even when named. The manifest already refuses `sd = true` on such guests.
 
