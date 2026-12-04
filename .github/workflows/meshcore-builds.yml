@@ -183,7 +183,7 @@ jobs:
         densaugeo/base64@1.4.0
       # The recorded candidates (README, "Hardware candidates"), built on the owner's Mac.
       # The fallback has no prefix map, so its digests depend on the build and core paths.
-      RECORDED: >-
+      RECORDED: |
         {"combined-opt": {"role": "target", "firmware_version": "0.5.0-lab.1+8f9fc03b",
           "bytes": 1417376,
           "bin": "e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c",
@@ -306,21 +306,29 @@ jobs:
           seed="$LAB_CACHE/build/meshcore-fork/seed-libdeps"
           mkdir -p "$seed"
           cp -R "$tree/.pio/libdeps/$env_name/." "$seed/"
-          # PlatformIO's own records, not library content: MeshCore's clone metadata and the
-          # lib_deps record. The lab's seed has neither.
-          rm -rf "$seed/MeshCore/.git" "$seed/integrity.dat"
+          # PlatformIO's own records, not library content: a git package keeps its .piopm inside
+          # .git (PackageItem.get_metafile_locations), and integrity.dat records the lib_deps. The
+          # lab's seed has MeshCore's .piopm at the package root, no .git and no integrity.dat.
+          for d in "$seed"/*/; do
+            if [ -f "$d.git/.piopm" ]; then mv "$d.git/.piopm" "$d.piopm"; fi
+            rm -rf "$d.git"
+          done
+          rm -f "$seed/integrity.dat"
           rm -rf "$tree"
           for d in "$seed"/*/; do
-            n=$(cd "$d" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 |
-              shasum -a 256 | cut -c1-16)
-            echo "$(jq -c '{name, version}' "$d.piopm") $(find "$d" -type f | wc -l | tr -d ' ') files $n"
+            n=$(cd "$d" && find . -type f ! -name .DS_Store ! -name .piopm -print0 | LC_ALL=C sort -z |
+              xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-16)
+            echo "$(find "$d" -type f | wc -l | tr -d ' ') files, content $n, $(cat "$d.piopm")"
           done
           # The documented manifest digest (README, "Seeded libraries"); the build checks it again.
-          got=$(cd "$seed" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 |
-            shasum -a 256 | cut -d' ' -f1)
+          manifest=$(cd "$seed" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256)
+          got=$(shasum -a 256 <<<"$manifest" | cut -d' ' -f1)
           want=$(jq -r .pins.libdeps_sha256 "$R")
-          echo "seeded libraries: $(find "$seed" -type f | wc -l | tr -d ' ') files, manifest digest $got"
+          echo "seeded libraries: $(wc -l <<<"$manifest" | tr -d ' ') files, manifest digest $got"
           if [ "$got" != "$want" ]; then
+            echo "::group::manifest (SHA-256 and path of every seeded file)"
+            echo "$manifest"
+            echo "::endgroup::"
             echo "::error::the seeded libraries have manifest digest $got; the recipes pin $want"
             exit 1
           fi
