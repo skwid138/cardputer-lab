@@ -183,12 +183,16 @@ jobs:
         densaugeo/base64@1.4.0
       # The recorded candidates (README, "Hardware candidates"), built on the owner's Mac.
       # The fallback has no prefix map, so its digests depend on the build and core paths.
+      # masked: the target's firmware.bin without the 65 bytes the PlatformIO core path changes
+      # (see the compare step); enforced on masked_host, whose toolchain package is the recorded
+      # build's. Other hosts' toolchain packages embed other build paths (README, C4).
       RECORDED: |
         {"combined-opt": {"role": "target", "firmware_version": "0.5.0-lab.1+8f9fc03b",
           "bytes": 1417376,
           "bin": "e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c",
           "elf": "2256ae571a4ee6fb7d5da796bfafa6e076ced755787f78a2026b41cf8cb3f97d",
           "masked": "abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6",
+          "masked_host": "macOS-ARM64",
           "path_dependent": false},
          "combined": {"role": "fallback", "firmware_version": "0.5.0-lab.1+12750f77",
           "bytes": 1504832,
@@ -407,8 +411,14 @@ jobs:
             mask=$(masked "$W/out-$r/firmware.bin")
             tar=$(jq -r .tar_sha256 "$W/integrate-$r.json")
             echo "$r: version $version, deployment candidate $(jq -r .deployment_candidate "$s"), $bytes B, firmware.bin $bin, masked $mask, firmware.elf $elf, source tar $tar"
-            # Hard failures: the recipe no longer matches its recorded candidate, or the build was
-            # not a deployment candidate. Digests are compared below and reported, not enforced.
+            # The toolchain's own build paths in newlib's assert strings: they differ between the
+            # macOS and Linux toolchain packages. Shown as their length only, not the host path.
+            LC_ALL=C tr '\0' '\n' <"$W/out-$r/firmware.bin" | LC_ALL=C grep -a 'crosstool-NG/\.build/' |
+              awk -F'crosstool-NG/' '{ printf "  toolchain string: <%d-character build prefix>crosstool-NG/%s\n", length($1), $2 }' || true
+            # Hard failures: the recipe no longer matches its recorded candidate, the build was not a
+            # deployment candidate, or (on the recorded build's host) the masked digest differs.
+            # The exact firmware.bin digest is reported only: a runner's PlatformIO core path is not
+            # the recorded build's, and that path changes the embedded ELF hash.
             if [ "$version" != "$(rec "$r" firmware_version)" ]; then
               echo "::error::$r builds $version, not the recorded $(rec "$r" firmware_version); update the recorded candidates"
               fail=1
@@ -429,8 +439,8 @@ jobs:
               verdict="differs (expected: path-dependent)"
               echo "::notice::$r ($role): firmware.bin $bin differs from the recorded $(rec "$r" bin), as expected for a build without a prefix map"
             else
-              verdict="**differs**"
-              echo "::warning::$r ($role): firmware.bin $bin differs from the recorded candidate $(rec "$r" bin) (reported, not enforced; see the README)"
+              verdict="differs (reported)"
+              echo "::notice::$r ($role): firmware.bin $bin differs from the recorded candidate $(rec "$r" bin); reported, not enforced (another PlatformIO core path)"
             fi
             elf_verdict="differs"
             if [ "$elf" = "$(rec "$r" elf)" ]; then elf_verdict="match"; fi
@@ -438,9 +448,13 @@ jobs:
             if [ "$(rec "$r" masked)" != null ]; then
               if [ "$mask" = "$(rec "$r" masked)" ]; then
                 mask_note="$mask_note (match)"
-              else
+              elif [ "$RUNNER_OS-$RUNNER_ARCH" = "$(rec "$r" masked_host)" ]; then
                 mask_note="$mask_note (**differs**)"
-                echo "::warning::$r ($role): the masked firmware.bin digest $mask differs from the recorded $(rec "$r" masked): more than the embedded ELF hash changed"
+                echo "::error::$r ($role): the masked firmware.bin digest $mask differs from the recorded $(rec "$r" masked) on the recorded build's host ($(rec "$r" masked_host)): more than the embedded ELF hash changed"
+                fail=1
+              else
+                mask_note="$mask_note (differs; reported off $(rec "$r" masked_host))"
+                echo "::warning::$r ($role): the masked firmware.bin digest $mask differs from the recorded $(rec "$r" masked); reported, not enforced off $(rec "$r" masked_host), whose toolchain package embeds other build paths"
               fi
             fi
             erase=$(jq -r '"\(.slot.erase_bytes) B, \(.slot.erase_headroom_bytes) B unerased"' "$s")
@@ -448,7 +462,7 @@ jobs:
           done
           {
             echo
-            echo "Masked SHA-256: firmware.bin without its embedded ELF SHA-256 (0xb0, 32 B), the checksum byte and the appended image SHA-256."
+            echo "Masked SHA-256: firmware.bin without its embedded ELF SHA-256 (0xb0, 32 B), the checksum byte and the appended image SHA-256, the bytes a different PlatformIO core path changes. The target's must match on $(rec combined-opt masked_host); elsewhere it is reported."
             echo "Recorded source tar: \`$RECORDED_SOURCE_TAR_SHA256\`."
           } >>"$GITHUB_STEP_SUMMARY"
           exit "$fail"
