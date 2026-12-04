@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import image, slot, spiffsgen, transplant
+from cardlab import image, library_cli, slot, spiffsgen, transplant
 from cardlab.partitions import PartitionTableError
 
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
@@ -316,6 +316,7 @@ def _parser() -> argparse.ArgumentParser:
         "flash image. Fails if the table's MD5 or layout is invalid.",
     )
     show.add_argument("file", type=Path)
+    library_cli.register(groups)
 
     # Single app-slot writes (#48): fgate's host-side checks. Read-only; files only.
     slot_group = groups.add_parser("slot", help="check one application-slot write")
@@ -539,6 +540,8 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.group in library_cli.GROUPS:
+        return library_cli.run(args)
     try:
         report = _dispatch(args)
     except _UsageError as error:

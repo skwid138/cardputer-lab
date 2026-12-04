@@ -24,6 +24,7 @@ Device state (2026-12-02; the image facts are tool-verified, the rest is owner-r
 | Owner's flash images | Original, the pre-migration read, and every rehearsal checkpoint (`verify-flash` matched), sha256 at rest, MAC recorded | Verified with `cardlab`; the pre-migration read was restored byte for byte (2026-12-02) |
 | [M5Launcher migration guide](docs/guides/m5launcher-migration.md) | Rehearsal-corrected; gates `rgate`/`pgate` with bats tests; checkpoint reads; owner-operated gated writes. Single app-slot write gate `fgate` with read-only post-write check `fcheck` ([#48](https://github.com/skwid138/cardputer-lab/issues/48)): implemented and tested, not in the guide yet, **not run on hardware** | **Rehearsal Stages 1–7 passed once** (Stages 3–7 in attempt 2, 2026-12-02; [record](docs/research/m5launcher-rehearsal-attempt-2.md)). Real migration (Stage 8) **not run**; MeshCore's radio and Bluetooth as a Launcher resident not yet exercised |
 | [`tools/cardlab`](tools/cardlab/README.md) | `image verify` (incl. `--resident`, `--guest`) / `compare` / `extract-spiffs`, `spiffs pack`/`verify`, `table show`; pytest, ruff, mypy --strict | n/a (offline tool); every rehearsal checkpoint ran through it. `compare` falsely fails on Launcher layouts with a LittleFS guest ([#39](https://github.com/skwid138/cardputer-lab/issues/39)) |
+| [MeshCore test builds](research/meshcore-builds/README.md) | Stock v0.5.0 (control), the combined fork (fork PRs #1 + #2) and the optimized combined fork (`-fno-exceptions`, `-ffile-prefix-map`), built offline 2026-12-03 with sizes, digests and provenance; the optimized build reproduces byte for byte from another build directory. Binaries are kept privately | Not started: a disposable session is planned ([#51](https://github.com/skwid138/cardputer-lab/issues/51)) |
 | [Firmware catalog](docs/ecosystem/firmware-compatibility.md) | Guest catalog 2026-12-01: 24 guest builds, each with a compatibility class and a validation level against the resident layout (owner policy A2, 2026-12-03); Launcher installs replayed on 33 pinned images ([`research/firmware-catalog`](research/firmware-catalog/README.md), CI-tested); ecosystem snapshot 2026-11-30 | In the tested layout (2026-12-02, Cap removed): Launcher 3.0.0 and MeshCore v0.5.0 as resident; Bit Pirate v1.8 install, storage persistence and profile load (one unexplained crash; radio and peripherals not validated). Compatibility of these versions only, not security isolation. Every other guest is desk research |
 
 ## Read this before touching hardware
@@ -55,15 +56,18 @@ docs/
   ecosystem/    # third-party firmware research summaries
   research/     # promoted research findings (labelled; not approved designs)
   adr/          # decision records
+manifests/
+  firmware.toml # pinned firmware definitions and the resident layout (#6); binaries go in .cache/
 research/
   guest-environments/  # B8 host models, reproducible results and regression checks (stdlib Python)
   firmware-catalog/    # release-image inspector that replays Launcher installs; pinned results (stdlib Python)
+  meshcore-builds/     # MeshCore test-build recipe, sizes, digests and reproducibility (#51); no binaries
 tools/
   cardlab/      # offline, read-only host tooling (Python, uv)
 private/        # git-ignored: backups, exports, personal configs (README only is tracked)
 ```
 
-Planned: `manifests/` (pinned upstream firmware artifacts with provenance, #6) and, when firmware work is approved, `firmware/` (PlatformIO projects).
+Planned: when firmware work is approved, `firmware/` (PlatformIO projects).
 
 Local, untracked working notes live in `.project-plans/`: dated plans, the living roadmap, `research/` and `archive/`.
 
