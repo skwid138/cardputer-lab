@@ -156,12 +156,31 @@ def test_a_mixed_image_changed_after_its_checksums_were_recorded_fails(
 
 
 def session_verify(tmp_path: Path, image: Path, layout: str, **context: str) -> int:
-    """Run rgate's _session_verify (bash, jq) with a session for ``image``; cardlab is this
-    package, so the argument list under test is exactly the one the gate builds."""
+    """Run rgate's _session_load and _session_verify (bash, jq) on a complete session for
+    ``image``; cardlab is this package, so the argument list under test is exactly the one
+    the gate builds from the loaded session."""
     with_sums(image)
     session = tmp_path / "session.json"
-    session.write_text(json.dumps({"layout": layout, **context}))
-    script = 'source "$1" && cardlab() { "$PYTHON" -m cardlab "$@"; } && _session_verify "$2" "$3"'
+    session.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "kind": "cardputer-lab recovery session",
+                "created_utc": "20261203T000000Z",
+                "phase": "migration",
+                "device_mac": "02:00:00:00:00:01",
+                "backup_dir": str(image.parent.resolve()),
+                "image": str(image.resolve()),
+                "image_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+                "layout": layout,
+                **context,
+            }
+        )
+    )
+    script = (
+        'source "$1" && cardlab() { "$PYTHON" -m cardlab "$@"; } && '
+        '_session_load "$2" && _session_verify "$3"'
+    )
     env = dict(os.environ, IMG=str(image), B=str(image.parent), PYTHON=sys.executable)
     proc = subprocess.run(
         ["bash", "-c", script, "bash", str(RECOVERY), str(session), str(tmp_path / "report.json")],

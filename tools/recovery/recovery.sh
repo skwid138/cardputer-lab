@@ -16,7 +16,8 @@
 # an earlier run left are moved into a new folder, $P/gate-history/<UTC time>-before-<gate>/
 # (with a -N suffix when runs land in the same second), so a repeated run never overwrites
 # earlier evidence (#42). If they can't be set aside, the gate fails before it touches the
-# device; pgate then also deletes an earlier part-offset.txt.
+# device, and a gate that publishes an offset (pgate, fgate) also deletes an earlier one
+# (with its plan digest).
 #
 # Recovery session (#47): rgate restores, or protects a write with, only the rollback image
 # that the private session file $BK/recovery-session.json binds for this device and phase.
@@ -29,8 +30,9 @@
 #
 # Consistency within a gate run, and its limits (#47, R62.1/R62.5): a gate loads the
 # recorded session ($P/session-now.json) once, validated, and uses those values for the rest
-# of the run; at the end it requires the file unchanged, the bound image unchanged, and the
-# connected device's MAC equal to the session's as well as to the backup's record. Plans
+# of the run (including a Launcher layout's context for the backup verify). Right after the
+# device's MAC is read it must equal the session's as well as the backup's record, and at
+# the end the recorded file and the bound image must be unchanged. Plans
 # (slot-plan.json, erase-plan.json) are hashed when first proven and must be the same file
 # when proven again after the device checks; their digest is recorded with the offset or
 # range, and the post-write checks (fcheck, echeck) require it. Offsets and ranges are
@@ -163,26 +165,26 @@ _session_valid() {
         else false end))' "$1" >/dev/null 2>&1
 }
 
-# _session_verify SESSION REPORT: cardlab image verify of $IMG against $B/SHA256SUMS, with
-# the layout context that the (already validated) SESSION file records; the JSON report goes
-# to REPORT. A plain verify also passes some Launcher layouts (a guest's clean LittleFS is
-# reported, not failed), so a standalone context must also be one: exactly one SPIFFS
-# partition, named spiffs. A Launcher context gets cardlab's resident and guest checks.
+# _session_verify REPORT: cardlab image verify of $IMG against $B/SHA256SUMS, with the layout
+# context of the session loaded by _session_load (never read from the file again); the JSON
+# report goes to REPORT. A plain verify also passes some Launcher layouts (a guest's clean
+# LittleFS is reported, not failed), so a standalone context must also be one: exactly one
+# SPIFFS partition, named spiffs. A Launcher context gets cardlab's resident and guest checks.
 _session_verify() {
-  case "$(jq -r .layout "$1")" in
+  case "$_rs_layout" in
     standalone)
-      cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" >"$2" || return 1
+      cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" >"$1" || return 1
       if ! jq -e '[.partition_table.partitions[] | select(.type == "data" and .subtype == "spiffs")
-          | .label] == ["spiffs"]' "$2" >/dev/null 2>&1; then
+          | .label] == ["spiffs"]' "$1" >/dev/null 2>&1; then
         echo "the image is not a standalone layout (exactly one SPIFFS partition, named spiffs)" >&2
         return 1
       fi
       ;;
     launcher)
       cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" \
-        --resident "$(jq -r .resident "$1")" --resident-size "$(jq -r .resident_size "$1")" \
-        --guest "$(jq -r .guest "$1")" --guest-size "$(jq -r .guest_size "$1")" \
-        --guest-filesystem "$(jq -r .guest_filesystem "$1")" >"$2"
+        --resident "$_rs_resident" --resident-size "$_rs_resident_size" \
+        --guest "$_rs_guest" --guest-size "$_rs_guest_size" \
+        --guest-filesystem "$_rs_guest_fs" >"$1"
       ;;
     *) return 1 ;;
   esac
@@ -191,8 +193,9 @@ _session_verify() {
 _sha256_of() { shasum -a 256 <"$1" | awk '{ print $1 }'; }
 
 # _session_load FILE: validate a recorded session and load what it binds into the caller's
-# _rs_phase, _rs_mac, _rs_dir, _rs_image, _rs_sha256 and _rs_layout, plus the file's own
-# SHA-256 in _rs_file_sha256. Every gate declares these local, so the values live exactly as
+# _rs_phase, _rs_mac, _rs_dir, _rs_image, _rs_sha256 and _rs_layout, a Launcher layout's
+# context (_rs_resident, _rs_resident_size, _rs_guest, _rs_guest_size, _rs_guest_fs; empty for
+# standalone), and the file's own SHA-256 in _rs_file_sha256. Every gate declares these local, so the values live exactly as
 # long as one gate run and never leak into the owner's shell. The file is hashed before and
 # after it is read, so the values all come from the one validated version (#47, R62.1).
 _session_load() {
@@ -205,6 +208,11 @@ _session_load() {
   _rs_image="$(jq -r .image "$1")"
   _rs_sha256="$(jq -r .image_sha256 "$1")"
   _rs_layout="$(jq -r .layout "$1")"
+  _rs_resident="$(jq -r '.resident // ""' "$1")"
+  _rs_resident_size="$(jq -r '.resident_size // ""' "$1")"
+  _rs_guest="$(jq -r '.guest // ""' "$1")"
+  _rs_guest_size="$(jq -r '.guest_size // ""' "$1")"
+  _rs_guest_fs="$(jq -r '.guest_filesystem // ""' "$1")"
   [ -n "$before" ] && [ "$(_sha256_of "$1")" = "$before" ] || return 1
   _rs_file_sha256="$before"
 }
@@ -282,6 +290,8 @@ rbind() {
   local phase="" replaces="" layout="" resident="" resident_size="" guest="" guest_size=""
   local guest_fs="" session="$BK/recovery-session.json" tmp="$BK/recovery-session.json.new"
   local current="" previous="" history n=0 stamp
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --standalone ]; then
       [ -z "$layout" ] || {
@@ -362,12 +372,12 @@ rbind() {
         backup_dir: $dir, image: $img, image_sha256: $sha, layout: $layout}
       + if $layout == "launcher" then {resident: $res, resident_size: $res_size,
           guest: $guest, guest_size: $guest_size, guest_filesystem: $guest_fs} else {} end' \
-    >"$tmp") || ! _session_valid "$tmp"; then
+    >"$tmp") || ! _session_load "$tmp"; then
     rm -f "$tmp"
     echo "rbind: invalid binding: check the phase (lower case, e.g. migration), labels, sizes (e.g. 0x70000), filesystem and the MAC record" >&2
     return 1
   fi
-  if ! _session_verify "$tmp" "$tmp.verify"; then
+  if ! _session_verify "$tmp.verify"; then
     rm -f "$tmp" "$tmp.verify"
     echo "rbind: the image does not verify with this layout context and $B/SHA256SUMS; nothing was bound" >&2
     return 1
@@ -456,7 +466,7 @@ _rollback_device() {
     echo "$1: the safety read does not match the device's flash; take it again" >&2
     return 1
   fi
-  if ! _session_verify "$P/session-now.json" "$P/backup-verify.json" 2>"$P/backup-verify.log"; then
+  if ! _session_verify "$P/backup-verify.json" 2>"$P/backup-verify.log"; then
     echo "$1: the backup image no longer verifies with the session's layout context; see $P/backup-verify.log" >&2
     return 1
   fi
@@ -467,7 +477,8 @@ _rollback_device() {
 # BK (where the recovery session is) and RPHASE (the phase this operation belongs to).
 rgate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}"
-  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs
   _keep_earlier rgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     backup-verify.json backup-verify.log session-now.json || return 1
   _rollback_offline rgate || return 1
@@ -497,7 +508,8 @@ rgate() {
 fgate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}" "${FW:?}" "${FWSHA:?}" "${SLOT:?}" \
     "${SLOTSUB:?}" "${SLOTOFF:?}" "${SLOTSIZE:?}"
-  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 plan_sha256
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs plan_sha256
   # As with pgate's offset: only this run's slot-offset.txt may ever reach a write.
   if ! _keep_earlier fgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     backup-verify.json backup-verify.log session-now.json slot-plan.json slot-plan.log \
@@ -575,7 +587,7 @@ fcheck() {
     echo "fcheck: the flash is not exactly the planned write; don't boot it; see $P/slot-check.log" >&2
     return 1
   fi
-  if ! jq -e -s '.[0].write == .[1].write and .[0].target == .[1].target
+  if ! jq -e -s '.[1].passed == true and .[0].write == .[1].write and .[0].target == .[1].target
       and .[0].artifact.sha256 == .[1].artifact.sha256' "$P/slot-plan.json" "$P/slot-check.json" >/dev/null 2>&1; then
     echo "fcheck: this check is not for the write fgate planned (target, range or artifact differ)" >&2
     return 1
@@ -588,14 +600,15 @@ fcheck() {
 # stale report cannot authorise the write.
 r2check() {
   : "${P:?}" "${IMG:?}"
-  local rc=0 _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
+  local rc=0 _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs
   _keep_earlier r2check compare.json compare.log || return 1
   if ! _session_load "$P/session-now.json" || [ "$_rs_layout" != standalone ]; then
     echo "r2check: R2 restores a standalone layout's spiffs; run rgate with a standalone session first" >&2
     return 1
   fi
   # rgate's report must be for the bound image: r2check reads its partition table below.
-  if ! jq -e --arg sha "$_rs_sha256" '.image.sha256 == $sha' "$P/backup-verify.json" >/dev/null 2>&1; then
+  if ! jq -e --arg sha "$_rs_sha256" '.passed == true and .image.sha256 == $sha' "$P/backup-verify.json" >/dev/null 2>&1; then
     echo "r2check: $P/backup-verify.json is not for the bound image; run rgate again" >&2
     return 1
   fi
@@ -617,21 +630,31 @@ r2check() {
 # r2extract: cut the backup's SPIFFS partition into $P/backup-spiffs.bin, exactly 1.5 MiB.
 r2extract() {
   : "${P:?}" "${IMG:?}"
-  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
-  if ! dd if="$IMG" of="$P/backup-spiffs.bin" bs=4096 skip=$((0x670000 / 4096)) count=$((0x180000 / 4096)) 2>"$P/dd.log"; then
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs
+  # R2 writes this file by its literal name: it must exist only after a run that passed, so
+  # an earlier run's copy goes first, and the cut is moved into place only after the checks.
+  rm -f "$P/backup-spiffs.bin" "$P/backup-spiffs.bin.tmp"
+  if ! dd if="$IMG" of="$P/backup-spiffs.bin.tmp" bs=4096 skip=$((0x670000 / 4096)) count=$((0x180000 / 4096)) 2>"$P/dd.log"; then
+    rm -f "$P/backup-spiffs.bin.tmp"
     echo "r2extract: dd failed; see $P/dd.log" >&2
     return 1
   fi
-  if [ "$(_file_size "$P/backup-spiffs.bin")" != "$CARDPUTER_SPIFFS_SIZE" ]; then
+  if [ "$(_file_size "$P/backup-spiffs.bin.tmp")" != "$CARDPUTER_SPIFFS_SIZE" ]; then
+    rm -f "$P/backup-spiffs.bin.tmp"
     echo "r2extract: the extracted partition is not $CARDPUTER_SPIFFS_SIZE bytes" >&2
     return 1
   fi
   # The cut is taken after rgate's own recheck: IMG must still be the bound image now.
   if ! _session_load "$P/session-now.json"; then
+    rm -f "$P/backup-spiffs.bin.tmp"
     echo "r2extract: no valid recorded session in $P; run rgate first" >&2
     return 1
   fi
-  _session_recheck r2extract || return 1
+  if ! _session_recheck r2extract || ! mv "$P/backup-spiffs.bin.tmp" "$P/backup-spiffs.bin"; then
+    rm -f "$P/backup-spiffs.bin.tmp" "$P/backup-spiffs.bin"
+    return 1
+  fi
 }
 
 # pgate: the partition-write gate for the M5Launcher migration (docs/guides/m5launcher-migration.md).
@@ -663,13 +686,14 @@ r2extract() {
 pgate() {
   : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}"
   local size mode read_sha vol_sha offset IMG
-  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs
   # Also moves an earlier run's part-offset.txt away, so only this run's can reach the write.
   # If setting aside fails (even partway), that offset is deleted instead: it must never
   # outlive a failing run, and it can be re-derived from that run's table-now.json.
   if ! _keep_earlier pgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     table-now.json table-now.log part-offset.txt volume-verify.json volume-verify.log \
-    session-now.json; then
+    session-now.json backup-verify.json backup-verify.log; then
     rm -f "$P/part-offset.txt"
     return 1
   fi
@@ -713,6 +737,12 @@ pgate() {
     fi
     if [ "$SRCPART" != spiffs ]; then
       echo "pgate: SRC is the standalone backup: SRCPART must be spiffs, its node-data partition" >&2
+      return 1
+    fi
+    # The image itself, not only the session's word for it: cardlab image verify against
+    # SHA256SUMS, and exactly one SPIFFS partition, spiffs (as rgate checks its image).
+    if ! _session_verify "$P/backup-verify.json" 2>"$P/backup-verify.log"; then
+      echo "pgate: the migration source does not verify as the session's standalone image; see $P/backup-verify.log" >&2
       return 1
     fi
   fi
@@ -772,6 +802,9 @@ pgate() {
     return 1
   fi
   # Written last, so an interrupted run never leaves an offset behind for a write.
-  printf '%s\n' "$offset" >"$P/part-offset.txt" || return 1
+  if ! printf '%s\n' "$offset" >"$P/part-offset.txt"; then
+    rm -f "$P/part-offset.txt"
+    return 1
+  fi
   echo "PGATE-OK $PART at $offset"
 }

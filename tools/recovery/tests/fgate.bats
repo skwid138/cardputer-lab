@@ -187,6 +187,24 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   [ ! -e "$P/slot-offset.txt" ]
 }
 
+@test "fcheck: a check report that did not pass fails, whatever cardlab returned" {
+  run fgate
+  [ "$status" -eq 0 ]
+  V="$BATS_TEST_TMPDIR/postwrite"
+  mkdir -m 700 "$V"
+  cp "$P/flash-current.bin" "$V/flash-current.bin"
+  touch -t 209901010000 "$V/flash-current.bin"
+  CHECK_JSON="$(plan_json | jq -c '.passed = false')"
+  run fcheck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not for the write fgate planned"* ]] || return 1
+}
+
+@test "fgate leaves no captured session values behind in the caller's shell" {
+  fgate >/dev/null
+  [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]
+}
+
 @test "fcheck: a plan file changed after fgate passed fails the check" {
   run fgate
   [ "$status" -eq 0 ]
