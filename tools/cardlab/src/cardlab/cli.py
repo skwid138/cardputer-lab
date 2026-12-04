@@ -361,13 +361,16 @@ def _parser() -> argparse.ArgumentParser:
         "compute and check the reclaimed ranges before an erase",
         "Reclaimed: the bytes SOURCE (a standalone layout) kept in a data partition that "
         "PREERASE (a Launcher layout) gives to the guest's new data partition or leaves "
-        "unallocated. Passes only when both tables are valid, PREERASE holds exactly the "
+        "unallocated. Passes only when both tables are valid, SOURCE holds one SPIFFS volume "
+        "and otherwise only apps and nvs/otadata/phy/coredump, PREERASE holds exactly the "
         "stated resident and guest and otherwise only apps and nvs/otadata/phy/coredump, the "
         "guest shows no filesystem signature, every range is 4 KiB aligned, clear of the "
         "bootloader, the table and every partition but the guest, and consistent with "
         "SOURCE's bytes or their erasure, and the source data PREERASE keeps lies in the "
         "guest app, which holds exactly the app Launcher installs from the pinned artifact, "
-        "and is 0xFF past it. The checks read the flash as it is: that the guest has not "
+        "and is 0xFF past it (SOURCE's nvs/otadata/phy kept in place as the very same "
+        "partition are neither erased nor verified). The checks read the flash as it is: "
+        "that the guest has not "
         "used its storage is the procedure's to establish. Reports addresses, lengths, "
         "labels and block roles, never contents.",
     )

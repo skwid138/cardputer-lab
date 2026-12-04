@@ -400,10 +400,10 @@ def test_a_guest_whose_stale_residue_reads_as_its_own_spiffs_blocks_the_plan(sou
     ],
     ids=["guest-raw-data", "guest-littlefs-8k-blocks", "free-space-written"],
 )
-def test_bytes_written_since_the_source_block_the_plan(
+def test_bytes_that_clear_bits_the_source_had_set_block_the_plan(
     source: bytes, offset: int, data: bytes
 ) -> None:
-    # Data the signatures miss is still caught: the bytes are no longer the source's.
+    # Data the signatures miss is caught here when it clears bits the source had set.
     preerase = bytearray(preerase_image(source))
     preerase[offset : offset + SECTOR] = b"\xff" * SECTOR  # erased and written, as storage does
     preerase[offset : offset + len(data)] = data
@@ -448,6 +448,11 @@ def test_plan_verifies_the_guest_app_that_keeps_source_data(source: bytes, preer
     assert report["retained"] == [
         {"offset": "0x670000", "length": "0xc0000", "source": "spiffs", "destination": "bitpir"}
     ]
+    # Neither erased nor verified here: the source's own nvs and otadata, kept in place.
+    assert report["kept_in_place"] == [
+        {"offset": "0x9000", "length": "0x5000", "source": "nvs", "destination": "nvs"},
+        {"offset": "0xe000", "length": "0x2000", "source": "otadata", "destination": "otadata"},
+    ]
     assert report["guest_app"] == {
         "label": "bitpir",
         "type": "app",
@@ -490,6 +495,19 @@ def test_an_app_only_artifact_is_verified_the_same_way(source: bytes, preerase: 
         "app-only",
         "0x0",
     )
+
+
+def test_a_merged_artifact_with_more_after_its_app_is_measured_as_launcher_does(
+    source: bytes, preerase: bytes
+) -> None:
+    # The file runs past the end of its app partition (0xFF padding, then a stray block), so
+    # Launcher measures the app instead of taking the file's tail.
+    artifact = merged_blob(app=guest_app_image(), extra={0x41F000: bytes(16)})
+    assert len(artifact) > 0x410000
+    request, artifact = with_artifact(artifact)
+    report = plan(source, preerase, request, artifact)
+    assert report["passed"], failed(report)
+    assert report["guest_artifact"]["app_size"] == "0x3df920"
 
 
 def small_app_preerase(source: bytes, end: int) -> tuple[bytes, reclaim.RegionRequest, bytes]:
@@ -544,13 +562,16 @@ def test_source_headers_alone_past_a_smaller_app_block_the_plan(source: bytes) -
     assert detail["retained_source_data_erased_past_artifact"] == "first difference at 0x7000fc"
 
 
-def test_a_byte_in_the_padding_after_the_app_blocks_the_plan(source: bytes) -> None:
+@pytest.mark.parametrize("address", [PADDING, 0x72FA00, GUEST - 1], ids=["first", "inside", "last"])
+def test_a_byte_in_the_padding_after_the_app_blocks_the_plan(source: bytes, address: int) -> None:
     flash = bytearray(preerase_image(source))
-    flash[0x72FA00] = 0x00
+    flash[address] = 0x00
     report = plan(source, bytes(flash), REQUEST)
     assert failed(report) == {"retained_source_data_erased_past_artifact"}
     detail = {c["name"]: c["detail"] for c in report["checks"]}
-    assert detail["retained_source_data_erased_past_artifact"] == "first difference at 0x72fa00"
+    assert (
+        detail["retained_source_data_erased_past_artifact"] == f"first difference at {address:#x}"
+    )
 
 
 def test_an_app_that_fills_its_slot_exactly_passes(source: bytes) -> None:
@@ -807,9 +828,10 @@ def test_a_system_partition_kept_in_place_splits_the_plan_into_two_ranges() -> N
     [
         (True, Entry(1, 0x02, 0x7B0000, 0x10000, "phy_init")),
         (True, Entry(1, 0x01, 0x7B0000, 0x20000, "phy_init")),
+        (True, Entry(1, 0x01, 0x7B8000, 0x10000, "phy_init")),  # overlaps only the source's phy
         (False, Entry(1, 0x01, 0x7B0000, 0x10000, "phy_init")),
     ],
-    ids=["another-subtype", "another-size", "over-source-spiffs"],
+    ids=["another-subtype", "another-size", "another-offset", "over-source-spiffs"],
 )
 def test_a_system_partition_keeping_source_data_otherwise_blocks_the_plan(
     source: bytes, split: bool, extra: Entry
@@ -818,7 +840,7 @@ def test_a_system_partition_keeping_source_data_otherwise_blocks_the_plan(
     report = plan(source, preerase_image(source, entries=launcher_entries(extra=[extra])))
     assert failed(report) == {"retained_source_data_only_in_guest_app"}
     detail = {c["name"]: c["detail"] for c in report["checks"]}
-    assert detail["retained_source_data_only_in_guest_app"] == "phy_init at 0x7b0000"
+    assert detail["retained_source_data_only_in_guest_app"] == f"phy_init at {extra.offset:#x}"
 
 
 def test_nothing_reclaimed_blocks_the_plan(source: bytes) -> None:
@@ -858,6 +880,45 @@ def test_a_source_that_is_not_standalone_blocks_the_plan(
     place(source, 0x8000, table_bytes(entries))
     report = plan(bytes(source), preerase, REQUEST)
     assert failed(report) == {"source_is_standalone"}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        Entry(0x40, 0x00, 0x7B0000, 0x40000, "store"),
+        Entry(1, 0x81, 0x7B0000, 0x40000, "ffat"),
+        Entry(1, 0x83, 0x7B0000, 0x40000, "lfs"),
+        Entry(1, 0x04, 0x7B0000, 0x1000, "nvs_keys"),
+    ],
+    ids=["custom-type", "fat", "littlefs", "nvs-keys"],
+)
+def test_a_source_partition_this_plan_was_not_made_for_blocks_the_plan(extra: Entry) -> None:
+    # Regression (review of this change): a source partition that is neither app nor data
+    # was neither reclaimed nor verified, and the plan passed with its bytes left in place.
+    entries = default_8mb_entries(spiffs_size=0x140000)
+    source = bytearray(source_image(entries=sorted([*entries, extra], key=lambda e: e.offset)))
+    place(source, 0x7B0000, FAKE_SECRET)
+    report = plan(bytes(source), preerase_image(bytes(source)))
+    assert failed(report) == {"source_partitions_expected"}
+    detail = {c["name"]: c["detail"] for c in report["checks"]}
+    assert detail["source_partitions_expected"] == extra.label
+    assert "erase" not in report
+
+
+def test_an_invalid_table_cutting_the_guest_app_short_fails_without_a_crash(
+    source: bytes, preerase: bytes
+) -> None:
+    # bitpir running past the end of flash: the table fails, and the comparisons that still
+    # run on the cut-short region report an address instead of raising.
+    entries = [e for e in launcher_entries() if e.label != "bitpir"]
+    entries.append(Entry(0, 0x11, 0x7B0000, 0x3E0000, "bitpir"))
+    flash = bytearray(preerase)
+    place(flash, 0x8000, table_bytes(sorted(entries, key=lambda e: e.offset)))
+    flash[0x7B0000:0x800000] = guest_app_image()[:0x50000]
+    report = plan(source, bytes(flash))
+    assert {"preerase_partition_table_valid", "guest_app_holds_artifact"} <= failed(report)
+    detail = {c["name"]: c["detail"] for c in report["checks"]}
+    assert detail["guest_app_holds_artifact"] == "first difference at 0x800000"
 
 
 def test_a_launcher_layout_as_the_source_blocks_the_plan(preerase: bytes) -> None:
@@ -923,7 +984,7 @@ def test_verify_erase_passes_for_exactly_the_planned_erase(source: bytes, preera
     report = verify_erase(source, preerase, post, REQUEST)
     assert report["passed"], failed(report)
     planned = plan(source, preerase, REQUEST)
-    for key in ("erase", "guest_artifact", "guest_app", "retained", "reclaimed"):
+    for key in ("erase", "guest_artifact", "guest_app", "retained", "kept_in_place", "reclaimed"):
         assert report[key] == planned[key], key
     assert report["posterase"]["sha256"] == sha(post)
     assert FAKE_SECRET[:64] not in post
@@ -1062,6 +1123,7 @@ SCHEMA: dict[str, set[str]] = {
         "reclaimed",
         "residual",
         "retained",
+        "kept_in_place",
         "checks",
         "passed",
         "erase",
@@ -1076,6 +1138,7 @@ SCHEMA: dict[str, set[str]] = {
         "guest_app",
         "reclaimed",
         "retained",
+        "kept_in_place",
         "posterase",
         "checks",
         "passed",
@@ -1090,6 +1153,7 @@ SCHEMA: dict[str, set[str]] = {
     "reclaimed": {"offset", "length", "source", "destination"},
     "residual": {"offset", "length", "blocks"},
     "retained": {"offset", "length", "source", "destination"},
+    "kept_in_place": {"offset", "length", "source", "destination"},
     "run": {"offset", "role", "blocks", "length", "pages"},
     "pages": {"data", "index", "deleted", "free"},
     "erase": {"ranges", "bytes"},
@@ -1126,7 +1190,7 @@ def assert_allow_listed(report: dict[str, Any], kind: str) -> None:
             keys(report[role], "partition")
     if report.get("guest"):
         keys(report["guest"], "guest")
-    for name in ("reclaimed", "retained"):
+    for name in ("reclaimed", "retained", "kept_in_place"):
         for piece in report.get(name, []):
             keys(piece, name)
             text(piece["offset"], HEX)
@@ -1353,8 +1417,9 @@ def gate_run(tmp_path: Path, source: bytes, preerase: bytes, post: bytes, **env:
 
 
 # region plan and verify-erase need the guest app and its pinned artifact (#63 review R63.2);
-# recovery.sh's egate and echeck don't pass them yet, so cardlab refuses with a usage error.
-# strict: these start passing, and so fail, once egate and echeck pass them; then remove this.
+# recovery.sh's egate and echeck don't pass them yet, so cardlab refuses with a usage error and
+# every gate test below fails (each checks its own reason). strict: they start passing, and so
+# fail, once egate and echeck pass GUESTAPP, GUESTFW and GUESTFWSHA; then remove the marker.
 EGATE_PENDING = pytest.mark.xfail(
     strict=True,
     reason="egate/echeck must pass --guest-app/--guest-artifact/--guest-artifact-sha256",
@@ -1387,18 +1452,28 @@ def test_echeck_refuses_an_erase_that_stopped_one_sector_short(
     assert "ECHECK-OK" not in out
 
 
+@EGATE_PENDING
 @pytest.mark.parametrize(
-    ("env", "guest_bytes"),
+    ("env", "guest_bytes", "failing"),
     [
-        ({"ERASELEN": "0xc0000"}, None),
-        ({"ERASEOFF": "0x7a0000"}, None),
-        ({"GUESTSIZE": "0x60000"}, None),
-        ({}, littlefs_block(1) + littlefs_block(2)),
+        ({"ERASELEN": "0xc0000"}, None, set()),
+        ({"ERASEOFF": "0x7a0000"}, None, set()),
+        ({"GUESTSIZE": "0x60000"}, None, {"guest_size"}),
+        (
+            {},
+            littlefs_block(1) + littlefs_block(2),
+            {"guest_has_no_filesystem_signature", "reclaimed_bytes_consistent_with_source"},
+        ),
+        ({"GUESTFWSHA": "0" * 64}, None, {"guest_artifact_sha256_matches"}),
     ],
-    ids=["other-length", "other-offset", "guest-size", "guest-used"],
+    ids=["other-length", "other-offset", "guest-size", "guest-used", "other-artifact"],
 )
 def test_egate_refuses_before_recording_a_range(
-    tmp_path: Path, source: bytes, env: dict[str, str], guest_bytes: bytes | None
+    tmp_path: Path,
+    source: bytes,
+    env: dict[str, str],
+    guest_bytes: bytes | None,
+    failing: set[str],
 ) -> None:
     preerase = preerase_image(source, guest_bytes=guest_bytes)
     out = gate_run(tmp_path, source, preerase, erased(preerase), **env)
@@ -1406,3 +1481,9 @@ def test_egate_refuses_before_recording_a_range(
     work = tmp_path / "bk" / "erase"
     assert not (work / "erase-offset.txt").exists()
     assert not (work / "erase-length.txt").exists()
+    # Refused for its own reason: the planner's failing checks, or (when the plan itself
+    # passed) a range other than ERASEOFF/ERASELEN.
+    report = json.loads((work / "erase-plan.json").read_text())
+    assert failed(report) == failing
+    if not failing:
+        assert "the plan is not exactly one range" in out

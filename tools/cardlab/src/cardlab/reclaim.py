@@ -22,7 +22,9 @@ screen, the device untouched since the pre-erase read); the checks below only su
 
 - both images are complete 8 MiB reads with valid partition tables (MD5 valid, Launcher's
   layout rules, nothing hidden after the MD5 entry);
-- the source is a standalone layout: exactly one SPIFFS-subtype partition;
+- the source is a standalone layout: exactly one SPIFFS-subtype partition, and otherwise only
+  app partitions and ``nvs``, ``otadata``, ``phy`` and ``coredump`` (anything else would be
+  neither reclaimed nor verified, so it fails closed);
 - the destination holds exactly one resident (data/spiffs, the stated label and size, the
   first and lowest-offset SPIFFS entry, as MeshCore mounts it) and one guest data partition
   (data/spiffs, the stated label and size, above the resident), and otherwise only app
@@ -41,7 +43,9 @@ screen, the device untouched since the pre-erase read); the checks below only su
 - **the source data the destination keeps is positively verified** (the supported model):
   every stretch of a source data partition that a destination partition other than the
   guest data partition keeps lies in the stated guest app partition, except the source's
-  own ``nvs``, ``otadata`` and ``phy`` partitions kept in place as the same partition; that
+  own ``nvs``, ``otadata`` and ``phy`` partitions kept in place as the very same partition
+  (reported as ``kept_in_place``; the destination's own system partitions, neither erased
+  nor verified here); that
   guest app partition starts with exactly the app Launcher 3.0.0 installs from the pinned
   artifact (``launcher.install_plan``: the app of a merged image, or the measured app-only
   image; the artifact checked as ``slot.plan`` checks one); and every byte of those kept
@@ -88,6 +92,10 @@ _SYSTEM_DATA_SUBTYPES = {0x00, 0x01, 0x02, 0x03}
 # Source data partitions the destination may keep in place as the very same partition (same
 # type, subtype, offset and size): otadata (ota), phy and nvs. Not the core dump.
 _KEPT_IN_PLACE_SUBTYPES = {0x00, 0x01, 0x02}
+# What a standalone source may hold besides apps: those, the core dump and one SPIFFS volume.
+# Anything else (another filesystem, nvs_keys, a custom type) is a source this plan was not
+# made for: its bytes would be neither reclaimed nor verified (fails closed).
+_SOURCE_DATA_SUBTYPES = {0x00, 0x01, 0x02, 0x03, _SPIFFS}
 _GUEST_STATES_BEFORE_USE = ("erased", "unformatted")
 # SPIFFS geometry as cardlab's reader uses it (spiffs.py): one lookup page per 4 KiB block,
 # u16 object ids (0xFFFF free, 0x0000 deleted, top bit set for index pages), and the block
@@ -189,14 +197,16 @@ def _pieces(
     return sorted(pieces, key=lambda piece: piece["start"])
 
 
-def _retained(
+def _kept(
     source: PartitionTable, guest: Partition, destination: PartitionTable
-) -> list[tuple[int, int, str, str]]:
+) -> tuple[list[tuple[int, int, str, str]], list[tuple[int, int, str, str]]]:
     """Each stretch of a source data partition that a destination partition other than the
     guest data partition keeps (and that is therefore never erased here), in address order:
-    (start, end, source label, destination label). The source's own nvs, otadata and phy
-    partitions kept in place as the very same partition are left out."""
-    stretches = []
+    (start, end, source label, destination label). Returns the stretches that must be
+    verified, and apart from them the source's own nvs, otadata and phy partitions kept in
+    place as the very same partition (neither erased nor verified here)."""
+    retained: list[tuple[int, int, str, str]] = []
+    in_place: list[tuple[int, int, str, str]] = []
     for p in source.partitions:
         if p.type != _DATA:
             continue
@@ -205,10 +215,9 @@ def _retained(
             if q is guest or low >= high:
                 continue
             same = (q.type, q.subtype, q.offset, q.size) == (p.type, p.subtype, p.offset, p.size)
-            if same and p.subtype in _KEPT_IN_PLACE_SUBTYPES:
-                continue
-            stretches.append((low, high, p.label, q.label))
-    return sorted(stretches)
+            kept = in_place if same and p.subtype in _KEPT_IN_PLACE_SUBTYPES else retained
+            kept.append((low, high, p.label, q.label))
+    return sorted(retained), sorted(in_place)
 
 
 def _guest_artifact(
@@ -325,12 +334,13 @@ def _retained_checks(
 ) -> list[_Check]:
     """Positive verification of the source data the destination keeps: it lies in the guest
     app partition, which holds exactly the artifact's app, and is 0xFF past the app's end."""
-    retained = _retained(source, guest, destination)
+    retained, in_place = _kept(source, guest, destination)
     report["guest_app"] = _partition(guest_app)
-    report["retained"] = [
-        {"offset": _hex(s), "length": _hex(e - s), "source": src, "destination": dst}
-        for s, e, src, dst in retained
-    ]
+    for key, stretches in (("retained", retained), ("kept_in_place", in_place)):
+        report[key] = [
+            {"offset": _hex(s), "length": _hex(e - s), "source": src, "destination": dst}
+            for s, e, src, dst in stretches
+        ]
     elsewhere = [f"{dst} at {_hex(s)}" for s, _, _, dst in retained if dst != guest_app.label]
     # Launcher refuses an image whose sectors don't fit the partition (launcherRawUpdateBegin);
     # partition sizes are whole sectors in a valid table, so the length decides.
@@ -388,13 +398,20 @@ def plan(
         _partition(p) for p in source_table.partitions if p.type == _DATA
     ]
     volumes = [p for p in source_table.partitions if (p.type, p.subtype) == (_DATA, _SPIFFS)]
-    checks.append(
+    foreign = [
+        p.label
+        for p in source_table.partitions
+        if p.type not in (_APP, _DATA)
+        or (p.type == _DATA and p.subtype not in _SOURCE_DATA_SUBTYPES)
+    ]
+    checks += [
         _Check(
             "source_is_standalone",
             len(volumes) == 1,
             f"{len(volumes)} SPIFFS-subtype partitions",
-        )
-    )
+        ),
+        _Check("source_partitions_expected", not foreign, ", ".join(foreign)),
+    ]
     resident = _unique(destination, request.resident, "resident", checks)
     guest = _unique(destination, request.guest, "guest", checks)
     guest_app = _unique(destination, request.guest_app, "guest_app", checks)
@@ -496,10 +513,11 @@ def plan(
 def _first_difference(a: bytes, b: bytes, base: int) -> str:
     if a == b:
         return ""
-    for index, (x, y) in enumerate(zip(a, b, strict=True)):
+    for index, (x, y) in enumerate(zip(a, b, strict=False)):
         if x != y:
             return f"first difference at {_hex(base + index)}"
-    return ""
+    # One is a prefix of the other: a region cut short by the end of a read (invalid table).
+    return f"first difference at {_hex(base + min(len(a), len(b)))}"
 
 
 def verify_erase(
@@ -526,6 +544,7 @@ def verify_erase(
         "guest_app",
         "reclaimed",
         "retained",
+        "kept_in_place",
     )
     report = {key: planned[key] for key in keys if key in planned}
     report["posterase"] = {
