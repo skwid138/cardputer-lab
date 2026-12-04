@@ -522,6 +522,75 @@ def test_a_pinned_artifact_with_an_invalid_embedded_table_is_never_verified(
     )
 
 
+def overrunning_app() -> bytes:
+    """A merged image whose app is sound but longer than its 64 KiB partition: its last bytes
+    lie in the next partition, beyond what Launcher would install."""
+    table = [
+        Entry(1, 0x02, 0x9000, 0x6000, "nvs"),
+        Entry(0, 0x00, 0x10000, 0x10000, "factory"),
+        Entry(1, 0x82, 0x20000, 0x70000, "spiffs"),
+    ]
+    return merged_blob(table, app=app_blob(0x10400))
+
+
+def test_inspect_fails_an_app_that_runs_past_its_partition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.2: the app parses and its checksum holds, but only by reading past its partition."""
+    image = tmp_path / "guest.bin"
+    image.write_bytes(overrunning_app())
+    code, report, err = run(capsys, "fw", "inspect", str(image))
+    assert code == 1
+    item = report["files"][0]
+    failed = {c["name"] for c in item["checks"] if not c["passed"]}
+    assert failed == {"app_image_valid"}
+    assert item["app"]["checksum_valid"] is True
+    assert item["partition_table"]["valid"] is True
+    assert item["launcher_install"]["app_size"] == "0x10000"  # still reported
+    assert "runs past its 0x10000-byte partition" in err
+    assert "runs past the 0x10000 bytes Launcher would install" in err
+
+
+def test_a_pinned_artifact_whose_app_runs_past_its_partition_is_never_verified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.2: the same bound applies to a cached artifact's validation verdict."""
+    blob = overrunning_app()
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "invalid"
+    assert "runs past its 0x10000-byte partition" in err
+
+
+def test_an_app_that_exactly_fills_its_partition_is_sound(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.2, boundary: an app ending exactly at its partition's end is legitimate."""
+    table = [
+        Entry(1, 0x02, 0x9000, 0x6000, "nvs"),
+        Entry(0, 0x00, 0x10000, 0x10000, "factory"),
+        Entry(1, 0x82, 0x20000, 0x70000, "spiffs"),
+    ]
+    app = app_blob(0xFEB0)
+    assert len(app) == 0x10000  # header, segment, padding, checksum and hash: exactly 64 KiB
+    blob = merged_blob(table, app=app)
+    image = tmp_path / "guest.bin"
+    image.write_bytes(blob)
+    code, report, err = run(capsys, "fw", "inspect", str(image))
+    assert code == 0, err
+    assert report["files"][0]["launcher_install"]["app_size"] == "0x10000"
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert (code, report["firmware"][2]["cache"]["state"]) == (0, "verified"), err
+
+
 def test_inspect_names_a_known_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     blob = merged_blob()
     path = setup(tmp_path, [bit_pirate_like()])

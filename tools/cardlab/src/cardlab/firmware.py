@@ -131,17 +131,38 @@ def integrity_problems(blob: bytes) -> list[str]:
         if not table.passed:
             problems.append(f"embedded partition table is not valid: {table.detail}")
     try:
-        offset = launcher.install_plan(blob).app_offset
+        plan = launcher.install_plan(blob)
     except launcher.LauncherError as error:
         return [*problems, f"no app image to check: {error}"]
+    return [*problems, *app_problems(blob, plan)]
+
+
+def app_problems(blob: bytes, plan: launcher.InstallPlan) -> list[str]:
+    """Why the app Launcher would install is not sound: empty when it is.
+
+    Its checksum, its appended SHA-256 when it has one, and its extent: the whole parsed app
+    must lie inside its declared partition and inside the bytes Launcher installs. Parsing
+    from the app's offset could otherwise read on into the next partition. Padding and data
+    payloads after the app are not part of it, so they don't count.
+    """
     try:
-        image = parse_esp_image(blob[offset:])
+        image = parse_esp_image(blob[plan.app_offset :])
     except AppImageError as error:
-        return [*problems, f"app image at {_hex(offset)}: {error}"]
+        return [f"app image at {_hex(plan.app_offset)}: {error}"]
+    problems = []
     if not image.checksum_valid:
         problems.append("app checksum is invalid")
     if image.sha256_valid is False:
         problems.append("app's appended SHA-256 is invalid")
+    size = _hex(image.length)
+    partition = plan.app_partition_size
+    if partition is not None and image.length > partition:
+        problems.append(f"the app ({size} bytes) runs past its {_hex(partition)}-byte partition")
+    if image.length > plan.app_size:
+        problems.append(
+            f"the app ({size} bytes) runs past the {_hex(plan.app_size)} bytes Launcher would "
+            "install"
+        )
     return problems
 
 
@@ -437,8 +458,15 @@ def inspect_blob(blob: bytes, name: str, manifest: Manifest | None) -> dict[str,
         checks.append(Check("launcher_installable", plan is not None))
         app = _app_summary(blob, plan.app_offset if plan else 0)
         report["app"] = app
-        valid = "error" not in app and app["checksum_valid"] and app["sha256_valid"] is not False
-        checks.append(Check("app_image_valid", bool(valid), app.get("error", "")))
+        if plan is not None:
+            # Sound, and wholly inside its partition and the bytes Launcher installs.
+            problems = app_problems(blob, plan)
+            checks.append(Check("app_image_valid", not problems, "; ".join(problems)))
+        else:
+            valid = (
+                "error" not in app and app["checksum_valid"] and app["sha256_valid"] is not False
+            )
+            checks.append(Check("app_image_valid", bool(valid), app.get("error", "")))
         checks.append(Check("chip_esp32s3", app.get("chip") == "esp32s3", str(app.get("chip"))))
     report["checks"] = _checks(checks)
     report["passed"] = all(c.passed for c in checks)
