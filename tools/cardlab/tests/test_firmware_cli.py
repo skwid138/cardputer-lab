@@ -287,6 +287,22 @@ def test_malformed_manifest_is_a_usage_error(
     assert message in err
 
 
+def test_fat_use_remaining_is_rejected_on_load_not_at_placement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.5: Launcher sizes FAT itself and never gives one the remaining space."""
+    fat = [{"label": "vfs", "subtype": "fat", "size": "use-remaining"}]
+    path = setup(tmp_path, [bit_pirate_like(data=fat)])
+    code, report, err = check(capsys, path, "guest")
+    assert (code, report) == (2, {})
+    assert "data[0].size use-remaining applies only to spiffs and littlefs" in err
+    assert "internal error" not in err
+    # The same declaration for SPIFFS or LittleFS is valid.
+    path = setup(tmp_path, [bit_pirate_like(data=[fat[0] | {"subtype": "littlefs"}])])
+    code, _, err = check(capsys, path, "guest")
+    assert code == 0, err
+
+
 def test_duplicate_entries_and_digests_are_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

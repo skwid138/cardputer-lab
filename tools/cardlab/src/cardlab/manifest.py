@@ -360,6 +360,12 @@ def _install(r: _Reader) -> Install:
             d.problems.append(
                 f"{d.where}.size must be a positive integer or {launcher.USE_REMAINING}"
             )
+        if size == launcher.USE_REMAINING and fs == "fat":
+            # Launcher sizes FAT itself (sys/system from the image, else its default) and
+            # never gives a FAT partition the remaining space; placement can't model it.
+            d.problems.append(
+                f"{d.where}.size {launcher.USE_REMAINING} applies only to spiffs and littlefs"
+            )
         d.done()
         if fs:
             data.append(launcher.DataRequest(label, launcher.subtype_of(fs), size))
