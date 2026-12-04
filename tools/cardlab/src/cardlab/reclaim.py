@@ -332,8 +332,9 @@ def _retained_checks(
         for s, e, src, dst in retained
     ]
     elsewhere = [f"{dst} at {_hex(s)}" for s, _, _, dst in retained if dst != guest_app.label]
-    # Launcher refuses an image whose sectors would not fit the partition (launcherRawUpdateBegin).
-    fits = app is not None and len(app) > 0 and -(-len(app) // SECTOR) * SECTOR <= guest_app.size
+    # Launcher refuses an image whose sectors don't fit the partition (launcherRawUpdateBegin);
+    # partition sizes are whole sectors in a valid table, so the length decides.
+    fits = app is not None and len(app) <= guest_app.size  # install_plan never gives 0
     size = len(app) if app is not None and fits else 0
     held = preerase[guest_app.offset : guest_app.offset + size]
     # Without an app that fits, nothing is verified as the artifact: every kept byte must be 0xFF.

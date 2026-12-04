@@ -553,6 +553,14 @@ def test_a_byte_in_the_padding_after_the_app_blocks_the_plan(source: bytes) -> N
     assert detail["retained_source_data_erased_past_artifact"] == "first difference at 0x72fa00"
 
 
+def test_an_app_that_fills_its_slot_exactly_passes(source: bytes) -> None:
+    app = guest_app_image(GUEST_APP_SIZE)
+    request, artifact = with_artifact(guest_artifact(GUEST_APP_SIZE))
+    report = plan(source, preerase_image(source, guest_app=app), request, artifact)
+    assert report["passed"], failed(report)
+    assert report["guest_artifact"]["app_size"] == "0x3e0000"
+
+
 def test_a_smaller_app_passes_when_the_rest_of_the_slot_is_erased(source: bytes) -> None:
     # As after a delete (which erases the whole partition) and a reinstall: nothing of the
     # source is left past the app.
@@ -914,7 +922,9 @@ def test_verify_erase_passes_for_exactly_the_planned_erase(source: bytes, preera
     post = erased(preerase)
     report = verify_erase(source, preerase, post, REQUEST)
     assert report["passed"], failed(report)
-    assert report["erase"] == plan(source, preerase, REQUEST)["erase"]
+    planned = plan(source, preerase, REQUEST)
+    for key in ("erase", "guest_artifact", "guest_app", "retained", "reclaimed"):
+        assert report[key] == planned[key], key
     assert report["posterase"]["sha256"] == sha(post)
     assert FAKE_SECRET[:64] not in post
     assert FAKE_NOTE[:64] not in post
