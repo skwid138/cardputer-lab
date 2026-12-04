@@ -120,7 +120,7 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 - **Bindings in this guide:**
   - rehearsal: `P0`, phase `rehearsal`, standalone ([Stage 1](#stage-1-install-launcher-write));
   - real migration: `P1`, phase `migration`, standalone ([8a](#real-migration)). From then on `rgate` refuses `P0`.
-- **`RPHASE` is set literally on the first line of every `rgate` block, and of 8f's `pgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; the migration's `pgate` checks the session too, the rehearsal's in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
+- **`RPHASE` is set literally on the first line of every `rgate` block, of 8e2's `egate` block and of 8f's `pgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; `egate` and the migration's `pgate` check the session too, the rehearsal's `pgate` in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
 - **Rebinding** to any other image (an older backup while a newer one is authoritative, or a Launcher-layout read) is `rbind … --replaces CURRENT_PHASE`, **its own approval**. `rbind` archives the replaced binding in `$BK/recovery-session-history/`. No gate option skips the session.
 - The session prevents operator mistakes (the wrong folder, a binding left from an earlier phase, the wrong layout). It is not an authorization mechanism: anyone who can run the helpers can rebind.
 
@@ -185,8 +185,8 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
 
 Every host **WRITE** is run by the owner as one chained command, after the agent has run the same gates read-only. Rehearsal attempt 2 used this for Stages 6 and 7.
 
-1. **The agent checks first, read-only:** the gate on its own (`pgate`, or `rgate` with its safety read), the target offset, the image or volume checksums and permissions, and for `rgate` the [recovery session](#recovery-session)'s binding.
-2. **The owner runs one pasted block,** with every step joined by `&&`: `umask 077` and, for `rgate` and the migration's `pgate`, a literal `RPHASE` on the first line, then the session variables, a new evidence folder, **the gate again**, any extra target check, the write with its log saved to that folder, then a short summary (`grep` of "Wrote", "Hash of data verified", "Staying in bootloader"). A failed gate or check writes nothing.
+1. **The agent checks first, read-only:** the gate on its own (`pgate`, `egate`, or `rgate` with its safety read), the target offset, the image or volume checksums and permissions, and for `rgate` the [recovery session](#recovery-session)'s binding.
+2. **The owner runs one pasted block,** with every step joined by `&&`: `umask 077` and, for `rgate`, `egate` and the migration's `pgate`, a literal `RPHASE` on the first line, then the session variables, a new evidence folder, **the gate again**, any extra target check, the write with its log saved to that folder, then a short summary (`grep` of "Wrote", "Hash of data verified", "Staying in bootloader"). A failed gate or check writes nothing.
 3. **The device stays in download mode:** `esp` passes `--after no-reset`.
 4. **The agent verifies read-only** before anything boots (each stage lists what), then gives the boot instructions.
 
@@ -194,7 +194,7 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
 - That keeps the gap between check and write to seconds, but it isn't atomic. Each `esp` call opens its own connection, so a reset, a port change or a power loss in that gap would go unnoticed until the post-write verification. That is one reason every write is verified read-only before anything boots.
 - If any line is missing from the summary, stop and report. **Never retry a write or start a restore automatically.**
 - **Each gate run's records stay separate** ([#42](https://github.com/skwid138/cardputer-lab/issues/42)). A gate writes its records under fixed names in its folder (`$P`; for `pgate`, the rollback read's folder). Running it again there, as the owner's block does after the agent's gate-only run, first moves the earlier run's records into `$P/gate-history/UTC_TIME-before-GATE/` (with `-N` for runs in the same second), so both runs stay on record. If they can't be moved, the gate prints `…; nothing was written` and stops before it touches the device.
-- Pasted blocks contain no comments and quote every variable (zsh-safe: the owner's zsh runs with `interactivecomments` and `shwordsplit` off). The guide's blocks use session variables (`BK`, `R2`, `R6`, `X`, `F`, `P0`, `P1`, `LAUNCHER`, `PORT`; the write blocks inherit `PORT`, and an unset `PORT` stops `esp`); the block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, and the emergency rollback's `RB`, are literal in the guide itself.
+- Pasted blocks contain no comments and quote every variable (zsh-safe: the owner's zsh runs with `interactivecomments` and `shwordsplit` off). The guide's blocks use session variables (`BK`, `R2`, `E`, `R6`, `X`, `F`, `P0`, `P1`, `LAUNCHER`, `PORT`; the write blocks inherit `PORT`, and an unset `PORT` stops `esp`); the block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, and the emergency rollback's `RB`, are literal in the guide itself.
 - **Single app-slot writes** (`fgate`, `fcheck`; [#48](https://github.com/skwid138/cardputer-lab/issues/48)) are not part of this flow: every firmware here is installed by Launcher from SD. The [runbook's helper list](meshcore-identity-backup.md#session-setup-every-session-including-restores) describes them.
 
 ## Stage 0: prerequisites
@@ -595,7 +595,7 @@ Run this only after the rehearsal succeeded, including the Stage 7 rollback. The
   - *Expect:* `rbind: replaced the binding for phase …` (when one was bound), `RBIND-OK phase migration: standalone rollback image …/flash.bin`, then the binding naming `P1`.
   - It changes which image `rgate` accepts, so the owner approves it as its own step, like every rebinding.
 - **From here on `P1` is both the identity source and the rollback image.** `rgate` refuses `P0` and any other phase than `migration`.
-- **Stale bytes [?].** Launcher doesn't erase new data partitions or free space. Under the new layout the guest's `spiffs` (0x730000–0x79FFFF) and the free space up to 0x7EFFFF still hold whatever `P1`'s standalone `spiffs` (0x670000–0x7EFFFF) left there. In the rehearsal that region held only SPIFFS block headers, no file contents [HW✓]. If `P1` has identity-bearing pages there, a guest could read them, or a Launcher partition backup could copy them to SD. Check `P1` offline before 8c (an allow-listed scan of page roles by address, no contents); erasing that range would be a separate approved write.
+- **Stale bytes [?].** Launcher doesn't erase new data partitions or free space. Under the new layout the guest's `spiffs` (0x730000–0x79FFFF) and the free space up to 0x7EFFFF still hold whatever `P1`'s standalone `spiffs` (0x670000–0x7EFFFF) left there. In the rehearsal that region held only SPIFFS block headers, no file contents [HW✓]. If `P1` has identity-bearing pages there, a guest could read them, or a Launcher partition backup could copy them to SD. [8e2](#real-migration) erases that range once, after the layout rebuild and before the real identity is written (owner decision B6, [#50](https://github.com/skwid138/cardputer-lab/issues/50)); its plan lists the block roles found there by address, never contents.
 
 **8b. Extract, pack and verify the real identity** (host only; the owner runs `pack`):
 
@@ -648,11 +648,76 @@ mkdir -m 700 "$R2" && esp read-flash 0 ALL "$R2/flash-current.bin" && esp verify
 - *Expect:* `CHECKPOINT-OK`: `mcdata` is the first and lowest-offset `data/spiffs` entry, size `0x70000`, and holds the (throwaway) identity.
 - No prefix check here: this is the throwaway identity.
 
-**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e; the agent's read-only `pgate` passes first:
+**8e2. Erase the reclaimed regions once (WRITE, needs its own approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e: download mode, Cap removed. The guest's new `spiffs` and the free space above it still hold what `P1`'s `spiffs` and `coredump` left there; Launcher erases neither. This step erases exactly that range, once (owner decision B6, [#50](https://github.com/skwid138/cardputer-lab/issues/50)). It removes stale data; it is not isolation between firmware.
+- **Its own approval:** the approvals of 8c and 8f don't cover it, and neither does the disposable prototype's.
+- **Why here:** after the layout rebuild and before the guest's first storage use (the guest is still `unformatted`), and **before the real identity is written**, so a mistake can cost only the throwaway identity; `P1` still holds the real one.
+
+The agent first runs `egate` on its own (read-only: it writes nothing to the device), with the variables of the block below, and shows the plan:
+
+```sh
+jq '{passed, erase, reclaimed, guest: .guest.filesystem, roles: [.residual[].blocks[] | {offset, role, blocks}], retained: [.retained_residual[] | {destination, roles: [.blocks[] | {offset, role, blocks}]}]}' "$R2/erase-plan.json"
+```
+
+- *Expect:*
+  - `passed: true`, and one range: `0x730000`, length `0xd0000`, last `0x7fffff`;
+  - three stretches: `spiffs` → `guest spiffs` (0x730000, 0x70000), `spiffs` → `unallocated` (0x7a0000, 0x50000) and `coredump` → `unallocated` (0x7f0000, 0x10000);
+  - the guest `unformatted`;
+  - block roles by address (the rehearsal found SPIFFS block headers there: `source-spiffs`);
+  - under `retained`, `bitpir`'s stretch 0x670000–0x72FFFF with no `source-spiffs` blocks. Bit Pirate v1.8's image fills its slot [I], and Launcher 3.0.0 writes only the sectors an install needs [V `writeRawFlashBytes`, `src/idf/idf_update.cpp` @ `4b06de6`].
+- If the plan fails on `reclaimed_bytes_unchanged_since_source` (something wrote into the range since `P1`) or `retained_partitions_hold_no_source_node_pages` (old node data left in an app slot's tail, which this step can't erase), **stop and report**. Don't change the range by hand.
+
+Then the owner runs:
 
 ```sh
 umask 077 && RPHASE=migration &&
-B="$P1" && P="$R2" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
+B="$P1" && IMG="$B/flash.bin" && P="$R2" && RESIDENT=mcdata && RESIDENTSIZE=0x70000 && GUEST=spiffs && GUESTSIZE=0x70000 && ERASEOFF=0x730000 && ERASELEN=0xd0000 &&
+W="$BK/$(date +%Y%m%d-%H%M%S)-stage8e2-erase" && mkdir -m 700 "$W" &&
+egate &&
+esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")" > "$W/erase-region.log" 2>&1 &&
+echo ERASE-COMPLETED &&
+grep -hE "Erasing flash memory region|erased successfully|Staying" "$W/erase-region.log"
+```
+
+- *Expect:*
+  - `egate: erasing 0x730000-0x7fffff (0xd0000 bytes): spiffs to guest spiffs, spiffs to unallocated, coredump to unallocated`;
+  - `EGATE-OK erase 0x730000 length 0xd0000`;
+  - `ERASE-COMPLETED`;
+  - "Erasing flash memory region…", "Flash memory region erased successfully in … seconds." and "Staying in bootloader." [V esptool 5.7.0 `erase_region` messages; the last line as for every `--after no-reset` command].
+- **What `egate` proves first:**
+  - every `rgate` check: this device, security off, `R2` still matches the flash, and `P1` is the session's rollback image for phase `migration`, verifies, and is unchanged after the device checks;
+  - the plan, on files only:
+    - valid tables;
+    - `P1` standalone;
+    - the Launcher layout holds exactly `mcdata` and the guest `spiffs` (stated sizes) and otherwise only apps and `nvs`/`otadata`/`phy`/`coredump`;
+    - the guest holds no filesystem yet;
+    - every sector in the range still holds `P1`'s bytes (or those bytes partly erased);
+    - no retained partition keeps old node pages;
+    - the range is 4 KiB aligned and clear of the bootloader, the table and every partition but the guest;
+  - the plan is exactly `ERASEOFF`/`ERASELEN`;
+  - after the device checks, the whole plan is proven again against `P1` and `R2` as they are then. Only then are `ERASEOFF` and `ERASELEN` recorded for the erase.
+- **Never `erase-flash`, never `--force`.** No `EGATE-OK` means nothing was erased.
+- **Evidence:** `egate`'s records (`erase-plan.json`, `erase-offset.txt`, `erase-length.txt`) stay in `R2` (its `P`), the erase log in `W`.
+
+**Post-erase verification (read-only, before any boot):**
+
+```sh
+umask 077 && E="$BK/$(date +%Y%m%d-%H%M%S)-stage8e2-posterase" &&
+P="$R2" && IMG="$P1/flash.bin" && RESIDENT=mcdata && RESIDENTSIZE=0x70000 && GUEST=spiffs && GUESTSIZE=0x70000 &&
+mkdir -m 700 "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$E/mac.txt" && security_ok "$E/security.txt" && esp read-flash 0 ALL "$E/flash-current.bin" && esp verify-flash 0x0 "$E/flash-current.bin" && echeck "$E/flash-current.bin" && cardlab image verify "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem erased > "$E/verify.json" && echo POSTERASE-OK
+```
+
+- *Expect:* `Verification successful (digest matched)`, `ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged`, `POSTERASE-OK`.
+- That proves the range is all `0xFF` and every other byte equals `R2`; the resident still holds the (throwaway) identity, and the guest reads `erased`.
+- **`E` is now the device's exact state and replaces `R2` from here on.** Don't boot anything before 8f's write is verified.
+- **If `ECHECK-OK` is missing, don't boot.** Keep both reads.
+  - If the only failing check in `$R2/erase-check.json` is `range_0_erased` (an interrupted or short erase), nothing outside the range changed. With a new approval, take a new 8e read and repeat 8e2: the plan is the same range, and a partly erased guest still plans.
+  - If anything outside the range changed (`unchanged_before_range_0`, `unchanged_after_ranges`), stop. With approval, use the [emergency rollback](#emergency-rollback-write) to `P1`.
+
+**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e2; the agent's read-only `pgate` passes first. Its safety read is 8e2's post-erase read `E`, which matches the flash (`R2` no longer does):
+
+```sh
+umask 077 && RPHASE=migration &&
+B="$P1" && P="$E" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
 W="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-write" && mkdir -m 700 "$W" &&
 pgate &&
 [ "$(cat "$P/part-offset.txt")" = "0x2e0000" ] &&
@@ -663,19 +728,19 @@ grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 
 **Source binding:** in the migration, `SRC` must be `$B/flash.bin`: the checksum-verified `P1` read whose `mac.txt` matches the connected device, **and the rollback image that the recovery session binds for phase `migration`** ([8a](#real-migration)'s binding). `BK` comes from the session setup; `RPHASE` is set literally on the block's first line.
 - **Before the device is touched,** `pgate` makes `rgate`'s session check: the session is valid, for phase `migration`, and binds exactly `P1` (folder and image, by file identity), this device, and `P1`'s SHA-256. A missing session, another phase, `P0` (or any other backup of this device) or a `P1` changed since binding stops the block; nothing is written.
-- **After the device checks,** `P1` must still be the bound file with the bound SHA-256, and `R2` and the volume unchanged since before them.
+- **After the device checks,** `P1` must still be the bound file with the bound SHA-256, and `E` and the volume unchanged since before them.
 - No other device's backup, no other file, and no unbound backup can be written. There is no option to skip the session; another source needs its own approved `rbind`.
 
-**Evidence:** `pgate`'s records stay in `R2` (its `P`), the write log in `W`. The agent's gate-only run and this run are both kept: the second moves the first's records into `R2/gate-history/` ([owner-operated gated writes](#owner-operated-gated-writes)).
+**Evidence:** `pgate`'s records stay in `E` (its `P`), the write log in `W`. The agent's gate-only run and this run are both kept: the second moves the first's records into `E/gate-history/` ([owner-operated gated writes](#owner-operated-gated-writes)).
 
 Then the post-write verification (read-only, before any boot). The guest hasn't stored anything yet, so there is no `--guest-filesystem` or `--guest-sha256`. Replace `XXXXXXXX` with the **real** prefix:
 
 ```sh
 umask 077 && V="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-postwrite" &&
-mkdir -m 700 "$V" && esp verify-flash 0x2e0000 "$VOL" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cardlab image verify "$V/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$V/verify.json" && cardlab spiffs verify "$VOL" --against "$P1/flash.bin" --partition spiffs --expect-size 0x70000 > "$V/spiffs-verify.json" && python3 -I -c 'import sys; a, b, v = (open(p, "rb").read() for p in sys.argv[1:4]); s, e = 0x2E0000, 0x350000; sys.exit(0 if a[:s] == b[:s] and a[e:] == b[e:] and b[s:e] == v else 1)' "$R2/flash-current.bin" "$V/flash-current.bin" "$VOL" && echo POSTWRITE-OK
+mkdir -m 700 "$V" && esp verify-flash 0x2e0000 "$VOL" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cardlab image verify "$V/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$V/verify.json" && cardlab spiffs verify "$VOL" --against "$P1/flash.bin" --partition spiffs --expect-size 0x70000 > "$V/spiffs-verify.json" && python3 -I -c 'import sys; a, b, v = (open(p, "rb").read() for p in sys.argv[1:4]); s, e = 0x2E0000, 0x350000; sys.exit(0 if a[:s] == b[:s] and a[e:] == b[e:] and b[s:e] == v else 1)' "$E/flash-current.bin" "$V/flash-current.bin" "$VOL" && echo POSTWRITE-OK
 ```
 
-- *Expect:* two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, and `POSTWRITE-OK`: `mcdata` holds exactly the volume made from `P1`, its identity file is byte-identical to `P1`'s, and nothing outside it changed since `R2`.
+- *Expect:* two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, and `POSTWRITE-OK`: `mcdata` holds exactly the volume made from `P1`, its identity file is byte-identical to `P1`'s, and nothing outside it changed since `E`.
 - On any failure, don't boot; report the failing check names (`jq -r '.checks[] | select(.passed == false) | .name' "$V/verify.json"`). A `FAIL identity_matches_source: …` detail names only labels, counts and sizes.
 
 **8g. Check the identity without radio, then take a read.**
@@ -743,6 +808,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 
 - The real identity is intact after the migration (8g: My ID on screen, `R3` with the real prefix) and after the guest's save, three switches and reload (8h step 4's read; 8i on the mesh). Every checkpoint from 8f on passes `identity_matches_source`: the identity file is byte-identical to `P1`'s.
 - **The guest's data persists:** it saves a profile (8h step 1), its saved bytes are unchanged after three switches (8h step 4, `--guest-sha256`), and the app loads the profile again (8h step 5) [HW].
+- The reclaimed flash was erased once before the guest's first storage use, and verified: the range all `0xFF`, every other byte unchanged (8e2, `ECHECK-OK`).
 - The guest's first storage use left `mcdata` unchanged (8h step 2).
 - With MeshCore as a Launcher resident, the runbook's verification checklist passes on the mesh, and Bluetooth connects and synchronises with the Cap fitted (8i).
 - **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests, with every difference accounted for and its checksums recorded.
@@ -757,6 +823,8 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 |---|---|
 | A gate prints no `GATE-OK`/`PGATE-OK` | Fix the reason it names; nothing was written |
 | `rgate` says the recovery session binds another source or phase, or is missing or invalid | Nothing was written: it stopped before its device checks. Compare the binding (`jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"`) with the block's `B`/`RB` and `RPHASE`, and fix the block. Rebind only with approval ([recovery session](#recovery-session)) |
+| `egate` prints no `EGATE-OK` | Nothing was erased. Read the reason it names (and `$R2/erase-plan.json`); don't change the range by hand |
+| `echeck` prints no `ECHECK-OK` | Don't boot. Keep both reads. If only `range_0_erased` fails, repeat 8e and 8e2 with a new approval. If anything outside the range changed, use the [emergency rollback](#emergency-rollback-write) to `P1`, with approval |
 | A gate prints `…; nothing was written` about `gate-history` | An earlier run's records couldn't be moved aside (for example a file named `gate-history` in the folder). Nothing was written; fix the folder and run the gate again |
 | MeshCore shows onboarding after a write | **Don't complete it.** Power off. With approval, the [emergency rollback](#emergency-rollback-write) to `P0` (`RPHASE=rehearsal`) or `P1` (`RPHASE=migration`) |
 | MeshCore shows onboarding after a guest was installed or used | **Don't complete it.** Power off and take a checkpoint read into a new directory, as evidence. The guest probably shares MeshCore's partition (rehearsal attempt 1). A rollback needs approval |
