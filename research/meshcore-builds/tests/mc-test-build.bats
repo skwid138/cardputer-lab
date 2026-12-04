@@ -1,15 +1,27 @@
 #!/usr/bin/env bats
 # mc-test-build.sh through its command line. A real build needs the lab's PlatformIO cache (about
-# 2.5 GB), so build tests use a fake LAB_CACHE whose `pio` is tests/fixtures/pio: it writes small
-# outputs and the log lines the script checks. Everything else is real: recipe validation and
-# digests, git tree verification of the source tar, pin checks, version stamping, image and stamp
-# checks, and provenance.
+# 2.5 GB), so build tests use a fake LAB_CACHE whose `pio` is tests/fixtures/pio: it writes a
+# structurally valid ESP32-S3 app image (cardlab's test builders) and the log lines the script
+# checks. Everything else is real: recipe validation and digests, input snapshots, git tree
+# verification, integration from a fixture repository, pin checks, version stamping, cardlab's
+# image and slot checks against the manifest's Launcher layout, and provenance.
+# Needs bats >= 1.5, git >= 2.40, jq, and uv with Python 3.12 (or CARDLAB_PYTHON).
 
 bats_require_minimum_version 1.5.0
+
+setup_file() {
+  # One interpreter for the script's cardlab calls and the stub's image fixture.
+  if [ -z "${CARDLAB_PYTHON-}" ]; then
+    CARDLAB_PYTHON=$(uv run --offline --no-project --python 3.12 python -c 'import sys; print(sys.executable)')
+  fi
+  export CARDLAB_PYTHON
+}
 
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../mc-test-build.sh"
   RECIPES="$BATS_TEST_DIRNAME/../recipes"
+  export STUB_FIXTURES="$BATS_TEST_DIRNAME/fixtures"
+  export CARDLAB_TESTS="$BATS_TEST_DIRNAME/../../../tools/cardlab/tests"
   SRC="$BATS_TEST_TMPDIR/src.tar"
   : >"$SRC"
   EMPTY_CACHE="$BATS_TEST_TMPDIR/cache"
@@ -23,13 +35,13 @@ setup() {
   P2_C=5555555555555555555555555555555555555555 P2_T=6666666666666666666666666666666666666666
   RESULT_T=7777777777777777777777777777777777777777
   LIBDEPS_SHA=8888888888888888888888888888888888888888888888888888888888888888
+  CONFLICTS='[]'
 }
 
 g() { git -c user.name=lab -c user.email=lab@example.invalid -c commit.gpgsign=false -c init.defaultBranch=main "$@"; }
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
-# A tiny fork: a base commit and two independent patch branches, merged into the result tree,
-# exported with git archive as the source tar.
-make_fixture() {
+fixture_base() {
   FIX="$BATS_TEST_TMPDIR/fork"
   g init -q "$FIX"
   mkdir -p "$FIX/src"
@@ -40,8 +52,15 @@ build_flags =
   -D FIRMWARE_VERSION='"cardputer-v0.5.0"'   ; reported to the phone app
 EOF
   echo 'int main() { return 0; }' >"$FIX/src/main.cpp"
+  printf 'MeshCore\nline two\nline three\n' >"$FIX/README.md"
   g -C "$FIX" add -A && g -C "$FIX" commit -q -m base
   BASE_C=$(g -C "$FIX" rev-parse HEAD) BASE_T=$(g -C "$FIX" rev-parse 'HEAD^{tree}')
+}
+
+# A tiny fork: a base commit and two independent patch branches, merged cleanly into the result
+# tree, exported with git archive as the source tar.
+make_fixture() {
+  fixture_base
   g -C "$FIX" checkout -q -b p1
   echo 'int p1;' >"$FIX/src/p1.cpp"
   g -C "$FIX" add -A && g -C "$FIX" commit -q -m p1
@@ -57,11 +76,55 @@ EOF
   g -C "$FIX" archive --format=tar --mtime=@1796259925 "$RESULT_T" >"$TAR"
 }
 
+# As make_fixture, but both patches change README.md's second line, so the merge conflicts.
+# The owner's resolution keeps both; RESOLUTION is its diff from patch 1, as the lab tracks it.
+make_conflict_fixture() {
+  fixture_base
+  g -C "$FIX" checkout -q -b p1
+  printf 'MeshCore\nline two (p1)\nline three\n' >"$FIX/README.md"
+  echo 'int p1;' >"$FIX/src/p1.cpp"
+  g -C "$FIX" add -A && g -C "$FIX" commit -q -m p1
+  P1_C=$(g -C "$FIX" rev-parse HEAD) P1_T=$(g -C "$FIX" rev-parse 'HEAD^{tree}')
+  g -C "$FIX" checkout -q -b p2 "$BASE_C"
+  printf 'MeshCore\nline two (p2)\nline three\n' >"$FIX/README.md"
+  echo 'int p2;' >"$FIX/src/p2.cpp"
+  g -C "$FIX" add -A && g -C "$FIX" commit -q -m p2
+  P2_C=$(g -C "$FIX" rev-parse HEAD) P2_T=$(g -C "$FIX" rev-parse 'HEAD^{tree}')
+  g -C "$FIX" checkout -q -b combined "$P1_C"
+  run g -C "$FIX" merge -q --no-edit p2
+  [ "$status" -ne 0 ]
+  printf 'MeshCore\nline two (p1, p2)\nline three\n' >"$FIX/README.md"
+  g -C "$FIX" add -A && g -C "$FIX" commit -q --no-edit
+  RESULT_T=$(g -C "$FIX" rev-parse 'HEAD^{tree}')
+  RESOLUTION="$BATS_TEST_TMPDIR/resolution.patch"
+  g -C "$FIX" diff "$P1_C" HEAD -- README.md >"$RESOLUTION"
+  CONFLICTS='["README.md"]'
+}
+
+# The git tree id of a tar's contents.
+tar_tree() {
+  local d="$BATS_TEST_TMPDIR/tar-tree-$RANDOM"
+  mkdir -p "$d/t"
+  tar -xf "$1" -C "$d/t"
+  g init -q --bare "$d/g"
+  g -C "$d/t" --git-dir="$d/g" --work-tree="$d/t" add -A -f .
+  g --git-dir="$d/g" write-tree
+}
+
+# Refs, objects and status of the fixture clone, to prove a command left it unchanged.
+repo_state() {
+  g -C "$FIX" for-each-ref
+  g -C "$FIX" count-objects -v
+  g -C "$FIX" status --porcelain
+  g -C "$FIX" rev-parse HEAD
+}
+
 # A fake LAB_CACHE with the stub pio, package versions and a small seeded library set.
 make_cache() {
   CACHE="$BATS_TEST_TMPDIR/cache-ok"
-  local core="$CACHE/pio-core-meshcore" seed="$CACHE/build/meshcore-fork/seed-libdeps"
-  mkdir -p "$CACHE/pio-core/penv/bin" "$core/platforms/espressif32" "$seed/MeshCore/src" "$seed/Adafruit BusIO"
+  local core="$CACHE/pio-core-meshcore"
+  SEED="$CACHE/build/meshcore-fork/seed-libdeps"
+  mkdir -p "$CACHE/pio-core/penv/bin" "$core/platforms/espressif32" "$SEED/MeshCore/src" "$SEED/Adafruit BusIO"
   cp "$BATS_TEST_DIRNAME/fixtures/pio" "$CACHE/pio-core/penv/bin/pio"
   chmod +x "$CACHE/pio-core/penv/bin/pio"
   pkg framework-arduinoespressif32 3.20017.241212+sha.dcc1105b
@@ -70,11 +133,11 @@ make_cache() {
   pkg toolchain-riscv32-esp 8.4.0+2021r2-patch5
   pkg toolchain-xtensa-esp32s3 8.4.0+2021r2-patch5
   echo '{"name": "espressif32", "version": "6.11.0"}' >"$core/platforms/espressif32/platform.json"
-  echo '{"name": "MeshCore"}' >"$seed/MeshCore/library.json"
-  echo '// mesh' >"$seed/MeshCore/src/Mesh.h"
-  echo '// busio' >"$seed/Adafruit BusIO/Adafruit_I2CDevice.h"
+  echo '{"name": "MeshCore"}' >"$SEED/MeshCore/library.json"
+  echo '// mesh' >"$SEED/MeshCore/src/Mesh.h"
+  echo '// busio' >"$SEED/Adafruit BusIO/Adafruit_I2CDevice.h"
   # The documented libdeps manifest digest (README), computed independently of the script.
-  LIBDEPS_SHA=$(cd "$seed" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
+  LIBDEPS_SHA=$(cd "$SEED" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 }
 pkg() {
   mkdir -p "$CACHE/pio-core-meshcore/packages/$1"
@@ -84,7 +147,8 @@ pkg() {
 # write_recipe FILE [JQ-FILTER]: the fixture recipe, pretty-printed, optionally modified.
 write_recipe() {
   jq -n --arg bc "$BASE_C" --arg bt "$BASE_T" --arg p1c "$P1_C" --arg p1t "$P1_T" \
-    --arg p2c "$P2_C" --arg p2t "$P2_T" --arg rt "$RESULT_T" --arg lib "$LIBDEPS_SHA" '{
+    --arg p2c "$P2_C" --arg p2t "$P2_T" --arg rt "$RESULT_T" --arg lib "$LIBDEPS_SHA" \
+    --argjson conflicts "$CONFLICTS" '{
       format: "cardputer-lab/meshcore-build-recipe/1",
       name: "fixture",
       version_base: "0.5.0-lab.1",
@@ -94,7 +158,7 @@ write_recipe() {
           {name: "p1", repository: "https://example.invalid/fork", branch: "p1", commit: $p1c, tree: $p1t},
           {name: "p2", repository: "https://example.invalid/fork", branch: "p2", commit: $p2c, tree: $p2t}
         ],
-        conflicts_resolved: [],
+        conflicts_resolved: $conflicts,
         tree: $rt
       },
       build: {
@@ -120,8 +184,9 @@ write_recipe() {
 digest_of() { jq -jSc . "$1" | shasum -a 256 | cut -d' ' -f1; }
 
 build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W" --out "$O" "$@"; }
+integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --repo "$FIX" --integrate "$BATS_TEST_TMPDIR/int.tar" "$@"; }
 
-# ---------------------------------------------------------------- arguments (both modes)
+# ---------------------------------------------------------------- arguments (all modes)
 
 @test "--help prints usage on stdout and exits 0" {
   run --separate-stderr "$SCRIPT" --help
@@ -184,6 +249,22 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   [ "$status" -eq 2 ]
 }
 
+@test "--integrate needs --recipe and --repo, and no build options" {
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  mkdir -p "$BATS_TEST_TMPDIR/repo"
+  run "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --integrate "$BATS_TEST_TMPDIR/int.tar"
+  [ "$status" -eq 2 ]
+  run "$SCRIPT" --repo "$BATS_TEST_TMPDIR/repo" --integrate "$BATS_TEST_TMPDIR/int.tar"
+  [ "$status" -eq 2 ]
+  run "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --repo "$BATS_TEST_TMPDIR/repo" --integrate "$BATS_TEST_TMPDIR/int.tar" --out "$O"
+  [ "$status" -eq 2 ]
+  run "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$SRC" --work "$W" --out "$O" --resolution "$SRC"
+  [ "$status" -eq 2 ]
+  : >"$BATS_TEST_TMPDIR/int.tar"
+  run "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --repo "$BATS_TEST_TMPDIR/repo" --integrate "$BATS_TEST_TMPDIR/int.tar"
+  [ "$status" -eq 2 ]
+}
+
 # ---------------------------------------------------------------- recipe digest and version
 
 @test "--describe gives the canonical digest and the lab version" {
@@ -237,6 +318,8 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
     '.build.flags += ["-D FIRMWARE_VERSION=x"]'
     '.source.base.repository = "café"'
     '.pins.libdeps_sha256 = "short"'
+    'del(.pins.packages["tool-scons"])'
+    'del(.pins.packages["framework-arduinoespressif32"])'
   )
   for c in "${cases[@]}"; do
     write_recipe "$BATS_TEST_TMPDIR/r.json" "$c"
@@ -312,9 +395,104 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   [[ "$stderr" == *"9999999999999999999999999999999999999999 is not in"* ]]
 }
 
+# ---------------------------------------------------------------- integration (R61.3)
+
+@test "--integrate rebuilds a clean merge from the clone and leaves the clone unchanged" {
+  make_fixture
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  before=$(repo_state)
+  integrate
+  [ "$status" -eq 0 ]
+  [ "$(tar_tree "$BATS_TEST_TMPDIR/int.tar")" = "$RESULT_T" ]
+  cmp -s "$TAR" "$BATS_TEST_TMPDIR/int.tar"
+  [ "$(jq -r .source_tree <<<"$output")" = "$RESULT_T" ]
+  [ "$(jq -r .tar_sha256 <<<"$output")" = "$(sha "$BATS_TEST_TMPDIR/int.tar")" ]
+  [ "$(jq -r .resolution <<<"$output")" = null ]
+  [ "$(repo_state)" = "$before" ]
+}
+
+@test "--integrate applies the tracked conflict resolution and reproduces the resolved tree" {
+  make_conflict_fixture
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  before=$(repo_state)
+  integrate --resolution "$RESOLUTION"
+  [ "$status" -eq 0 ]
+  [ "$(tar_tree "$BATS_TEST_TMPDIR/int.tar")" = "$RESULT_T" ]
+  [ "$(jq -r .resolution.sha256 <<<"$output")" = "$(sha "$RESOLUTION")" ]
+  [ "$(jq -c .conflicts_resolved <<<"$output")" = '["README.md"]' ]
+  [ "$(repo_state)" = "$before" ]
+}
+
+@test "--integrate refuses a resolution that gives another tree" {
+  make_conflict_fixture
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  sed 's/line two (p1, p2)/line two (p2, p1)/' "$RESOLUTION" >"$BATS_TEST_TMPDIR/wrong.patch"
+  integrate --resolution "$BATS_TEST_TMPDIR/wrong.patch"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"the recipe needs $RESULT_T"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/int.tar" ]
+}
+
+@test "--integrate refuses unlisted conflicts, listed non-conflicts and a missing resolution" {
+  make_conflict_fixture
+  CONFLICTS='[]'
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  integrate --resolution "$RESOLUTION"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"conflicts in README.md, which the recipe does not list"* ]]
+  CONFLICTS='["README.md", "src/main.cpp"]'
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  integrate --resolution "$RESOLUTION"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"src/main.cpp"* ]]
+  CONFLICTS='["README.md"]'
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  integrate
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no conflict resolution at "*"resolutions/$RESULT_T.patch"* ]]
+  integrate --resolution "$BATS_TEST_TMPDIR/no-such.patch"
+  [ "$status" -eq 2 ]
+  [ ! -e "$BATS_TEST_TMPDIR/int.tar" ]
+}
+
+@test "--integrate refuses a resolution for a recipe without conflicts" {
+  make_fixture
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  : >"$BATS_TEST_TMPDIR/empty.patch"
+  integrate --resolution "$BATS_TEST_TMPDIR/empty.patch"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no resolution applies"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/int.tar" ]
+}
+
+@test "--integrate refuses a resolution that touches a file outside conflicts_resolved" {
+  make_conflict_fixture
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  {
+    cat "$RESOLUTION"
+    g -C "$FIX" diff "$BASE_C" "$P1_C" -- src/p1.cpp | sed 's/int p1;/int p1x;/'
+  } >"$BATS_TEST_TMPDIR/extra.patch"
+  integrate --resolution "$BATS_TEST_TMPDIR/extra.patch"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"touches src/p1.cpp, which is not in conflicts_resolved"* ]]
+}
+
+@test "the published recipes have tracked resolutions for exactly their conflicted files" {
+  for r in "$RECIPES"/*.json; do
+    tree=$(jq -r .source.tree "$r")
+    want=$(jq -r '.source.conflicts_resolved[]' "$r" | LC_ALL=C sort)
+    patch="$BATS_TEST_DIRNAME/../resolutions/$tree.patch"
+    if [ -z "$want" ]; then continue; fi
+    [ -f "$patch" ]
+    # From outside any repository: inside one, git apply ignores paths outside the current directory.
+    got=$(cd "$BATS_TEST_TMPDIR" && git apply --numstat "$patch" | cut -f3 | LC_ALL=C sort)
+    [ "$got" = "$want" ]
+  done
+}
+
 # ---------------------------------------------------------------- recipe builds (stub cache)
 
-@test "a recipe build verifies the tree, stamps the version and writes provenance" {
+@test "a recipe build snapshots its inputs, checks them, stamps the version and writes provenance" {
   make_fixture
   make_cache
   write_recipe "$BATS_TEST_TMPDIR/r.json"
@@ -322,27 +500,48 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   STUB_PIO_MARKER="$BATS_TEST_TMPDIR/flags" build --repo "$FIX"
   [ "$status" -eq 0 ]
   info="$O/build-info.json"
+  [ "$output" = "$(cat "$info")" ]
   [ "$(jq -r .version "$info")" = 1 ]
+  [ "$(jq -r .mode "$info")" = recipe ]
+  [ "$(jq -r .deployment_candidate "$info")" = true ]
   [ "$(jq -r .recipe.sha256 "$info")" = "$d" ]
   [ "$(jq -r .firmware_version "$info")" = "0.5.0-lab.1+${d:0:8}" ]
   [ "$(jq -r .app_reported_version "$info")" = cardputer-v0.5.0 ]
-  [ "$(jq -r .source.tree_verified "$info")" = "$RESULT_T" ]
-  [ "$(jq -r .source.inputs_verified "$info")" = true ]
-  [ "$(jq -r .toolchain.packages.\"toolchain-xtensa-esp32s3\" "$info")" = 8.4.0+2021r2-patch5 ]
-  [ "$(jq -r .image.chip_id "$info")" = 9 ]
-  [ "$(jq -r .image.appended_sha256_valid "$info")" = true ]
-  [ "$(jq -r '.artifacts["firmware.bin"].sha256' "$info")" = "$(shasum -a 256 "$O/firmware.bin" | cut -d' ' -f1)" ]
-  [ "$(jq -r .free_in_meshco_slot "$info")" -eq $((0x170000 - $(wc -c <"$O/firmware.bin"))) ]
-  [ "$output" = "$(cat "$info")" ]
-  # The recipe travels with the artifacts; its canonical form hashes to the digest.
+  # The inputs consumed: snapshots taken at the start, retained and hashed, unchanged at the end.
+  [ "$(jq -r .inputs.recipe.sha256 "$info")" = "$(sha "$BATS_TEST_TMPDIR/r.json")" ]
+  [ "$(jq -r .inputs.source_tar.sha256 "$info")" = "$(sha "$TAR")" ]
+  [ "$(jq -r .inputs.snapshot_unchanged "$info")" = true ]
+  [ "$(jq -r .inputs.recipe.origin_unchanged "$info")" = true ]
+  [ "$(jq -r .inputs.source_tar.origin_unchanged "$info")" = true ]
   cmp -s "$BATS_TEST_TMPDIR/r.json" "$O/recipe.json"
-  [ "$(shasum -a 256 "$O/recipe.canonical.json" | cut -d' ' -f1)" = "$d" ]
+  cmp -s "$TAR" "$O/source.tar"
+  [ "$(sha "$O/recipe.canonical.json")" = "$d" ]
+  [ "$(jq -r .source.tree_verified "$info")" = "$RESULT_T" ]
+  [ "$(jq -r .source.tree_after_build "$info")" = "$RESULT_T" ]
+  [ "$(jq -r .source.inputs_verified "$info")" = true ]
+  [ "$(jq -r .libdeps.manifest_sha256 "$info")" = "$LIBDEPS_SHA" ]
+  [ "$(jq -r '.toolchain.pins.packages["toolchain-xtensa-esp32s3"]' "$info")" = 8.4.0+2021r2-patch5 ]
+  [ "$(jq -c .toolchain.checked_by_package_json_only "$info")" = '["tool-scons"]' ]
+  [ "$(jq -r '.toolchain.checked_in_build_log | index("framework-arduinoespressif32") != null' "$info")" = true ]
+  # Slot capacity and structure, from cardlab slot plan against the manifest's Launcher layout.
+  size=$(wc -c <"$O/firmware.bin" | tr -d ' ')
+  [ "$(jq -r .slot.layout "$info")" = launcher-3.0.0-resident ]
+  [ "$(jq -r .slot.label "$info")" = meshco ]
+  [ "$(jq -r .slot.offset "$info")" -eq $((0x170000)) ]
+  [ "$(jq -r .slot.size "$info")" -eq $((0x170000)) ]
+  [ "$(jq -r .slot.free_bytes "$info")" -eq $((0x170000 - size)) ]
+  [ "$(jq -r .slot.erase_bytes "$info")" -eq $(((size + 4095) / 4096 * 4096)) ]
+  [ "$(jq -r .free_in_meshco_slot "$info")" -eq $((0x170000 - size)) ]
+  [ "$(jq -r .image.chip_id "$info")" = 9 ]
+  [ "$(jq -r .passed "$O/slot-plan.json")" = true ]
+  [ "$(jq -r '[.checks[].name] | index("artifact_is_one_image") != null' "$O/slot-plan.json")" = true ]
+  [ "$(jq -r '.artifacts["firmware.bin"].sha256' "$info")" = "$(sha "$O/firmware.bin")" ]
   (cd "$O" && shasum -a 256 -c SHA256SUMS >/dev/null)
-  grep -q '  recipe.canonical.json$' "$O/SHA256SUMS"
-  grep -q '  build-info.json$' "$O/SHA256SUMS"
+  for f in recipe.canonical.json build-info.json source.tar slot-plan.json; do grep -q "  $f\$" "$O/SHA256SUMS"; done
   # The recipe flags with tokens resolved, then the stamp, last, so it overrides platformio.ini.
   [ "$(cat "$BATS_TEST_TMPDIR/flags")" = "-D DATA_PARTITION='\"mcdata\"' -ffile-prefix-map=$W/tree=. -D FW_VERSION='\"0.5.0-lab.1+${d:0:8}\"'" ]
   LC_ALL=C grep -a -q -F "MeshCore Cardputer v0.5.0-lab.1+${d:0:8}" "$O/firmware.bin"
+  [[ "$stderr" == *"free"* ]]
   [ ! -e "$W/source.git" ]
 }
 
@@ -389,6 +588,23 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   done
 }
 
+@test "a symlink or special file in the seeded libraries exits 3 before creating anything" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  ln -s Mesh.h "$SEED/MeshCore/src/Link.h"
+  build
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"Link.h"* ]]
+  [ ! -e "$O" ]
+  [ ! -e "$W" ]
+  rm "$SEED/MeshCore/src/Link.h"
+  mkfifo "$SEED/MeshCore/src/fifo"
+  build
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"fifo"* ]]
+}
+
 @test "a build that reports an unpinned package version fails" {
   make_fixture
   make_cache
@@ -396,6 +612,25 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   STUB_TOOLCHAIN_VERSION=8.4.0+2021r2-patch6 build
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"toolchain-xtensa-esp32s3"* ]]
+}
+
+@test "a build log that omits a pinned package fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_DROP_PACKAGE=tool-esptoolpy build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"tool-esptoolpy"* ]]
+  [ ! -e "$O/firmware.bin" ]
+}
+
+@test "a build log without packages fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_NO_PACKAGES=1 build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no packages"* ]]
 }
 
 @test "a build whose platform version differs from the pin fails" {
@@ -415,41 +650,6 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   [[ "$stderr" == *"version"* ]]
 }
 
-@test "an image without the app-reported version fails" {
-  make_fixture
-  make_cache
-  write_recipe "$BATS_TEST_TMPDIR/r.json"
-  STUB_NO_APP_VERSION=1 build
-  [ "$status" -eq 1 ]
-  [[ "$stderr" == *"cardputer-v0.5.0"* ]]
-}
-
-@test "an image with a wrong appended SHA-256 fails" {
-  make_fixture
-  make_cache
-  write_recipe "$BATS_TEST_TMPDIR/r.json"
-  STUB_BAD_HASH=1 build
-  [ "$status" -eq 1 ]
-  [[ "$stderr" == *"SHA-256"* ]]
-}
-
-@test "an image that is not an ESP32-S3 app image with an appended SHA-256 fails" {
-  make_fixture
-  make_cache
-  write_recipe "$BATS_TEST_TMPDIR/r.json"
-  for k in STUB_BAD_MAGIC STUB_WRONG_CHIP STUB_NO_HASH_FLAG; do
-    rm -rf "$W" "$O"
-    export "$k=1"
-    build
-    unset "$k"
-    [ "$status" -eq 1 ] || {
-      echo "accepted: $k (status $status)"
-      return 1
-    }
-    [ ! -e "$O/firmware.bin" ]
-  done
-}
-
 @test "an image that still holds the stock splash string fails" {
   make_fixture
   make_cache
@@ -459,13 +659,54 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   [[ "$stderr" == *"still contains"* ]]
 }
 
-@test "a build log without packages fails" {
+@test "an image without the app-reported version fails" {
   make_fixture
   make_cache
   write_recipe "$BATS_TEST_TMPDIR/r.json"
-  STUB_NO_PACKAGES=1 build
+  STUB_NO_APP_VERSION=1 build
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"no packages"* ]]
+  [[ "$stderr" == *"cardputer-v0.5.0"* ]]
+}
+
+@test "a structurally invalid image fails the named cardlab check and leaves no image" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  cases=(
+    "STUB_BAD_CHECKSUM artifact_valid"
+    "STUB_BAD_HASH artifact_valid"
+    "STUB_BAD_SEGMENT artifact_is_esp_image"
+    "STUB_TRAILING artifact_is_one_image"
+    "STUB_WRONG_CHIP artifact_chip_esp32s3"
+    "STUB_NO_APP_DESC artifact_is_app"
+  )
+  for c in "${cases[@]}"; do
+    k=${c% *} check=${c#* }
+    rm -rf "$W" "$O"
+    export "$k=1"
+    build
+    unset "$k"
+    [ "$status" -eq 1 ] || {
+      echo "accepted: $k (status $status)"
+      return 1
+    }
+    [[ "$stderr" == *"$check"* ]] || {
+      echo "$k: expected $check in: $stderr"
+      return 1
+    }
+    [ ! -e "$O/firmware.bin" ]
+  done
+}
+
+@test "an otherwise valid image larger than the meshco slot fails the slot check" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_OVERSIZE=1 build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"artifact_fits_slot"* ]]
+  [[ "$stderr" != *"artifact_valid ("* ]]
+  [ ! -e "$O/firmware.bin" ]
 }
 
 @test "a version base not derived from the tree's version is refused before building" {
@@ -497,15 +738,84 @@ build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TES
   cmp -s "$O/firmware.bin" "$BATS_TEST_TMPDIR/o2/firmware.bin"
 }
 
+@test "a build uses the inputs snapshotted at its start, even if the originals change" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  tar_sha=$(sha "$TAR") recipe_sha=$(sha "$BATS_TEST_TMPDIR/r.json")
+  cp "$TAR" "$BATS_TEST_TMPDIR/tar.orig"
+  STUB_DURING_BUILD="printf junk >>'$TAR'; printf ' ' >>'$BATS_TEST_TMPDIR/r.json'" build
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .inputs.source_tar.sha256 "$O/build-info.json")" = "$tar_sha" ]
+  [ "$(jq -r .inputs.recipe.sha256 "$O/build-info.json")" = "$recipe_sha" ]
+  [ "$(jq -r .inputs.source_tar.origin_unchanged "$O/build-info.json")" = false ]
+  [ "$(jq -r .inputs.recipe.origin_unchanged "$O/build-info.json")" = false ]
+  cmp -s "$BATS_TEST_TMPDIR/tar.orig" "$O/source.tar"
+  [[ "$stderr" == *"changed during the build"* ]]
+}
+
+@test "a source tar replaced after the snapshot does not reach the build" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  cp "$TAR" "$BATS_TEST_TMPDIR/tar.orig"
+  g -C "$FIX" archive --format=tar "$P1_C" >"$BATS_TEST_TMPDIR/other.tar"
+  # Runs during the pin check, after the snapshot and before the tree is unpacked and verified.
+  STUB_ON_VERSION="cp '$BATS_TEST_TMPDIR/other.tar' '$TAR'" build
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .source.tree_verified "$O/build-info.json")" = "$RESULT_T" ]
+  [ "$(jq -r .inputs.source_tar.origin_unchanged "$O/build-info.json")" = false ]
+  cmp -s "$BATS_TEST_TMPDIR/tar.orig" "$O/source.tar"
+}
+
+@test "a change to an input snapshot during the build fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_DURING_BUILD="printf junk >>'$W/inputs/source.tar'" build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"source snapshot changed"* ]]
+  [ ! -e "$O/firmware.bin" ]
+  rm -rf "$W" "$O"
+  STUB_DURING_BUILD="printf ' ' >>'$W/inputs/recipe.json'" build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"recipe snapshot changed"* ]]
+  [ ! -e "$O/firmware.bin" ]
+}
+
+@test "a change to the source tree during the build fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_DURING_BUILD="echo '// changed' >>src/main.cpp" build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"source tree changed"* ]]
+  [ ! -e "$O/firmware.bin" ]
+}
+
 # ---------------------------------------------------------------- legacy mode (stub cache)
 
-@test "legacy mode keeps its summary fields" {
+@test "legacy mode is labelled experimental and keeps its summary fields" {
   make_fixture
   make_cache
   LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --source "$TAR" --epoch 1796259925 --work "$W" --out "$O" --flags "-D X=1"
   [ "$status" -eq 0 ]
-  [ "$(jq -c 'keys' <<<"$output")" = '["build_seconds","extra_build_flags","firmware_bin_bytes","firmware_bin_sha256","firmware_elf_sha256","flash","free_in_meshco_slot","meshco_slot_bytes","platformio","ram","source_date_epoch","source_tar_sha256","version"]' ]
+  [ "$(jq -c 'keys' <<<"$output")" = '["build_seconds","deployment_candidate","extra_build_flags","firmware_bin_bytes","firmware_bin_sha256","firmware_elf_sha256","flash","free_in_meshco_slot","meshco_slot_bytes","mode","platformio","ram","source_date_epoch","source_tar_sha256","version"]' ]
+  [ "$(jq -r .mode <<<"$output")" = legacy-experimental ]
+  [ "$(jq -r .deployment_candidate <<<"$output")" = false ]
   [ "$(jq -r .extra_build_flags <<<"$output")" = "-D X=1" ]
+  [[ "$stderr" == *"not a deployment candidate"* ]]
   (cd "$O" && shasum -a 256 -c SHA256SUMS >/dev/null)
   LC_ALL=C grep -a -q -F "MeshCore Cardputer v0.5.0" "$O/firmware.bin"
+}
+
+@test "legacy mode records the source tar it snapshotted at its start" {
+  make_fixture
+  make_cache
+  tar_sha=$(sha "$TAR")
+  STUB_DURING_BUILD="printf junk >>'$TAR'" LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" \
+    --source "$TAR" --epoch 1796259925 --work "$W" --out "$O" --flags ""
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .source_tar_sha256 <<<"$output")" = "$tar_sha" ]
+  [[ "$stderr" == *"changed during the build"* ]]
 }
