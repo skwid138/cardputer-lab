@@ -1303,6 +1303,33 @@ def test_fetch_never_writes_through_a_symlinked_cache_directory(
     assert files_under(outside) == []
 
 
+def test_fetch_refuses_a_symlinked_cache_directory_that_appears_after_the_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R45.3, fault injection: the cache looked empty when checked, then a directory below it
+    became a symlink before the download wrote anything. The write path refuses it too."""
+    from cardlab import firmware
+
+    blob = merged_blob()
+    real_read = firmware.read_cached
+    checked: list[str] = []
+
+    def stale_check(cache: Path, entry: Any) -> tuple[str, bytes | None, str]:
+        if not checked:
+            checked.append(entry.key)
+            outside_cache(tmp_path, "guest", None)  # the layout changes after this check
+            return "missing", None, ""
+        return real_read(cache, entry)
+
+    monkeypatch.setattr(firmware, "read_cached", stale_check)
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
+    assert "nothing was written through it" in report["artifacts"][0]["detail"]
+    assert files_under(tmp_path / "outside") == []
+
+
 def test_the_cache_root_itself_may_be_a_symlink(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

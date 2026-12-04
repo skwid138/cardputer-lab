@@ -345,6 +345,8 @@ def test_ancestors_differing_only_in_case_are_ambiguous(
     assert code == 1
     guest = next(e for e in report["library"] if e["id"] == "guest")
     assert guest["state"] == "ambiguous"
+    # Catalogued entries that aren't on the card stay unlisted, ambiguous directory or not.
+    assert {e["id"] for e in report["library"]} == {"meshcore", "guest"}
     assert "FAIL library_files_verified: " in err
     code, report, _ = sd(capsys, repo, "plan", str(root))
     action = next(a for a in report["actions"] if a["id"] == "guest")
@@ -366,6 +368,9 @@ def test_plan_never_copies_into_a_directory_that_differs_only_in_case(
     put(root, "firmware/guest/readme.txt", b"an unmanaged file")
     add_case_twin(root, "firmware/GUEST/other.txt", monkeypatch, listing)
     cache = cache_with(repo, ("guest", GUEST))
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    guest = next(e for e in report["library"] if e["id"] == "guest")
+    assert guest["state"] == "ambiguous"  # not merely missing: where it belongs is unclear
     code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
     assert code == 1
     assert actions(report) == {"meshcore": "skip", "guest": "conflict"}
