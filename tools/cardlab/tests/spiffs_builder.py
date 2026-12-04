@@ -114,5 +114,10 @@ class SpiffsBuilder:
     def set_index_entry(self, header_page: int, entry: int, value: int) -> None:
         self._put_u16(header_page * PAGE + 49 + entry * 2, value)
 
+    def skip_to_block(self, block: int) -> None:
+        """Allocate the next pages from ``block`` on, as wear levelling spreads them."""
+        assert block * PAGES_PER_BLOCK >= self._next_page
+        self._next_page = block * PAGES_PER_BLOCK
+
     def build(self) -> bytes:
         return bytes(self.image)

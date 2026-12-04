@@ -72,9 +72,15 @@ setup() {
   esp() {
     echo "esp $*" >>"$CALLS"
     case "$1" in
-      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
+      read-mac)
+        [ -z "${ESP_READ_MAC_HOOK-}" ] || eval "$ESP_READ_MAC_HOOK"
+        printf '%s\n' "$ESP_READ_MAC_OUT"
+        ;;
       get-security-info) printf '%s\n' "$SECURITY_DISABLED" ;;
-      verify-flash) return "${ESP_VERIFY_RC:-0}" ;;
+      verify-flash)
+        [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
+        return "${ESP_VERIFY_RC:-0}"
+        ;;
       write-flash) echo WROTE ;;
     esac
   }
@@ -83,6 +89,7 @@ setup() {
     local context table=""
     case "$1 $2" in
       "image verify")
+        [ -z "${CARDLAB_VERIFY_HOOK-}" ] || eval "$CARDLAB_VERIFY_HOOK"
         [ "$4" = --sha256sums ] && [ "$5" = "$B/SHA256SUMS" ] || return 2
         context="${*:6}"
         if [ "${CARDLAB_VERIFY_RC:-0}" != 0 ]; then
@@ -96,7 +103,7 @@ setup() {
           "launcher:") [ -z "${CLEAN_GUEST-}" ] || table="$LAUNCHER_TABLE" ;;
         esac
         if [ -n "$table" ]; then
-          echo "{\"version\": 1, \"passed\": true, \"partition_table\": ${VERIFY_TABLE-$table}}"
+          echo "{\"version\": 1, \"passed\": true, \"image\": {\"sha256\": \"${VERIFY_IMAGE_SHA-$(shasum -a 256 <"$3" | cut -d' ' -f1)}\"}, \"partition_table\": ${VERIFY_TABLE-$table}}"
           return 0
         fi
         echo '{"version": 1, "passed": false}'
@@ -114,6 +121,9 @@ r1() { rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size
 r2() { rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"; }
 refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 refute_device() { ! grep -q '^esp ' "$CALLS"; }
+# Output assertions that fail the test under bash 3.2 too (see pgate.bats).
+has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 1; }; }
+lacks() { [[ "$output" != *"$1"* ]] || { echo "unexpected in the output: $1" >&2; return 1; }; }
 
 # --- rgate: the bound source ---
 
@@ -322,6 +332,145 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   [[ "$output" == *"differs from the one bound"* ]]
   refute_written
   refute_device
+}
+
+# --- rgate: the bound image is checked again after the device checks (#47) ---
+
+@test "rgate: the bound image changed during the device checks blocks the write" {
+  # The write reopens IMG by path minutes after the session check. A change while the device
+  # is checked must stop the chain: during verify-flash, with SHA256SUMS rewritten to match
+  # (so the real backup verify would pass too), or during that final backup verify.
+  cp "$P1/flash.bin" "$BK/bound.bin"
+  cp "$P1/SHA256SUMS" "$BK/bound.sums"
+  local change='chmod 600 "$IMG" && printf "\x02" | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null && (cd "$B" && shasum -a 256 flash.bin >SHA256SUMS)'
+  for hook in verify-flash backup-verify; do
+    ESP_VERIFY_HOOK=""
+    CARDLAB_VERIFY_HOOK=""
+    if [ "$hook" = verify-flash ]; then ESP_VERIFY_HOOK="$change"; else CARDLAB_VERIFY_HOOK="$change"; fi
+    : >"$CALLS"
+    run r1
+    [ "$status" -ne 0 ] || { echo "written after a change during $hook" >&2; return 1; }
+    has "$IMG is no longer the bound file with the bound SHA-256"
+    lacks GATE-OK
+    refute_written
+    cp "$BK/bound.bin" "$P1/flash.bin"
+    cp "$BK/bound.sums" "$P1/SHA256SUMS"
+  done
+}
+
+@test "rgate: a bound image removed during the device checks blocks the write" {
+  ESP_VERIFY_HOOK='mv "$IMG" "$BK/moved.bin"'
+  run r1
+  [ "$status" -ne 0 ]
+  has "is no longer the bound file"
+  refute_written
+}
+
+@test "rgate: an image path that resolves to another, identical file after the device checks blocks the write" {
+  # B and IMG reach P1 through a symlink, retargeted during the device checks to a
+  # byte-identical copy: the digest still matches, but it is no longer the bound file.
+  ln -s "$P1" "$BK/p1-link"
+  cp -R "$P1" "$BK/p1-copy"
+  B="$BK/p1-link"
+  IMG="$BK/p1-link/flash.bin"
+  run rgate
+  [ "$status" -eq 0 ]
+  ESP_VERIFY_HOOK='rm "$BK/p1-link" && ln -s "$BK/p1-copy" "$BK/p1-link"'
+  : >"$CALLS"
+  run r1
+  [ "$status" -ne 0 ]
+  has "is no longer the bound file"
+  refute_written
+}
+
+@test "rgate: the recheck uses the session as recorded, not the live file" {
+  # Rebinding the changed image while the device is checked does not let it through.
+  ESP_VERIFY_HOOK='chmod 600 "$IMG" && printf "\x02" | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null && write_session migration "$P1" "$P1/flash.bin" standalone'
+  run r1
+  [ "$status" -ne 0 ]
+  has "is no longer the bound file with the bound SHA-256"
+  refute_written
+}
+
+# --- the recorded session and the device identity stay consistent through a gate run (R62.1/2) ---
+
+@test "rgate: a recorded session changed during the device checks blocks the write" {
+  local edit
+  for edit in '.created_utc = "20261204T000000Z"' '.layout = "standalone"'; do
+    ESP_VERIFY_HOOK="jq -c '$edit' \"\$P/session-now.json\" >\"\$P/s.tmp\" && mv \"\$P/s.tmp\" \"\$P/session-now.json\""
+    rm -rf "$P/gate-history"
+    : >"$CALLS"
+    run r1
+    [ "$status" -ne 0 ] || { echo "written after the recorded session changed: $edit" >&2; return 1; }
+    has "the recorded session $P/session-now.json changed during the checks"
+    refute_written
+  done
+}
+
+@test "rgate: another device, with the backup's MAC record changed to match it, blocks the write" {
+  # The device MAC is compared with the session's, not only with mac.txt, which could change.
+  ESP_READ_MAC_HOOK='printf "%s\n" "$OTHER_MAC" >"$B/mac.txt"'
+  ESP_READ_MAC_OUT="MAC:                $OTHER_MAC"
+  run r1
+  [ "$status" -ne 0 ]
+  has "differs from the session's"
+  refute_written
+}
+
+@test "rgate: a recorded session that changes while it is being loaded is refused before the device" {
+  # The copy is rewritten between the reads of its fields (the third jq call in the run), so
+  # the loaded values could mix two versions: the load must notice and refuse.
+  jq() { # counted in a file: most calls run in command substitutions (subshells)
+    echo x >>"$BATS_TEST_TMPDIR/jq-calls"
+    if [ "$(grep -c . "$BATS_TEST_TMPDIR/jq-calls")" -eq 3 ] && [ -f "$P/session-now.json" ]; then
+      command jq -c '.created_utc = "20261204T000000Z"' "$P/session-now.json" >"$P/s.tmp" &&
+        command mv "$P/s.tmp" "$P/session-now.json"
+    fi
+    command jq "$@"
+  }
+  run r1
+  unset -f jq
+  [ "$status" -ne 0 ]
+  has "is invalid"
+  refute_written
+  refute_device
+}
+
+@test "rgate: the backup is verified with the validated Launcher context, even if the record changes and is restored" {
+  # The context comes from the values loaded once, not from the file minutes later.
+  IMAGE_LAYOUT=launcher
+  write_session migration "$P1" "$P1/flash.bin" launcher
+  ESP_VERIFY_HOOK='cp "$P/session-now.json" "$BK/kept.json" && jq -c ".guest_filesystem = \"erased\"" "$BK/kept.json" >"$P/session-now.json"'
+  CARDLAB_VERIFY_HOOK='[ ! -f "$BK/kept.json" ] || cp "$BK/kept.json" "$P/session-now.json"'
+  run r1
+  [ "$status" -eq 0 ]
+  grep -qx "cardlab image verify $IMG --sha256sums $B/SHA256SUMS $LAUNCHER_ARGS" "$CALLS"
+}
+
+@test "rgate: a standalone record turned into a Launcher one during the device checks is refused as changed" {
+  ESP_VERIFY_HOOK='jq -c ". + {layout: \"launcher\", resident: \"mcdata\", resident_size: \"0x70000\", guest: \"spiffs\", guest_size: \"0x70000\", guest_filesystem: \"littlefs\"}" "$P/session-now.json" >"$P/s.tmp" && mv "$P/s.tmp" "$P/session-now.json"'
+  run r1
+  [ "$status" -ne 0 ]
+  has "the recorded session $P/session-now.json changed during the checks"
+  refute_written
+}
+
+@test "r2check and r2extract leave no captured session values behind either" {
+  rgate >/dev/null && r2check >/dev/null && r2extract >/dev/null
+  [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]
+}
+
+@test "rgate leaves no captured session values behind in the caller's shell" {
+  rgate >/dev/null
+  [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]
+}
+
+@test "r2check: a backup report for another image than the bound one blocks the SPIFFS-only restore" {
+  VERIFY_IMAGE_SHA="$(printf '%064d' 7)"
+  run r2
+  [ "$status" -ne 0 ]
+  has "not for the bound image"
+  refute_written
 }
 
 @test "rgate: a corrupted backup that no longer verifies blocks the write" {
