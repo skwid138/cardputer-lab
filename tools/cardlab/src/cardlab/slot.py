@@ -5,9 +5,11 @@ the firmware artifact. Nothing talks to a device.
 
 ``plan`` passes only when:
 
-- the pre-write read is a complete 8 MiB image with a valid partition table;
-- exactly one partition carries the requested label, and it is an app partition with
-  exactly the requested subtype, offset and size;
+- the pre-write read is a complete 8 MiB image with a valid partition table, by the one strict
+  reading in ``partitions`` (nothing but erased bytes after the MD5 entry, among others);
+- exactly one partition carries the requested label (OTA apps may share a label, but such a
+  label is never a target), and it is an app partition with exactly the requested subtype,
+  offset and size;
 - the artifact has the expected SHA-256 and is exactly one valid ESP32-S3 app image
   (checksum and appended SHA-256 valid, an app description, no trailing bytes), so a
   bootloader, a merged full-flash image or a truncated download is refused;
@@ -27,18 +29,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from cardlab.app_image import AppImageError, parse_esp_image
-from cardlab.partitions import (
-    TABLE_MAX_LENGTH,
-    TABLE_OFFSET,
-    Partition,
-    PartitionTableError,
-    parse_partition_table,
-)
+from cardlab.partitions import TABLE_OFFSET, Partition, PartitionTableError, flash_table
 
 FLASH_SIZE = 8 * 1024 * 1024
 ESP32S3_CHIP_ID = 9
 SECTOR = 0x1000
-_ENTRY_SIZE = 32
 PROTECTED_END = TABLE_OFFSET + 0x1000  # the bootloader (from 0x0) and the partition table
 PROTECTED_NAME = "bootloader and partition table"
 APP_SUBTYPES = ["factory", "test", *(f"ota_{n}" for n in range(16))]
@@ -124,25 +119,12 @@ def plan(prewrite: bytes, artifact: bytes, request: SlotRequest) -> dict[str, An
     artifact_checks, report["artifact"] = _artifact_checks(artifact, request.artifact_sha256)
     checks += artifact_checks
     try:
-        table = parse_partition_table(
-            prewrite[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(prewrite)
-        )
+        table = flash_table(prewrite)
     except PartitionTableError as error:
         checks.append(_Check("partition_table_readable", False, str(error)))
         return _finish(report, checks)
-    checks.append(
-        _Check(
-            "partition_table_valid",
-            table.md5_valid is True and not table.problems,
-            "; ".join(table.problems),
-        )
-    )
-    # The parser stops at the MD5 entry, but ESP-IDF's bootloader reads on to the end
-    # marker, so an entry hidden after the MD5 would escape every check here.
-    table_end = TABLE_OFFSET + (len(table.partitions) + 1) * _ENTRY_SIZE
-    rest = prewrite[table_end : TABLE_OFFSET + TABLE_MAX_LENGTH]
-    checks.append(_Check("partition_table_ends_after_md5", rest == b"\xff" * len(rest)))
-    matches = [p for p in table.partitions if p.label == request.label]
+    checks.append(_Check("partition_table_valid", table.valid, "; ".join(table.problems)))
+    matches = table.labelled(request.label)
     checks.append(_Check("target_unique", len(matches) == 1, f"{len(matches)} with this label"))
     if len(matches) != 1:
         return _finish(report, checks)

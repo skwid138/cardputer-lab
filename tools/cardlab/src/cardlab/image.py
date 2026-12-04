@@ -18,6 +18,7 @@ from cardlab.partitions import (
     Partition,
     PartitionTable,
     PartitionTableError,
+    flash_table,
     parse_partition_table,
 )
 from cardlab.spiffs import SpiffsError, SpiffsFile, SpiffsVolume, read_spiffs
@@ -238,9 +239,7 @@ def verify(
         checks.append(Check("bootloader_valid", False, str(error)))
 
     try:
-        table = parse_partition_table(
-            blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(blob)
-        )
+        table = flash_table(blob)
     except PartitionTableError as error:
         report["partition_table"] = {"error": str(error)}
         checks.append(Check("partition_table_readable", False, str(error)))
@@ -260,7 +259,7 @@ def verify(
             for p in table.partitions
         ],
     }
-    checks.append(Check("partition_table_valid", table.md5_valid is True and not table.problems))
+    checks.append(Check("partition_table_valid", table.valid, "; ".join(table.problems)))
 
     _verify_apps(blob, table, report, checks)
     _verify_data(blob, table, report, checks, expected_prefix, guest)
@@ -399,9 +398,13 @@ def _verify_resident(
     both keeps a later re-sort from changing what MeshCore mounts.
     """
     spiffs = _spiffs_partitions(table)
-    matches = [p for p in spiffs if p.label == label]
-    present = len(matches) == 1
-    detail = "" if present else f"{len(matches)} SPIFFS partitions are labelled {label}"
+    # A label that names more than one partition selects none, even where Launcher allows the
+    # duplicate (an OTA app sharing it): see PartitionTable.labelled.
+    matches = table.labelled(label)
+    present = len(matches) == 1 and (matches[0].type, matches[0].subtype) == (0x01, _SUBTYPE_SPIFFS)
+    detail = "" if present else f"{len(matches)} partitions are labelled {label}"
+    if len(matches) == 1 and not present:
+        detail = f"{label} is {matches[0].type_name}/{matches[0].subtype_name}, not data/spiffs"
     checks.append(Check("resident_partition_present", present, detail))
     report["resident"] = None
     if present:
@@ -648,12 +651,10 @@ def _identity_file(
 
 def _source_table(blob: bytes) -> tuple[PartitionTable | None, str]:
     try:
-        table = parse_partition_table(
-            blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(blob)
-        )
+        table = flash_table(blob)
     except PartitionTableError:
         return None, "the source's partition table is unreadable"
-    if table.md5_valid is not True or table.problems:
+    if not table.valid:
         return None, "the source's partition table is invalid"
     return table, ""
 
@@ -735,14 +736,16 @@ def _verify_deleting(
     ``expected_spiffs_link`` (None: no link) and no FAT links. Absent or unreadable registry
     entries are never taken to mean "nothing else is erased".
     """
-    apps = [
-        p
-        for p in table.partitions
-        if p.label == app and p.type == 0x00 and 0x10 <= p.subtype <= 0x1F
-    ]
-    residents = [p for p in table.partitions if p.label == resident]
-    present = len(apps) == 1
-    checks.append(Check("deleting_app_present", present, "" if present else f"no OTA app {app}"))
+    # Launcher deletes the first OTA app with this label, but a label naming more than one
+    # partition is not one the procedure can mean (PartitionTable.labelled).
+    labelled = table.labelled(app)
+    apps = [p for p in labelled if p.type == 0x00 and 0x10 <= p.subtype <= 0x1F]
+    residents = table.labelled(resident)
+    present = len(labelled) == 1 and len(apps) == 1
+    detail = "" if present else f"no OTA app {app}"
+    if len(labelled) > 1:
+        detail = f"{len(labelled)} partitions are labelled {app}"
+    checks.append(Check("deleting_app_present", present, detail))
     report["deleting"] = None
     unknown = _registry_unknown(registry)
     record = None if unknown or registry is None else registry.apps.get(app)

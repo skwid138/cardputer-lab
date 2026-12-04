@@ -3,6 +3,15 @@
 Format: 32-byte entries (magic AA 50, type, subtype, offset, size, 16-byte label, flags),
 optionally followed by an MD5 entry (EB EB, 14 x FF, then the MD5 of all prior entries),
 then erased bytes (FF). Reference: ESP-IDF gen_esp32part.py and the partition-tables guide.
+
+This is the one strict reading every cardlab gate uses (R62.4): ``PartitionTable.valid`` is
+the verdict, and ``problems`` says why it is False. Its readers disagree about what follows
+the MD5 entry. ESP-IDF v4.4.7's bootloader (flash_partitions.c, esp_partition_table_verify)
+reads on to an end marker and accepts entries there, while the running app (partition.c,
+load_partitions), M5Launcher 3.0.0 (partition_table_model.cpp,
+launcherPartitionParseInternal) and the MD5 stop at the MD5 entry. gen_esp32part.py
+(to_binary) and Launcher (launcherPartitionBuild) write only 0xFF after it, leaving room for
+an end marker, so anything else there is a problem.
 """
 
 import hashlib
@@ -78,8 +87,24 @@ class PartitionTable:
     md5_valid: bool | None
     problems: list[str] = field(default_factory=list)
 
+    @property
+    def valid(self) -> bool:
+        """The strict verdict: an MD5 entry that matches, and no problem at all."""
+        return self.md5_valid is True and not self.problems
+
+    def labelled(self, label: str) -> list[Partition]:
+        """Every entry carrying ``label``, in table order.
+
+        Launcher lets an OTA app share its label with another partition (``layout_problems``),
+        so a label alone may name several. That table is valid, but such a label selects
+        nothing: anything that picks a partition by label must find exactly one here.
+        """
+        return [p for p in self.partitions if p.label == label]
+
     def by_label(self, label: str) -> Partition | None:
-        return next((p for p in self.partitions if p.label == label), None)
+        """The one partition labelled ``label``; None when no entry, or more than one, has it."""
+        matches = self.labelled(label)
+        return matches[0] if len(matches) == 1 else None
 
     def app_partitions(self) -> list[Partition]:
         return [p for p in self.partitions if p.type == 0x00]
@@ -119,7 +144,7 @@ def parse_partition_table(blob: bytes, *, flash_size: int | None = None) -> Part
             md5_valid = chunk[16:] == hashlib.md5(data[:position]).digest()
             if not md5_valid:
                 problems.append("partition table MD5 does not match its entries")
-            position += _ENTRY.size
+            problems.extend(_after_md5_problems(data, position + _ENTRY.size))
             break
         elif chunk == b"\xff" * _ENTRY.size:
             break
@@ -132,6 +157,37 @@ def parse_partition_table(blob: bytes, *, flash_size: int | None = None) -> Part
         problems.append("no MD5 entry; the table cannot be checked for corruption")
     problems.extend(layout_problems(partitions, flash_size))
     return PartitionTable(partitions, md5_valid, problems)
+
+
+def flash_table(image: bytes) -> PartitionTable:
+    """The partition table of a full flash image, its partitions bounded by the image's size.
+
+    Raises PartitionTableError when no table can be read; judge the rest by ``valid``.
+    """
+    return parse_partition_table(
+        image[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(image)
+    )
+
+
+def _after_md5_problems(data: bytes, start: int) -> list[str]:
+    """Everything after the MD5 entry must be erased, with room for an end marker.
+
+    ESP-IDF v4.4.7's bootloader would read an entry there that the MD5, the running app and
+    Launcher never see, refuses a second MD5 entry or a zero magic, and refuses a table with
+    no end marker in its 0xC00 bytes. gen_esp32part.py and Launcher write none of these.
+    """
+    rest = data[start:]
+    if not rest:
+        return [
+            "no end-of-table marker after the MD5 entry; ESP-IDF's bootloader rejects the table"
+        ]
+    erased = len(rest) - len(rest.lstrip(b"\xff"))
+    if erased == len(rest):
+        return []
+    return [
+        f"bytes after the MD5 entry are not erased (first at table offset 0x{start + erased:x}); "
+        "ESP-IDF's bootloader reads on past the MD5 entry, the MD5 and the running app don't"
+    ]
 
 
 _SECTOR = 0x1000
