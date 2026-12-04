@@ -99,6 +99,8 @@ make_conflict_fixture() {
   RESOLUTION="$BATS_TEST_TMPDIR/resolution.patch"
   g -C "$FIX" diff "$P1_C" HEAD -- README.md >"$RESOLUTION"
   CONFLICTS='["README.md"]'
+  TAR="$BATS_TEST_TMPDIR/source.tar"
+  g -C "$FIX" archive --format=tar --mtime=@1796259925 "$RESULT_T" >"$TAR"
 }
 
 # The git tree id of a tar's contents.
@@ -293,6 +295,7 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   [ "$(jq -r .firmware_version <<<"$output")" = "0.5.0-lab.1+${d:0:8}" ]
   [ "$(jq -r .source_tree <<<"$output")" = "$RESULT_T" ]
   [ "$(jq -r .inputs_verified <<<"$output")" = false ]
+  [ "$(jq -r .integration_verified <<<"$output")" = false ]
 }
 
 @test "the digest ignores formatting and key order" {
@@ -375,6 +378,7 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --describe --repo "$FIX"
   [ "$status" -eq 0 ]
   [ "$(jq -r .inputs_verified <<<"$output")" = true ]
+  [ "$(jq -r .integration_verified <<<"$output")" = true ]
 }
 
 @test "--repo refuses a wrong tree, an unknown commit, a foreign base and stacked patches" {
@@ -535,6 +539,8 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   [ "$(jq -r .source.tree_verified "$info")" = "$RESULT_T" ]
   [ "$(jq -r .source.tree_after_build "$info")" = "$RESULT_T" ]
   [ "$(jq -r .source.inputs_verified "$info")" = true ]
+  [ "$(jq -r .source.integration_verified "$info")" = true ]
+  [ "$(jq -r .source.resolution "$info")" = null ]
   [ "$(jq -r .libdeps.manifest_sha256 "$info")" = "$LIBDEPS_SHA" ]
   [ "$(jq -r .libdeps.unchanged_after_build "$info")" = true ]
   [ "$(jq -r .tooling.script_sha256 "$info")" = "$(sha "$SCRIPT")" ]
@@ -835,7 +841,51 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   [ "$status" -eq 0 ]
   [ "$(jq -r .deployment_candidate "$O/build-info.json")" = false ]
   [ "$(jq -r .source.inputs_verified "$O/build-info.json")" = false ]
+  [ "$(jq -r .source.integration_verified "$O/build-info.json")" = false ]
   [[ "$stderr" == *"not a deployment candidate"* ]]
+}
+
+@test "a deployment-candidate build reconstructs its tree from the commits and the resolution" {
+  make_conflict_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  build --repo "$FIX" --resolution "$RESOLUTION"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .deployment_candidate "$O/build-info.json")" = true ]
+  [ "$(jq -r .source.integration_verified "$O/build-info.json")" = true ]
+  [ "$(jq -r .source.resolution.sha256 "$O/build-info.json")" = "$(sha "$RESOLUTION")" ]
+  [ "$(jq -r .source.tree_verified "$O/build-info.json")" = "$RESULT_T" ]
+}
+
+@test "a recipe tree that the commits do not produce is refused for a deployment candidate" {
+  make_fixture
+  make_cache
+  # The tar and the recipe agree on a tree, and the commits check out, but merging the commits
+  # does not give that tree: only patch 1's tree is supplied.
+  g -C "$FIX" archive --format=tar --mtime=@1796259925 "$P1_T" >"$TAR"
+  write_recipe "$BATS_TEST_TMPDIR/r.json" ".source.tree = \"$P1_T\""
+  STUB_PIO_MARKER="$BATS_TEST_TMPDIR/flags" build --repo "$FIX"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"the integration gives tree $RESULT_T; the recipe needs $P1_T"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/flags" ]
+  [ ! -e "$O" ]
+  # Without --repo the same build runs, at the lower verification level only.
+  build
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .deployment_candidate "$O/build-info.json")" = false ]
+  [ "$(jq -r .source.integration_verified "$O/build-info.json")" = false ]
+  [ "$(jq -r .source.tree_verified "$O/build-info.json")" = "$P1_T" ]
+}
+
+@test "a wrong conflict resolution refuses a deployment-candidate build" {
+  make_conflict_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  sed 's/line two (p1, p2)/line two (p2, p1)/' "$RESOLUTION" >"$BATS_TEST_TMPDIR/wrong.patch"
+  STUB_PIO_MARKER="$BATS_TEST_TMPDIR/flags" build --repo "$FIX" --resolution "$BATS_TEST_TMPDIR/wrong.patch"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"the recipe needs $RESULT_T"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/flags" ]
 }
 
 @test "a symlink in the source tree is refused before building" {
@@ -920,6 +970,39 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"seeded library copy changed during the build"* ]]
   [ ! -e "$O/firmware.bin" ]
+}
+
+@test "a symlink added to the seeded library copy during the build fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  # The digest covers regular files only, so only the entry check sees a new symlink.
+  STUB_DURING_BUILD="ln -s Mesh.h .pio/libdeps/cardputer_adv_lora1262/MeshCore/src/Link.h" build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"MeshCore/src/Link.h"* ]]
+  [[ "$stderr" == *"seeded library copy"* ]]
+  [ ! -e "$O/firmware.bin" ]
+}
+
+@test "a symlink that reaches the seeded library copy before the build fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  # Added to the seed after the pin check (through the Python wrapper), so it reaches the copy.
+  cat >"$BATS_TEST_TMPDIR/py" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *synthetic-prewrite.py*) ln -sf Mesh.h "$SEED/MeshCore/src/Link.h" ;; esac
+exec "$CARDLAB_PYTHON" "\$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/py"
+  # The stub reads its knobs from stub.env (pio's environment is allowlisted).
+  STUB_PIO_MARKER="$BATS_TEST_TMPDIR/flags" stub_env
+  CARDLAB_PYTHON="$BATS_TEST_TMPDIR/py" LAB_CACHE="$CACHE" \
+    run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W" --out "$O"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"MeshCore/src/Link.h"* ]]
+  [[ "$stderr" == *"seeded library copy"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/flags" ]
 }
 
 @test "a seed that changes after the pin check is caught in the copy" {

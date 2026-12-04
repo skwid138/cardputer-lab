@@ -44,7 +44,7 @@ Usage: mc-test-build.sh --recipe FILE --source TAR --work DIR --out DIR [--repo 
 Builds a meshcore_cardputer source tree exported with `git archive` (TAR), offline, from the lab's
 cached PlatformIO packages and seeded libraries.
 
-Recipe builds (--recipe) are deployment candidates. The recipe and TAR are copied first, and only
+Recipe builds (--recipe) with --repo are deployment candidates. The recipe and TAR are copied first, and only
 those snapshots are read, unpacked and recorded. Before building, the script checks that the TAR
 is the recipe's git tree, that the cache matches the recipe's pins (only regular files and
 directories in the seeded libraries) and that version_base extends the tree's own FW_VERSION. It
@@ -66,12 +66,14 @@ Options:
   --describe         With --recipe: print the recipe digest and firmware version; build nothing.
   --repo DIR         With --recipe: a clone that holds the base and patch commits. Checks each
                      commit's tree, that each patch descends from the base, and that no patch
-                     contains another. Read-only.
+                     contains another, then reconstructs the recipe's tree from them and the
+                     conflict resolution, as --integrate does. Read-only. A recipe build is a
+                     deployment candidate only with --repo.
   --integrate TAR    With --recipe and --repo: merge the patches onto the base in order (git
                      merge-tree, objects read from the clone), apply the tracked resolution to
                      the conflicted files, check the result is the recipe's tree, and write it
                      to the new file TAR (git archive, mtime = the recipe's epoch).
-  --resolution FILE  With --integrate: the conflict resolution (default:
+  --resolution FILE  With --repo: the conflict resolution (default:
                      resolutions/<source.tree>.patch next to this script).
   --source TAR       The source tree as a tar file (git archive).
   --epoch N          Legacy builds: SOURCE_DATE_EPOCH, in seconds.
@@ -269,12 +271,26 @@ libdeps_digest() {
     shasum -a 256 | cut -d' ' -f1)
 }
 
-# check_seed_entries DIR: only regular files and directories; a symlink or special file would
-# reach the build without being covered by the manifest digest.
+# unsupported_entry DIR: the first entry below DIR that is neither a regular file nor a directory.
+# The manifest digest covers regular files only, so a symlink or special file there would reach the
+# build without being covered.
+unsupported_entry() {
+  find "$1" ! -type f ! -type d -print 2>/dev/null | head -1
+}
+
+# check_seed_entries DIR: the cached seed holds only regular files and directories.
 check_seed_entries() {
   local bad
-  bad=$(find "$1" ! -type f ! -type d -print 2>/dev/null | head -1)
+  bad=$(unsupported_entry "$1")
   [ -z "$bad" ] || die_missing "a supported seeded library set: $bad is neither a regular file nor a directory (symlinks and special files are not supported)"
+}
+
+# check_copy_entries WHEN: the seeded library copy the build consumes holds only regular files and
+# directories (R61.8); run on the copy before and after compilation.
+check_copy_entries() {
+  local bad
+  bad=$(unsupported_entry "$libdeps")
+  [ -z "$bad" ] || die "the seeded library copy holds ${bad#"$libdeps"/} $1, which is neither a regular file nor a directory"
 }
 
 # check_pins RECIPE: the cached PlatformIO Core, platform, packages and libraries are the pinned ones.
@@ -383,12 +399,15 @@ slot_check() {
 
 # ---------------------------------------------------------------- integration (R61.3)
 
-# integrate RECIPE REPO RESOLUTION OUT: rebuild the recipe's source tree. The base is merged with
+# integrate RECIPE REPO RESOLUTION [OUT]: rebuild the recipe's source tree. The base is merged with
 # each patch in order (3-way, base as merge base). Every conflicted file must be listed in
 # conflicts_resolved, takes the accumulated side's version, and gets its final content from the
 # tracked resolution, which may touch only those files. The result must be the recipe's tree.
+# With OUT it is also written there as a git archive tar. --integrate writes the tar; a recipe
+# build or --describe with --repo runs it to establish that the recipe's tree derives from its
+# commits and the resolution (R61.7).
 integrate() {
-  local r="$1" repo="$2" res="$3" out_tar="$4" objects gd base acc n i t merged rc f
+  local r="$1" repo="$2" res="$3" out_tar="${4-}" objects gd base acc n i t merged rc f
   local conflicted="" listed touched want major minor
   # merge-tree takes trees (not only commits) with --merge-base from git 2.45.
   IFS=. read -r major minor _ <<<"$(git --version | sed 's/^git version //')"
@@ -459,6 +478,7 @@ integrate() {
   fi
   want=$(jq -r .source.tree "$r")
   [ "$acc" = "$want" ] || die "the integration gives tree $acc; the recipe needs $want"
+  [ -n "$out_tar" ] || return 0
   # Written in the staging directory and moved, so a failure leaves no partial file behind.
   # tar.umask is git's default, stated so that no configuration can change the archive.
   ig -c tar.umask=0002 archive --format=tar --mtime=@"$(jq -r .build.source_date_epoch "$r")" "$acc" \
@@ -514,11 +534,11 @@ if [ -n "$recipe" ]; then
     [ -n "$repo" ] || die_usage "--integrate needs --repo"
     if [ -n "$src$work$out" ]; then die_usage "--integrate takes only --recipe, --repo and --resolution"; fi
     [ ! -e "$integrate_to" ] || die_usage "--integrate target already exists: $integrate_to"
-    if [ -n "$resolution" ] && [ ! -f "$resolution" ]; then die_usage "no resolution file: $resolution"; fi
   elif [ -z "$src" ] || [ -z "$work" ] || [ -z "$out" ]; then
     die_usage "--recipe needs --source, --work and --out (or --describe, or --integrate)"
   fi
-  if [ -n "$resolution" ] && [ "$mode" != integrate ]; then die_usage "--resolution needs --integrate"; fi
+  if [ -n "$resolution" ] && [ -z "$repo" ]; then die_usage "--resolution needs --repo"; fi
+  if [ -n "$resolution" ] && [ ! -f "$resolution" ]; then die_usage "no resolution file: $resolution"; fi
   [ -f "$recipe" ] || die_usage "no recipe file: $recipe"
 else
   if [ "$describe" = 1 ] || [ -n "$repo$integrate_to$resolution" ]; then
@@ -584,7 +604,8 @@ fi
 
 # ---------------------------------------------------------------- recipe: digest, version, inputs
 
-env_name="$LEGACY_ENV" version="" digest="" inputs_verified=false
+env_name="$LEGACY_ENV" version="" digest="" inputs_verified=false integration_verified=false
+resolution_sha=""
 if [ -n "$recipe" ]; then
   validate_recipe "$R"
   digest=$(jq -jSc . "$R" | shasum -a 256 | cut -d' ' -f1) || die "cannot hash the recipe"
@@ -597,20 +618,28 @@ if [ -n "$recipe" ]; then
   if [ "${#version}" -gt 20 ]; then
     echo "warning: v$version is longer than 21 characters; the Settings row will cut its label" >&2
   fi
+  res="${resolution:-$here/resolutions/$(jq -r .source.tree "$R").patch}"
   if [ -n "$repo" ]; then
     verify_inputs "$repo" "$R" || die "the recipe's inputs do not match $repo"
     inputs_verified=true
+    # The two verification levels: inputs_verified says the commits exist with their trees and
+    # ancestry; integration_verified says merging them with the resolution gives the recipe's tree.
+    # A build then checks its tar is that tree, so its source derives from those commits.
+    if [ "$mode" != integrate ]; then
+      integrate "$R" "$repo" "$res"
+      integration_verified=true
+    fi
   fi
   case "$mode" in
     describe)
       jq -n --arg name "$(jq -r .name "$R")" --arg d "$digest" --arg v "$version" \
         --arg t "$(jq -r .source.tree "$R")" --argjson iv "$inputs_verified" \
+        --argjson rv "$integration_verified" \
         '{version: 1, recipe: $name, recipe_sha256: $d, firmware_version: $v, source_tree: $t,
-          inputs_verified: $iv}'
+          inputs_verified: $iv, integration_verified: $rv}'
       exit 0
       ;;
     integrate)
-      res="${resolution:-$here/resolutions/$(jq -r .source.tree "$R").patch}"
       integrate "$R" "$repo" "$res" "$integrate_to"
       jq -n --arg name "$(jq -r .name "$R")" --arg d "$digest" --arg t "$(jq -r .source.tree "$R")" \
         --argjson conflicts "$(jq -c .source.conflicts_resolved "$R")" \
@@ -716,6 +745,7 @@ if [ -n "$recipe" ]; then
   # PlatformIO writes one file into libdeps during the build, integrity.dat (its record of the
   # lib_deps specs); everything else must still be what was seeded when the build ends.
   libdeps_core=$(libdeps_digest "$libdeps" ! -path ./integrity.dat)
+  check_copy_entries "before the build"
 fi
 
 # ---------------------------------------------------------------- build
@@ -785,6 +815,7 @@ if [ -n "$recipe" ]; then
   [ "$after_tree" = "$got_tree" ] || die "the source tree changed during the build (now $after_tree)"
   [ "$(libdeps_digest "$libdeps" ! -path ./integrity.dat)" = "$libdeps_core" ] ||
     die "the seeded library copy changed during the build"
+  check_copy_entries "after the build"
   platformio_metadata='[]'
   if [ -f "$libdeps/integrity.dat" ]; then platformio_metadata='["integrity.dat"]'; fi
   check_log_pins "$out/build.log" "$R"
@@ -839,10 +870,12 @@ else
   cp "$SRC" "$out/source.tar" || die "cannot copy the source snapshot"
   cp "$work/slot-plan.json" "$out/slot-plan.json" || die "cannot copy the slot plan"
   jq -jSc . "$R" >"$out/recipe.canonical.json" || die "cannot write the canonical recipe"
-  # A deployment candidate also has its recipe's base and patch commits verified (--repo).
-  deployment_candidate="$inputs_verified"
+  # A deployment candidate also has its commits verified and its tree reconstructed from them and
+  # the resolution (--repo); without that, the build is only tree-verified.
+  deployment_candidate=false
+  if [ "$inputs_verified" = true ] && [ "$integration_verified" = true ]; then deployment_candidate=true; fi
   if [ "$deployment_candidate" = false ]; then
-    echo "warning: without --repo the recipe's commits are unverified: not a deployment candidate" >&2
+    echo "warning: without --repo the tree is not reconstructed from the recipe's commits: not a deployment candidate" >&2
   fi
   libraries=$(sed -n 's/^|-- //p' "$out/build.log" | jq -R . | jq -s -c .) || die "cannot read the dependency graph"
   listed=$(jq -c --arg unlisted "$UNLISTED_PACKAGES" '.pins.packages | keys - ($unlisted | split(" "))' "$R")
@@ -853,6 +886,8 @@ else
     --arg src_sha "$src_sha" --argjson src_origin "$src_origin_unchanged" \
     --arg fw_version "$version" --arg tree_fw "$tree_fw" --arg app_version "$app_version" \
     --arg tree "$got_tree" --arg after_tree "$after_tree" --argjson inputs_verified "$inputs_verified" \
+    --argjson integration_verified "$integration_verified" --arg res_sha "$resolution_sha" \
+    --arg res_file "$(basename "$res")" \
     --argjson source "$(jq -c .source "$R")" --argjson pins "$(jq -c .pins "$R")" \
     --argjson listed "$listed" --argjson unlisted "$unlisted" --arg libdeps_sha "$libdeps_sha" \
     --argjson epoch "$epoch" --arg flags "$flags" --arg stamp "$stamp" --arg pio "$pio_version" \
@@ -874,7 +909,8 @@ else
       firmware_version: $fw_version, version_define: "FW_VERSION", version_flag: $stamp,
       tree_firmware_version: $tree_fw, app_reported_version: $app_version,
       source: ($source + {tree_verified: $tree, tree_after_build: $after_tree,
-        inputs_verified: $inputs_verified}),
+        inputs_verified: $inputs_verified, integration_verified: $integration_verified,
+        resolution: (if $res_sha == "" then null else {file: $res_file, sha256: $res_sha} end)}),
       source_date_epoch: $epoch, build_flags: $flags,
       toolchain: {pins: $pins, platformio: $pio, checked_in_build_log: $listed,
         checked_by_package_json_only: $unlisted},
