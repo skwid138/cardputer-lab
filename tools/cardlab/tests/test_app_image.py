@@ -1,3 +1,5 @@
+import hashlib
+
 import pytest
 
 from cardlab.app_image import AppImageError, parse_esp_image
@@ -70,3 +72,24 @@ def test_corrupted_appended_hash_only_fails_sha256() -> None:
     assert image.checksum_valid is True
     assert image.sha256_valid is False
     assert image.valid is False
+
+
+@pytest.mark.parametrize("flag", [2, 3, 0xFF])
+def test_any_nonzero_hash_flag_means_a_hash_is_appended(flag: int) -> None:
+    # ESP-IDF v4.4.7 esp_image_format.c (process_image_header, process_appended_hash_and_sig)
+    # tests hash_appended as a boolean, and its digest covers the header, flag included.
+    blob = bytearray(app_image())
+    blob[23] = flag  # the digest was computed with the flag at 1, so it no longer matches
+    image = parse_esp_image(bytes(blob))
+    assert image.sha256_valid is False
+    assert image.valid is False
+
+
+def test_a_nonzero_hash_flag_with_its_own_digest_is_valid() -> None:
+    blob = bytearray(app_image())
+    blob[23] = 3
+    end = len(blob) - 32
+    blob[end:] = hashlib.sha256(bytes(blob[:end])).digest()
+    image = parse_esp_image(bytes(blob))
+    assert image.sha256_valid is True
+    assert image.length == len(blob)

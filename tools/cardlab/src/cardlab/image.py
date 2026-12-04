@@ -18,6 +18,7 @@ from cardlab.partitions import (
     Partition,
     PartitionTable,
     PartitionTableError,
+    flash_table,
     parse_partition_table,
 )
 from cardlab.spiffs import SpiffsError, SpiffsFile, SpiffsVolume, read_spiffs
@@ -60,16 +61,101 @@ def _slice(blob: bytes, partition: Partition) -> bytes:
     return blob[partition.offset : partition.end]
 
 
-def _boot_partition(blob: bytes, table: PartitionTable) -> tuple[Partition | None, int | None]:
+@dataclass(frozen=True)
+class BootSelection:
+    """The app partition cardlab infers ESP-IDF v4.4.7's bootloader boots, or why that is open.
+
+    An inference under cardlab's model of that bootloader, not proof of what a device boots:
+    the model leaves out the bootloader's fallback to another slot when the selected app won't
+    load, and how the bootloader on the device was built (Launcher ships its own).
+
+    ``status`` is ``otadata`` (a valid otadata entry selects it), ``default`` (otadata selects
+    nothing, so the factory app boots, else ota_0), ``ambiguous`` (the image doesn't decide
+    it) or ``none`` (the bootloader boots nothing and resets). ``reason`` is a short code for
+    callers that word an open selection themselves; ``detail`` says it in words.
+    """
+
+    status: str
+    partition: Partition | None = None
+    sequence: int | None = None
+    reason: str = ""
+    detail: str = ""
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "partition": self.partition.label if self.partition is not None else None,
+            "otadata_sequence": self.sequence,
+            "detail": self.detail,
+        }
+
+
+_SLOTS_IRREGULAR = "the OTA app slots are not ota_0 to ota_N without gaps or duplicates"
+
+
+def _boot_selection(blob: bytes, table: PartitionTable) -> BootSelection:
+    """Which app boots, as inferred from a model of the bootloader: the one reading shared by
+    ``verify``, ``compare`` and --expect-boot-b (see BootSelection for what it leaves out).
+
+    ESP-IDF v4.4.7 bootloader_utility.c: bootloader_utility_load_partition_table keeps the
+    *last* otadata and factory entries in table order and indexes OTA slots by subtype;
+    read_otadata refuses an otadata partition smaller than two sectors (the bootloader then
+    resets); bootloader_utility_get_selected_boot_partition boots OTA slot (seq - 1) % count
+    of the valid entry with the highest sequence, or, with none, the factory app, else ota_0.
+    The running app's esp_ota_ops writes the *first* otadata partition, so with several, which
+    app is meant is open. A selected entry pending verification boots, or is aborted by a
+    bootloader built with app rollback; the image doesn't record which bootloader reads it.
+    """
+    otadata = [p for p in table.partitions if (p.type, p.subtype) == (0x01, _SUBTYPE_OTADATA)]
     slots = table.ota_app_partitions()
-    otadata = table.first_of(0x01, _SUBTYPE_OTADATA)
-    factory = table.first_of(0x00, _SUBTYPE_FACTORY)
-    if otadata is None or not slots:
-        return factory or (slots[0] if slots else None), None
-    selection = select_boot_slot(_slice(blob, otadata), ota_slot_count=len(slots))
-    if selection.valid_entries == 0 and factory is not None:
-        return factory, None
-    return (slots[selection.slot] if selection.slot is not None else None), selection.sequence
+    regular = [p.subtype for p in slots] == list(range(0x10, 0x10 + len(slots)))
+    if len(otadata) > 1:
+        detail = (
+            f"{len(otadata)} otadata partitions; the bootloader reads the last, the running "
+            "app's esp_ota_ops writes the first"
+        )
+        return BootSelection("ambiguous", reason="otadata_partitions", detail=detail)
+    if otadata and otadata[0].size < _OTADATA_MIN_SIZE:
+        detail = "the otadata partition is smaller than two 4 KiB sectors, so the bootloader resets"
+        return BootSelection("none", reason="otadata_too_small", detail=detail)
+    if not otadata:
+        why = "no otadata partition"
+    elif not slots:
+        why = "no OTA app partition"
+    else:
+        selection = select_boot_slot(_slice(blob, otadata[0]), ota_slot_count=len(slots))
+        why = "otadata has no valid entry"
+        if selection.valid_entries and selection.slot is not None:
+            if selection.pending_verify:
+                detail = (
+                    "the selected otadata entry is pending verification; a bootloader built "
+                    "with app rollback aborts it, one without boots it"
+                )
+                return BootSelection("ambiguous", reason="pending_verify", detail=detail)
+            if not regular:
+                return BootSelection("ambiguous", reason="ota_slots", detail=_SLOTS_IRREGULAR)
+            return BootSelection("otadata", slots[selection.slot], selection.sequence)
+    return _default_boot(table, slots, regular, why)
+
+
+def _default_boot(
+    table: PartitionTable, slots: list[Partition], regular: bool, why: str
+) -> BootSelection:
+    """otadata selects nothing: the factory app boots, else ota_0 (``why`` says why)."""
+    factories = [p for p in table.partitions if (p.type, p.subtype) == (0x00, _SUBTYPE_FACTORY)]
+    if len(factories) > 1:
+        detail = (
+            f"{len(factories)} factory app partitions; the bootloader boots the last, the "
+            "running app's esp_ota_ops takes the first"
+        )
+        return BootSelection("ambiguous", reason="no_selection", detail=detail)
+    if factories:
+        return BootSelection("default", factories[0], reason="no_selection", detail=why)
+    if not slots:
+        return BootSelection("none", reason="no_selection", detail="no bootable app partition")
+    if not regular:
+        return BootSelection("ambiguous", reason="no_selection", detail=_SLOTS_IRREGULAR)
+    return BootSelection("default", slots[0], reason="no_selection", detail=why)
 
 
 def _sums_entry(sums_text: str, image_name: str) -> str | None:
@@ -158,9 +244,7 @@ def verify(
         checks.append(Check("bootloader_valid", False, str(error)))
 
     try:
-        table = parse_partition_table(
-            blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(blob)
-        )
+        table = flash_table(blob)
     except PartitionTableError as error:
         report["partition_table"] = {"error": str(error)}
         checks.append(Check("partition_table_readable", False, str(error)))
@@ -180,7 +264,7 @@ def verify(
             for p in table.partitions
         ],
     }
-    checks.append(Check("partition_table_valid", table.md5_valid is True and not table.problems))
+    checks.append(Check("partition_table_valid", table.valid, "; ".join(table.problems)))
 
     _verify_apps(blob, table, report, checks)
     _verify_data(blob, table, report, checks, expected_prefix, guest)
@@ -218,7 +302,8 @@ def verify(
 def _verify_apps(
     blob: bytes, table: PartitionTable, report: dict[str, Any], checks: list[Check]
 ) -> None:
-    boot, sequence = _boot_partition(blob, table)
+    selection = _boot_selection(blob, table)
+    boot = selection.partition
     apps: list[dict[str, Any]] = []
     for partition in table.app_partitions():
         entry: dict[str, Any] = {"partition": partition.label}
@@ -228,14 +313,29 @@ def _verify_apps(
             entry["error"] = str(error)
         apps.append(entry)
         if partition == boot:
-            report["boot_app"] = entry | {"otadata_sequence": sequence}
+            report["boot_app"] = entry | {"otadata_sequence": selection.sequence}
     report["apps"] = apps
+    # Reported for inspection either way; an open selection fails, since the app it would
+    # have to check is not known (as with owner decision A4's ambiguous guest).
+    report["boot_selection"] = selection.report()
     if boot is None:
-        checks.append(Check("boot_app_valid", False, "no bootable app partition"))
+        detail = selection.detail
+        if selection.status == "ambiguous":
+            detail = f"which app boots is ambiguous: {detail}"
+        checks.append(Check("boot_app_valid", False, detail))
         return
     entry = report["boot_app"]
     valid = "error" not in entry and entry["checksum_valid"] and entry["sha256_valid"] is not False
     checks.append(Check("boot_app_valid", bool(valid), entry.get("error", "")))
+    if "error" not in entry:
+        # The bootloader refuses an app built for another chip (ESP-IDF v4.4.7
+        # esp_image_format.c verify_image_header, bootloader_common_check_chip_validity) and
+        # falls back to another slot, which cardlab doesn't model (R60.1).
+        chip = entry["chip_id"]
+        detail = (
+            "" if chip == ESP32S3_CHIP_ID else f"chip id {chip}, not ESP32-S3 ({ESP32S3_CHIP_ID})"
+        )
+        checks.append(Check("boot_app_chip_esp32s3", chip == ESP32S3_CHIP_ID, detail))
 
 
 def _verify_data(
@@ -312,9 +412,13 @@ def _verify_resident(
     both keeps a later re-sort from changing what MeshCore mounts.
     """
     spiffs = _spiffs_partitions(table)
-    matches = [p for p in spiffs if p.label == label]
-    present = len(matches) == 1
-    detail = "" if present else f"{len(matches)} SPIFFS partitions are labelled {label}"
+    # A label that names more than one partition selects none, even where Launcher allows the
+    # duplicate (an OTA app sharing it): see PartitionTable.labelled.
+    matches = table.labelled(label)
+    present = len(matches) == 1 and (matches[0].type, matches[0].subtype) == (0x01, _SUBTYPE_SPIFFS)
+    detail = "" if present else f"{len(matches)} partitions are labelled {label}"
+    if len(matches) == 1 and not present:
+        detail = f"{label} is {matches[0].type_name}/{matches[0].subtype_name}, not data/spiffs"
     checks.append(Check("resident_partition_present", present, detail))
     report["resident"] = None
     if present:
@@ -523,6 +627,10 @@ def _identity_file(
         )
         return found
     part = candidates[0]
+    sharing = len(table.labelled(part.label)) if label is not None else 1
+    if sharing > 1:  # a label that names more than one partition selects none
+        found.problem = f"{sharing} partitions labelled {label} in the {side}"
+        return found
     found.partition = part.label
     where = part.label if side == "image" else f"the {side}'s {part.label}"
     try:
@@ -561,12 +669,10 @@ def _identity_file(
 
 def _source_table(blob: bytes) -> tuple[PartitionTable | None, str]:
     try:
-        table = parse_partition_table(
-            blob[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(blob)
-        )
+        table = flash_table(blob)
     except PartitionTableError:
         return None, "the source's partition table is unreadable"
-    if table.md5_valid is not True or table.problems:
+    if not table.valid:
         return None, "the source's partition table is invalid"
     return table, ""
 
@@ -648,14 +754,16 @@ def _verify_deleting(
     ``expected_spiffs_link`` (None: no link) and no FAT links. Absent or unreadable registry
     entries are never taken to mean "nothing else is erased".
     """
-    apps = [
-        p
-        for p in table.partitions
-        if p.label == app and p.type == 0x00 and 0x10 <= p.subtype <= 0x1F
-    ]
-    residents = [p for p in table.partitions if p.label == resident]
-    present = len(apps) == 1
-    checks.append(Check("deleting_app_present", present, "" if present else f"no OTA app {app}"))
+    # Launcher deletes the first OTA app with this label, but a label naming more than one
+    # partition is not one the procedure can mean (PartitionTable.labelled).
+    labelled = table.labelled(app)
+    apps = [p for p in labelled if p.type == 0x00 and 0x10 <= p.subtype <= 0x1F]
+    residents = table.labelled(resident)
+    present = len(labelled) == 1 and len(apps) == 1
+    detail = "" if present else f"no OTA app {app}"
+    if len(labelled) > 1:
+        detail = f"{len(labelled)} partitions are labelled {app}"
+    checks.append(Check("deleting_app_present", present, detail))
     report["deleting"] = None
     unknown = _registry_unknown(registry)
     record = None if unknown or registry is None else registry.apps.get(app)
@@ -729,9 +837,15 @@ def _other_filesystem(region: bytes) -> str | None:
 
 def _meshcore_checks(summary: dict[str, Any], expected_prefix: str | None) -> list[Check]:
     identity = summary["identity"]
+    size_valid = bool(identity.get("size_valid"))
+    size_detail = ""
+    if identity["present"] and not size_valid:
+        size = identity.get("size")
+        damaged = size == _IDENTITY_FILE_SIZE  # the size is right, so a page is not
+        size_detail = "the identity file is damaged" if damaged else f"{size} bytes, not 96"
     checks = [
         Check("meshcore_identity_present", identity["present"]),
-        Check("identity_size_valid", bool(identity.get("size_valid"))),
+        Check("identity_size_valid", size_valid, size_detail),
         Check("identity_keypair_consistent", identity.get("keypair_consistent") is True),
     ]
     if expected_prefix is not None:
@@ -760,11 +874,9 @@ def _volumes(blob: bytes, table: PartitionTable) -> dict[str, SpiffsVolume | Non
     return volumes
 
 
-def _boot_label(blob: bytes, table: PartitionTable | None) -> str | None:
-    if table is None:
-        return None
-    boot, _ = _boot_partition(blob, table)
-    return boot.label if boot is not None else None
+def _boot_partition(blob: bytes, table: PartitionTable | None) -> Partition | None:
+    """The app partition that boots, or None when it is not established."""
+    return _boot_selection(blob, table).partition if table is not None else None
 
 
 def _second_table(blob: bytes) -> PartitionTable | None:
@@ -831,7 +943,8 @@ def _boots_expected_app(blob: bytes, table: PartitionTable | None, app: str) -> 
     last otadata partition in the table. Anything that leaves the choice open fails: no
     single otadata partition, OTA subtypes that aren't ota_0..ota_N, ``app`` not exactly one
     OTA app partition, no valid entry (the bootloader's fallback is not a selection), or a
-    selected entry pending verification (a rollback-enabled bootloader aborts it).
+    selected entry pending verification (a rollback-enabled bootloader aborts it). The
+    otadata reading itself is ``_boot_selection``'s, shared with verify and compare (#57).
     """
     name = "b_boots_expected_app"
     if table is None:
@@ -848,21 +961,27 @@ def _boots_expected_app(blob: bytes, table: PartitionTable | None, app: str) -> 
     otadata = [p for p in table.partitions if (p.type, p.subtype) == (0x01, _SUBTYPE_OTADATA)]
     if len(otadata) != 1:
         return Check(name, False, f"{len(otadata)} otadata partitions in b")
-    if otadata[0].size < _OTADATA_MIN_SIZE:
-        # The bootloader's read_otadata fails on it, and the device resets instead of booting.
-        return Check(name, False, "b's otadata partition is smaller than two 4 KiB sectors")
-    selection = select_boot_slot(_slice(blob, otadata[0]), ota_slot_count=len(slots))
-    if selection.valid_entries == 0 or selection.slot is None:
-        return Check(name, False, "b's otadata has no valid entry, so it selects no app")
-    if selection.pending_verify:
-        detail = (
-            "b's selected otadata entry is pending verification, which a rollback-enabled "
-            "bootloader would abort"
+    selection = _boot_selection(blob, table)
+    if selection.status != "otadata" or selection.partition is None:
+        # With one otadata partition and regular slots, only these remain open; anything else
+        # is the bootloader's default, which is not a selection.
+        detail = _EXPECT_BOOT_DETAILS.get(
+            selection.reason, "b's otadata has no valid entry, so it selects no app"
         )
         return Check(name, False, detail)
-    selected = slots[selection.slot].label
+    selected = selection.partition.label
     detail = "" if selected == app else f"b's otadata selects {selected}, not {app}"
     return Check(name, selected == app, detail)
+
+
+_EXPECT_BOOT_DETAILS = {
+    # The bootloader's read_otadata fails on it, and the device resets instead of booting.
+    "otadata_too_small": "b's otadata partition is smaller than two 4 KiB sectors",
+    "pending_verify": (
+        "b's selected otadata entry is pending verification, which a rollback-enabled "
+        "bootloader would abort"
+    ),
+}
 
 
 def compare(
@@ -922,18 +1041,18 @@ def compare(
         {"name": name, "equal": first[start:end] == second[start:end]}
         for name, start, end in regions
     ]
-    equal = {r["name"]: r["equal"] for r in report["regions"]}
-    code_regions = [
-        "bootloader",
-        "partition_table",
-        *(f"partition:{p.label}" for p in table.app_partitions()),
-    ]
-    report["code_identical"] = all(equal[name] for name in code_regions)
+    # Judged by address, never by name: OTA apps may share a label (PartitionTable.labelled).
+    code = [_REGION_BOOTLOADER, _REGION_TABLE, *((p.offset, p.end) for p in table.app_partitions())]
+    report["code_identical"] = all(first[start:end] == second[start:end] for start, end in code)
     report["same_size"] = len(first) == len(second) == FLASH_SIZE
 
     second_table = _second_table(second)
-    boot_a, boot_b = _boot_label(first, table), _boot_label(second, second_table)
-    report["boot_slot_identical"] = boot_a == boot_b
+    boot_parts = _boot_partition(first, table), _boot_partition(second, second_table)
+    boot_a, boot_b = (p.label if p is not None else None for p in boot_parts)
+    # Two reads whose boot app is not established never boot "the same" app. The same app is
+    # the same entry (label, subtype, offset and size), since OTA apps may share a label.
+    boot_identical = boot_parts[0] is not None and boot_parts[0] == boot_parts[1]
+    report["boot_slot_identical"] = boot_identical
     if context is not None:
         report["boot_slot"] = {"a": boot_a, "b": boot_b}
     if expect_boot_b is not None:
@@ -970,8 +1089,11 @@ def compare(
     report["meshcore_files"] = files
     report["identity_identical"] = identity_identical
     unusable = [d["label"] for d in data_partitions if not d["usable_in_b"]]
-    boot_detail = "" if boot_a == boot_b else f"a boots {boot_a}, b boots {boot_b}"
-    boot_check = Check("boot_slot_identical", boot_a == boot_b, boot_detail)
+    unknown = [side for side, label in (("a", boot_a), ("b", boot_b)) if label is None]
+    boot_detail = "" if boot_identical else f"a boots {boot_a}, b boots {boot_b}"
+    if unknown:
+        boot_detail = f"which app boots is not established in {' and '.join(unknown)}"
+    boot_check = Check("boot_slot_identical", boot_identical, boot_detail)
     if expect_boot_b is not None:
         boot_check = _boots_expected_app(second, second_table, expect_boot_b)
     conditions = [
@@ -1001,7 +1123,9 @@ def _identity_identical(
     """Whether the identity file in partition ``label`` is the same in both reads.
 
     Judged in that one partition only, never accumulated or overwritten across partitions.
-    None (a failure) when no single partition was established or either volume is unreadable.
+    None (a failure) when no single partition was established, either volume is unreadable,
+    or either identity file is damaged, such as one the next mount erases (#57): equal bytes
+    the firmware won't read back are not an established identity.
     """
     a_volume = first.get(label) if label is not None else None
     b_volume = second.get(label) if label is not None else None
@@ -1009,6 +1133,10 @@ def _identity_identical(
         return None
     if _identity_copies(a_volume) > 1 or _identity_copies(b_volume) > 1:
         return None  # which copy counts is not established
+    if any(
+        f.problems for v in (a_volume, b_volume) for f in v.files if f.name == meshcore.IDENTITY
+    ):
+        return None
     a, b = meshcore.file_digests(a_volume), meshcore.file_digests(b_volume)
     if meshcore.IDENTITY not in a and meshcore.IDENTITY not in b:
         return None
