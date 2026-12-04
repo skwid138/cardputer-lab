@@ -98,15 +98,16 @@ def cache_path(cache: Path, firmware: Firmware) -> Path:
 def embedded_table(blob: bytes) -> tuple[dict[str, Any], Check]:
     """A merged image's partition table as reported, and whether it is structurally valid.
 
-    The verdict is the strict reading every cardlab gate shares: an MD5 entry that matches,
-    and no problem from the parser (whose layout rules mirror Launcher's own validation). It
+    The verdict is the strict reading every cardlab gate shares (``PartitionTable.valid``: an
+    MD5 entry that matches, and no problem from the parser, whose layout rules mirror
+    Launcher's own validation). It
     says whether the input is sound, apart from what Launcher would attempt to install from it.
     """
     try:
         table = parse_partition_table(blob[TABLE_OFFSET:])
     except PartitionTableError as error:
         return {"error": str(error)}, Check("partition_table_valid", False, str(error))
-    valid = table.md5_valid is True and not table.problems
+    valid = table.valid
     report = {
         "valid": valid,
         "md5_valid": table.md5_valid,
