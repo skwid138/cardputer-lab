@@ -1,0 +1,432 @@
+# MeshCore lab builds (owner decision C4, #51): centralized, build-only CI for
+# research/meshcore-builds, on Linux and macOS runners, from the same recipes and script as the
+# local builds. Nothing runs on the upstream-facing firmware branches.
+#
+# - suite: the build tooling's own checks (shellcheck, shfmt, bats) on both runners.
+# - firmware: fetches the recipes' pinned public commits, reconstructs the source (--integrate),
+#   installs the pinned PlatformIO toolchain, builds every recipe with --repo, and reports each
+#   firmware.bin digest against the recorded candidates (research/meshcore-builds/README.md).
+#
+# Build-only: no firmware, ELF or other build output is uploaded or published (public repository;
+# release automation is not approved). Digests, sizes and slot headroom go to the job summary.
+# No secrets are used.
+name: meshcore-builds
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - research/meshcore-builds/**
+      - tools/cardlab/src/**
+      - manifests/firmware.toml
+      - .github/workflows/meshcore-builds.yml
+  push:
+    branches: [main]
+    paths:
+      - research/meshcore-builds/**
+      - tools/cardlab/src/**
+      - manifests/firmware.toml
+      - .github/workflows/meshcore-builds.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # bash -eo pipefail, on both runners.
+    shell: bash
+
+env:
+  UV_VERSION: "0.13.10"
+
+jobs:
+  suite:
+    name: build tooling (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install Python 3.12 (cardlab)
+        run: uv python install 3.12
+      - name: Install bats, shellcheck and shfmt (Linux)
+        if: runner.os == 'Linux'
+        env:
+          # The owner's shell-scripts CI pin; checked against the release asset's SHA-256.
+          SHFMT_VERSION: "3.13.1"
+          SHFMT_SHA256: fb096c5d1ac6beabbdbaa2874d025badb03ee07929f0c9ff67563ce8c75398b1
+        run: |
+          # Retry: apt mirrors on hosted runners occasionally fail.
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --fix-missing bats shellcheck; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "apt-get failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep $((5 * attempt))
+          done
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/shfmt" \
+            "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64"
+          echo "$SHFMT_SHA256  $RUNNER_TEMP/shfmt" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/shfmt" /usr/local/bin/shfmt
+      - name: Install bats, shellcheck and shfmt (macOS)
+        if: runner.os == 'macOS'
+        run: brew install bats-core shellcheck shfmt
+      - name: Tool versions
+        run: |
+          bats --version
+          shellcheck --version | sed -n 2p
+          shfmt --version
+          jq --version
+          git --version
+          uv run --offline --no-project --python 3.12 python --version
+          # --integrate and the suite's integration tests need git merge-tree with trees (2.45).
+          IFS=. read -r major minor _ <<<"$(git --version | sed 's/^git version //')"
+          if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 45 ]; }; then
+            echo "::error::git $major.$minor is older than 2.45"
+            exit 1
+          fi
+      - name: shellcheck
+        run: >-
+          shellcheck -S warning research/meshcore-builds/mc-test-build.sh
+          research/meshcore-builds/tests/*.bats research/meshcore-builds/tests/fixtures/pio
+      - name: shfmt
+        run: |
+          shfmt -i 2 -ci -d research/meshcore-builds/mc-test-build.sh research/meshcore-builds/tests/fixtures/pio
+          shfmt -ln bats -i 2 -ci -d research/meshcore-builds/tests/*.bats
+      - name: bats
+        run: bats research/meshcore-builds/tests
+
+  scope:
+    # macOS minutes are the expensive ones. Firmware builds run on Linux for every triggering
+    # change, and also on macOS on manual dispatch or when the build tooling or this workflow
+    # changes (cardlab- or manifest-only changes build on Linux only).
+    name: firmware build scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.scope.outputs.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The pull request's merge commit (or the pushed commit) and its first parent, the base.
+          fetch-depth: 2
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          both='["ubuntu-latest","macos-latest"]'
+          os=$both
+          reason="manual dispatch"
+          if [ "$EVENT" != workflow_dispatch ]; then
+            if [ "$EVENT" = push ] && [ "$(git rev-parse -q --verify 'HEAD^1' || true)" != "$BEFORE" ]; then
+              reason="a push of several commits: both runners"
+            elif ! changed=$(git diff --name-only 'HEAD^1' HEAD); then
+              reason="no diff against the base: both runners"
+            elif grep -qE '^(research/meshcore-builds/|\.github/workflows/meshcore-builds\.yml$)' <<<"$changed"; then
+              reason="the build tooling or this workflow changed"
+            else
+              os='["ubuntu-latest"]'
+              reason="only cardlab or the manifest changed: Linux only"
+            fi
+          fi
+          echo "os=$os" >>"$GITHUB_OUTPUT"
+          echo "Firmware builds on $os ($reason)." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  firmware:
+    name: firmware builds (${{ matrix.os }})
+    needs: scope
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.scope.outputs.os) }}
+    env:
+      RECIPES: combined-opt combined
+      # PlatformIO Core is pioarduino 6.2.0.post1. This PyPI wheel has the same RECORD as the
+      # lab cache's installation; it is checked by SHA-256 before it is installed.
+      PIOARDUINO_WHEEL: pioarduino-6.2.0.post1-py3-none-any.whl
+      PIOARDUINO_WHEEL_SHA256: efa66c8bc9902d203c1f9fa6383c515ed3ed2e707d3511a1b4feac11179162a4
+      PENV_PYTHON: "3.13.18"
+      # The seeded libraries the recipes' pins.libdeps_sha256 covers (README, Provenance), at their
+      # exact versions, dependencies before dependants. MeshCore comes from the tree's lib_deps
+      # (pinned commit). The build script checks the manifest digest, so any drift fails the build.
+      SEED_LIBRARIES: |
+        bblanchon/ArduinoJson@7.4.3
+        adafruit/Adafruit BusIO@1.17.4
+        z3t0/IRremote@5.0.0
+        m5stack/M5GFX@0.2.36
+        m5stack/M5Unified@0.2.29
+        m5stack/M5Cardputer@1.1.1
+        jgromes/RadioLib@7.7.1
+        rweather/Crypto@0.4.0
+        adafruit/RTClib@2.1.4
+        melopero/Melopero RV3028@1.2.0
+        electroniccats/CayenneLPP@1.6.1
+        densaugeo/base64@1.4.0
+      # The recorded candidates (README, "Hardware candidates"), built on the owner's Mac.
+      # The fallback has no prefix map, so its digests depend on the build and core paths.
+      RECORDED: >-
+        {"combined-opt": {"role": "target", "firmware_version": "0.5.0-lab.1+8f9fc03b",
+          "bytes": 1417376,
+          "bin": "e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c",
+          "elf": "2256ae571a4ee6fb7d5da796bfafa6e076ced755787f78a2026b41cf8cb3f97d",
+          "masked": "abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6",
+          "path_dependent": false},
+         "combined": {"role": "fallback", "firmware_version": "0.5.0-lab.1+12750f77",
+          "bytes": 1504832,
+          "bin": "2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608",
+          "elf": "17dffedea3c9a99c5d2347bb19a279bcc1d0bf738047a6715deb200335113230",
+          "path_dependent": true}}
+      RECORDED_SOURCE_TAR_SHA256: 31c5de0bb83004cb830fad995f402091e651b72bba947c923dddce3a41c9e4e3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Python and tools
+        run: |
+          # 3.12 runs cardlab; the PlatformIO venv uses the lab cache's Python.
+          uv python install 3.12 "$PENV_PYTHON"
+          git --version
+          jq --version
+          echo "W=$RUNNER_TEMP/mc" >>"$GITHUB_ENV"
+          echo "LAB_CACHE=$RUNNER_TEMP/lab-cache" >>"$GITHUB_ENV"
+
+      - name: Fetch the pinned commits from the public repositories
+        run: |
+          mkdir -p "$W"
+          git init -q --bare "$W/fork.git"
+          for r in $RECIPES; do
+            jq -r '[.source.base] + .source.patches | .[] | "\(.repository) \(.commit)"' \
+              "research/meshcore-builds/recipes/$r.json"
+          done | LC_ALL=C sort -u | while read -r url commit; do
+            case "$url" in
+              https://github.com/*) ;;
+              *)
+                echo "::error::not a public GitHub repository: $url"
+                exit 1
+                ;;
+            esac
+            echo "fetching $commit from $url"
+            git -C "$W/fork.git" fetch -q --no-tags "$url" "+$commit:refs/pinned/$commit"
+          done
+
+      - name: Describe and reconstruct the sources (--integrate)
+        working-directory: research/meshcore-builds
+        run: |
+          for r in $RECIPES; do
+            ./mc-test-build.sh --recipe "recipes/$r.json" --describe --repo "$W/fork.git" | tee "$W/describe-$r.json"
+            ./mc-test-build.sh --recipe "recipes/$r.json" --repo "$W/fork.git" --integrate "$W/source-$r.tar" |
+              tee "$W/integrate-$r.json"
+          done
+
+      - name: Cache key from the recipes' pins
+        id: key
+        run: |
+          # One cache serves every recipe, so their pins must agree.
+          pins=$(for r in $RECIPES; do jq -cS .pins "research/meshcore-builds/recipes/$r.json"; done | LC_ALL=C sort -u)
+          if [ "$(wc -l <<<"$pins")" -ne 1 ]; then
+            echo "::error::the recipes pin different toolchains or libraries; one cache cannot serve them all"
+            exit 1
+          fi
+          digest=$(printf '%s\n' "layout-1" "$pins" "$PIOARDUINO_WHEEL_SHA256" "$PENV_PYTHON" "$SEED_LIBRARIES" |
+            shasum -a 256 | cut -c1-16)
+          echo "key=meshcore-lab-cache-$RUNNER_OS-$RUNNER_ARCH-$digest" >>"$GITHUB_OUTPUT"
+
+      - name: Restore the PlatformIO cache
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lab-cache
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Install the pinned PlatformIO Core, platform, packages and libraries
+        if: steps.restore.outputs.cache-hit != 'true'
+        env:
+          PLATFORMIO_DISABLE_PROGRESSBAR: "true"
+        run: |
+          rm -rf "$LAB_CACHE"
+          mkdir -p "$LAB_CACHE/pio-core" "$W/wheel"
+          curl -fsSL --retry 3 -o "$W/wheel/$PIOARDUINO_WHEEL" \
+            "https://files.pythonhosted.org/packages/py3/p/pioarduino/$PIOARDUINO_WHEEL"
+          (cd "$W/wheel" && echo "$PIOARDUINO_WHEEL_SHA256  $PIOARDUINO_WHEEL" | shasum -a 256 -c -)
+          uv venv -q --python "$PENV_PYTHON" "$LAB_CACHE/pio-core/penv"
+          uv pip install -q --python "$LAB_CACHE/pio-core/penv/bin/python" "$W/wheel/$PIOARDUINO_WHEEL"
+          uv pip freeze --python "$LAB_CACHE/pio-core/penv/bin/python"
+          pio="$LAB_CACHE/pio-core/penv/bin/pio"
+          export PLATFORMIO_CORE_DIR="$LAB_CACHE/pio-core-meshcore"
+          "$pio" --version
+          R="research/meshcore-builds/recipes/${RECIPES%% *}.json"
+          # Tool packages at the recipe's exact versions. tool-scons is PlatformIO Core's own pin
+          # (a pioarduino release URL); the build script checks its version like the others.
+          while IFS=$'\t' read -r name version; do
+            case "$name" in
+              framework-arduinoespressif32 | tool-esptoolpy) owner=platformio ;;
+              toolchain-xtensa-esp32s3 | toolchain-riscv32-esp) owner=espressif ;;
+              tool-scons) continue ;;
+              *)
+                echo "::error::no registry owner is known for the pinned package $name; add it here"
+                exit 1
+                ;;
+            esac
+            "$pio" pkg install -g -t "$owner/$name@$version"
+          done < <(jq -r '.pins.packages | to_entries[] | "\(.key)\t\(.value)"' "$R")
+          # Libraries, in a scratch copy of the integrated tree: the pinned versions first, then
+          # the tree's own lib_deps, which also installs the platform, tool-scons and MeshCore.
+          env_name=$(jq -r .build.env "$R")
+          tree="$W/seed-tree"
+          mkdir -p "$tree"
+          tar -xf "$W/source-${RECIPES%% *}.tar" -C "$tree"
+          libs=()
+          while IFS= read -r spec; do
+            if [ -n "$spec" ]; then libs+=(-l "$spec"); fi
+          done <<<"$SEED_LIBRARIES"
+          (cd "$tree" && "$pio" pkg install -e "$env_name" --no-save "${libs[@]}")
+          (cd "$tree" && "$pio" pkg install -e "$env_name")
+          seed="$LAB_CACHE/build/meshcore-fork/seed-libdeps"
+          mkdir -p "$seed"
+          cp -R "$tree/.pio/libdeps/$env_name/." "$seed/"
+          # PlatformIO's own records, not library content: MeshCore's clone metadata and the
+          # lib_deps record. The lab's seed has neither.
+          rm -rf "$seed/MeshCore/.git" "$seed/integrity.dat"
+          rm -rf "$tree"
+          for d in "$seed"/*/; do
+            n=$(cd "$d" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 |
+              shasum -a 256 | cut -c1-16)
+            echo "$(jq -c '{name, version}' "$d.piopm") $(find "$d" -type f | wc -l | tr -d ' ') files $n"
+          done
+          # The documented manifest digest (README, "Seeded libraries"); the build checks it again.
+          got=$(cd "$seed" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 |
+            shasum -a 256 | cut -d' ' -f1)
+          want=$(jq -r .pins.libdeps_sha256 "$R")
+          echo "seeded libraries: $(find "$seed" -type f | wc -l | tr -d ' ') files, manifest digest $got"
+          if [ "$got" != "$want" ]; then
+            echo "::error::the seeded libraries have manifest digest $got; the recipes pin $want"
+            exit 1
+          fi
+
+      - name: Save the PlatformIO cache
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lab-cache
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Build the recipes (--repo)
+        working-directory: research/meshcore-builds
+        run: |
+          failed=""
+          for r in $RECIPES; do
+            echo "::group::build $r"
+            rc=0
+            ./mc-test-build.sh --recipe "recipes/$r.json" --repo "$W/fork.git" --source "$W/source-$r.tar" \
+              --work "$W/work-$r" --out "$W/out-$r" >"$W/summary-$r.json" || rc=$?
+            if [ -f "$W/out-$r/build.log" ]; then cat "$W/out-$r/build.log"; fi
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::the $r build failed (exit $rc)"
+              failed="$failed $r"
+            fi
+          done
+          [ -z "$failed" ]
+
+      - name: Compare digests with the recorded candidates
+        run: |
+          # firmware.bin without the embedded ELF SHA-256 (esp_app_desc_t.app_elf_sha256: the
+          # descriptor is at 0x20, the field at +0x90), the XOR checksum byte that covers it, and
+          # the appended image SHA-256. The build has already checked the image's structure, so the
+          # checksum is the byte before the 32-byte digest at the end.
+          masked() {
+            uv run --offline --no-project --python 3.12 python -I -c '
+          import hashlib, sys
+          image = bytearray(open(sys.argv[1], "rb").read())
+          image[0xB0:0xD0] = bytes(32)
+          image[-33] = 0
+          print(hashlib.sha256(image[:-32]).hexdigest())' "$1"
+          }
+          rec() { jq -r --arg r "$1" --arg f "$2" '.[$r][$f]' <<<"$RECORDED"; }
+          fail=0
+          host="$RUNNER_OS $RUNNER_ARCH ($(uname -sr)), $(git --version), $("$LAB_CACHE/pio-core/penv/bin/pio" --version)"
+          {
+            echo "### Firmware builds: $RUNNER_OS $RUNNER_ARCH"
+            echo
+            echo "Host: $host. Build-only: no binary is uploaded."
+            echo
+            echo "| Recipe | Role | Version | firmware.bin bytes | Free in slot | Erase | firmware.bin SHA-256 | vs recorded | Masked SHA-256 | firmware.elf vs recorded | Build s |"
+            echo "|---|---|---|---|---|---|---|---|---|---|---|"
+          } >>"$GITHUB_STEP_SUMMARY"
+          for r in $RECIPES; do
+            s="$W/summary-$r.json"
+            role=$(rec "$r" role)
+            version=$(jq -r .firmware_version "$s")
+            bytes=$(jq -r .firmware_bin_bytes "$s")
+            bin=$(jq -r '.artifacts["firmware.bin"].sha256' "$s")
+            elf=$(jq -r '.artifacts["firmware.elf"].sha256' "$s")
+            mask=$(masked "$W/out-$r/firmware.bin")
+            tar=$(jq -r .tar_sha256 "$W/integrate-$r.json")
+            echo "$r: version $version, deployment candidate $(jq -r .deployment_candidate "$s"), $bytes B, firmware.bin $bin, masked $mask, firmware.elf $elf, source tar $tar"
+            # Hard failures: the recipe no longer matches its recorded candidate, or the build was
+            # not a deployment candidate. Digests are compared below and reported, not enforced.
+            if [ "$version" != "$(rec "$r" firmware_version)" ]; then
+              echo "::error::$r builds $version, not the recorded $(rec "$r" firmware_version); update the recorded candidates"
+              fail=1
+            fi
+            if [ "$(jq -r .deployment_candidate "$s")" != true ]; then
+              echo "::error::$r is not a deployment candidate"
+              fail=1
+            fi
+            if [ "$tar" != "$RECORDED_SOURCE_TAR_SHA256" ]; then
+              echo "::warning::$r: the reconstructed source tar is $tar, not the recorded $RECORDED_SOURCE_TAR_SHA256"
+            fi
+            size_note="$bytes"
+            if [ "$bytes" != "$(rec "$r" bytes)" ]; then size_note="$bytes (recorded $(rec "$r" bytes))"; fi
+            if [ "$bin" = "$(rec "$r" bin)" ]; then
+              verdict="match"
+              echo "::notice::$r ($role): firmware.bin matches the recorded candidate $bin"
+            elif [ "$(rec "$r" path_dependent)" = true ]; then
+              verdict="differs (expected: path-dependent)"
+              echo "::notice::$r ($role): firmware.bin $bin differs from the recorded $(rec "$r" bin), as expected for a build without a prefix map"
+            else
+              verdict="**differs**"
+              echo "::warning::$r ($role): firmware.bin $bin differs from the recorded candidate $(rec "$r" bin) (reported, not enforced; see the README)"
+            fi
+            elf_verdict="differs"
+            if [ "$elf" = "$(rec "$r" elf)" ]; then elf_verdict="match"; fi
+            mask_note="\`$mask\`"
+            if [ "$(rec "$r" masked)" != null ]; then
+              if [ "$mask" = "$(rec "$r" masked)" ]; then
+                mask_note="$mask_note (match)"
+              else
+                mask_note="$mask_note (**differs**)"
+                echo "::warning::$r ($role): the masked firmware.bin digest $mask differs from the recorded $(rec "$r" masked): more than the embedded ELF hash changed"
+              fi
+            fi
+            erase=$(jq -r '"\(.slot.erase_bytes) B, \(.slot.erase_headroom_bytes) B unerased"' "$s")
+            echo "| \`$r\` | $role | \`$version\` | $size_note | $(jq -r .free_in_meshco_slot "$s") | $erase | \`$bin\` | $verdict | $mask_note | $elf_verdict | $(jq -r .build_seconds "$s") |" >>"$GITHUB_STEP_SUMMARY"
+          done
+          {
+            echo
+            echo "Masked SHA-256: firmware.bin without its embedded ELF SHA-256 (0xb0, 32 B), the checksum byte and the appended image SHA-256."
+            echo "Recorded source tar: \`$RECORDED_SOURCE_TAR_SHA256\`."
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit "$fail"
