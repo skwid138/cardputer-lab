@@ -192,14 +192,23 @@ validate_recipe() {
   fi
 }
 
+# gitc: git without the caller's configuration or repository overrides, so neither a global or
+# system config, nor `git -c` values or GIT_DIR-style variables inherited from the caller, can
+# change a tree id, a merge or an archive.
+gitc() {
+  env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+    -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_ATTR_SOURCE -u GIT_NAMESPACE \
+    -u GIT_COMMON_DIR GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git "$@"
+}
+
 # check_commit REPO COMMIT TREE LABEL
 check_commit() {
   local got
-  if [ "$(git -C "$1" cat-file -t "$2" 2>/dev/null)" != commit ]; then
+  if [ "$(gitc -C "$1" cat-file -t "$2" 2>/dev/null)" != commit ]; then
     echo "error: $4: commit $2 is not in $1" >&2
     return 1
   fi
-  got=$(git -C "$1" rev-parse --verify -q "$2^{tree}")
+  got=$(gitc -C "$1" rev-parse --verify -q "$2^{tree}")
   if [ "$got" != "$3" ]; then
     echo "error: $4: commit $2 has tree $got; the recipe says $3" >&2
     return 1
@@ -211,7 +220,7 @@ check_commit() {
 verify_inputs() {
   local repo="$1" r="$2" base n i j c t pc
   [ -d "$repo" ] || die_usage "--repo is not a directory: $repo"
-  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || die_usage "--repo is not a git repository: $repo"
+  gitc -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || die_usage "--repo is not a git repository: $repo"
   base=$(jq -r .source.base.commit "$r")
   check_commit "$repo" "$base" "$(jq -r .source.base.tree "$r")" "the base" || return 1
   n=$(jq '.source.patches | length' "$r")
@@ -220,15 +229,15 @@ verify_inputs() {
     c=$(jq -r ".source.patches[$i].commit" "$r")
     t=$(jq -r ".source.patches[$i].tree" "$r")
     check_commit "$repo" "$c" "$t" "patch $((i + 1))" || return 1
-    if ! git -C "$repo" merge-base --is-ancestor "$base" "$c" 2>/dev/null; then
+    if ! gitc -C "$repo" merge-base --is-ancestor "$base" "$c" 2>/dev/null; then
       echo "error: patch $((i + 1)) ($c) does not descend from the base $base" >&2
       return 1
     fi
     j=0
     while [ "$j" -lt "$i" ]; do
       pc=$(jq -r ".source.patches[$j].commit" "$r")
-      if git -C "$repo" merge-base --is-ancestor "$pc" "$c" 2>/dev/null ||
-        git -C "$repo" merge-base --is-ancestor "$c" "$pc" 2>/dev/null; then
+      if gitc -C "$repo" merge-base --is-ancestor "$pc" "$c" 2>/dev/null ||
+        gitc -C "$repo" merge-base --is-ancestor "$c" "$pc" 2>/dev/null; then
         echo "error: patches $((j + 1)) and $((i + 1)) are stacked, not independent" >&2
         return 1
       fi
@@ -239,22 +248,24 @@ verify_inputs() {
 }
 
 # tree_id DIR GITDIR [PATHSPEC...]: the git tree id of DIR's contents, from a throwaway repository
-# outside DIR. The user's git configuration is ignored so that no attribute, filter or exclude
-# changes the result.
+# outside DIR (gitc: no configuration of the caller's can change the result).
 tree_id() {
-  local d="$1" gd="$2" g=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)
+  local d="$1" gd="$2"
   shift 2
-  "${g[@]}" init -q --bare "$gd" >/dev/null 2>&1 || return 1
-  "${g[@]}" -C "$d" --git-dir="$gd" --work-tree="$d" -c core.autocrlf=false -c core.fileMode=true \
+  gitc init -q --bare "$gd" >/dev/null 2>&1 || return 1
+  gitc -C "$d" --git-dir="$gd" --work-tree="$d" -c core.autocrlf=false -c core.fileMode=true \
     -c core.symlinks=true -c core.ignorecase=false -c core.excludesFile=/dev/null \
     add -A -f -- . "$@" >/dev/null 2>&1 || return 1
-  "${g[@]}" --git-dir="$gd" write-tree
+  gitc --git-dir="$gd" write-tree
 }
 
-# The documented manifest digest of the seeded libraries (README, "Seeded libraries"): the paths
-# and contents of the regular files, except .DS_Store. check_seed_entries refuses anything else.
+# libdeps_digest DIR [FIND-TEST...]: the documented manifest digest of the seeded libraries (README,
+# "Seeded libraries"): the paths and contents of the regular files, except .DS_Store.
+# check_seed_entries refuses anything else. Extra find tests narrow it (after the build).
 libdeps_digest() {
-  (cd "$1" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 |
+  local d="$1"
+  shift
+  (cd "$d" && find . -type f ! -name .DS_Store "$@" -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 |
     shasum -a 256 | cut -d' ' -f1)
 }
 
@@ -270,7 +281,7 @@ check_seed_entries() {
 check_pins() {
   local r="$1" want got pname name
   want=$(jq -r .pins.platformio_core "$r")
-  got=$("$pio" --version 2>/dev/null | sed -n 's/.*version //p')
+  got=$(pio_cmd --version 2>/dev/null | sed -n 's/.*version //p')
   [ "$got" = "$want" ] || die_missing "PlatformIO Core $want (found ${got:-none})"
   pname=$(jq -r .pins.platform.name "$r")
   want=$(jq -r .pins.platform.version "$r")
@@ -286,8 +297,8 @@ check_pins() {
   [ "$got" = "$want" ] || die_missing "seeded libraries with manifest digest $want (found ${got:-none})"
 }
 
-# check_log_pins LOG RECIPE: the build reports the pinned platform, every package it reports is
-# pinned at that version, and every pinned package except the unlisted ones is reported.
+# check_log_pins LOG RECIPE: the build reports the pinned platform, every package in its PACKAGES
+# block is pinned at that version, and every pinned package except the unlisted ones is in it.
 check_log_pins() {
   local want line name ver reported=" " n=0
   want=$(jq -r .pins.platform.version "$2")
@@ -301,7 +312,8 @@ check_log_pins() {
     want=$(jq -r --arg n "$name" '.pins.packages[$n] // empty' "$2")
     [ "$want" = "$ver" ] || die "the build used $name $ver; the recipe pins ${want:-nothing}"
     reported="$reported$name "
-  done < <(sed -n 's/^ - \([^ ]*\) @ \([^ ]*\).*/\1 \2/p' "$1")
+  done < <(awk '/^PACKAGES:/ { block = 1; next } block && /^ - / { print; next } block { exit }' "$1" |
+    sed -n 's/^ - \([^ ]*\) @ \([^ ]*\).*/\1 \2/p')
   [ "$n" -gt 0 ] || die "the build log lists no packages, so the pins cannot be checked"
   for name in $(jq -r '.pins.packages | keys[]' "$2"); do
     case " $UNLISTED_PACKAGES " in *" $name "*) continue ;; esac
@@ -377,15 +389,21 @@ slot_check() {
 # tracked resolution, which may touch only those files. The result must be the recipe's tree.
 integrate() {
   local r="$1" repo="$2" res="$3" out_tar="$4" objects gd base acc n i t merged rc f
-  local conflicted="" listed touched want
-  objects="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/objects" ||
+  local conflicted="" listed touched want major minor
+  # merge-tree takes trees (not only commits) with --merge-base from git 2.45.
+  IFS=. read -r major minor _ <<<"$(git --version | sed 's/^git version //')"
+  if [ "${major:-0}" -lt 2 ] || { [ "${major:-0}" -eq 2 ] && [ "${minor:-0}" -lt 45 ]; }; then
+    die_missing "git 2.45 or later for --integrate (found $(git --version))"
+  fi
+  objects="$(gitc -C "$repo" rev-parse --path-format=absolute --git-common-dir)/objects" ||
     die "cannot find the object store of $repo"
   gd="$stage/integrate.git"
-  env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$gd" >/dev/null 2>&1 ||
-    die "cannot create a scratch repository"
+  gitc init -q --bare "$gd" >/dev/null 2>&1 || die "cannot create a scratch repository"
   # The clone's objects are read through alternates; nothing is written to the clone.
   ig() {
-    env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR="$gd" GIT_INDEX_FILE="$stage/integrate.index" \
+    env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_WORK_TREE -u GIT_OBJECT_DIRECTORY \
+      -u GIT_ATTR_SOURCE -u GIT_NAMESPACE -u GIT_COMMON_DIR GIT_CONFIG_NOSYSTEM=1 \
+      GIT_CONFIG_GLOBAL=/dev/null GIT_DIR="$gd" GIT_INDEX_FILE="$stage/integrate.index" \
       GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" git "$@"
   }
   base=$(ig rev-parse --verify -q "$(jq -r .source.base.commit "$r")^{tree}") || die "cannot read the base"
@@ -441,8 +459,13 @@ integrate() {
   fi
   want=$(jq -r .source.tree "$r")
   [ "$acc" = "$want" ] || die "the integration gives tree $acc; the recipe needs $want"
-  ig archive --format=tar --mtime=@"$(jq -r .build.source_date_epoch "$r")" "$acc" >"$out_tar" ||
-    die "cannot write $out_tar"
+  # Written in the staging directory and moved, so a failure leaves no partial file behind.
+  # tar.umask is git's default, stated so that no configuration can change the archive.
+  ig -c tar.umask=0002 archive --format=tar --mtime=@"$(jq -r .build.source_date_epoch "$r")" "$acc" \
+    >"$stage/integrated.tar" || die "cannot write the archive"
+  integrated_sha=$(sha256 "$stage/integrated.tar")
+  mv "$stage/integrated.tar" "$out_tar" || die "cannot write $out_tar"
+  [ "$(sha256 "$out_tar")" = "$integrated_sha" ] || die "$out_tar changed while it was written"
 }
 
 # ---------------------------------------------------------------- arguments
@@ -541,6 +564,23 @@ if [ "$mode" = build ]; then
   cp "$src" "$stage/source.tar" || die "cannot snapshot $src"
   src_sha=$(sha256 "$stage/source.tar")
 fi
+# The tooling of a recipe build is hashed now too, and must be unchanged at the end: bash reads
+# this script as it runs, and cardlab, its layout helper and the manifest decide the slot check.
+cardlab_src="${CARDLAB_SRC:-$here/../../tools/cardlab/src}"
+manifest="${LAB_MANIFEST:-$here/../../manifests/firmware.toml}"
+tooling_digests() {
+  sha256 "$0"
+  sha256 "$here/synthetic-prewrite.py"
+  sha256 "$manifest"
+  (cd "$cardlab_src" && find . -type f -name '*.py' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 |
+    shasum -a 256 | cut -d' ' -f1)
+}
+tooling_start=""
+if [ -n "$recipe" ] && [ "$mode" = build ]; then
+  [ -f "$cardlab_src/cardlab/slot.py" ] || die_missing "cardlab's source at $cardlab_src"
+  [ -f "$manifest" ] || die_missing "the firmware manifest at $manifest"
+  tooling_start=$(tooling_digests) || die "cannot hash the build tooling"
+fi
 
 # ---------------------------------------------------------------- recipe: digest, version, inputs
 
@@ -575,8 +615,8 @@ if [ -n "$recipe" ]; then
       jq -n --arg name "$(jq -r .name "$R")" --arg d "$digest" --arg t "$(jq -r .source.tree "$R")" \
         --argjson conflicts "$(jq -c .source.conflicts_resolved "$R")" \
         --arg res_file "$(basename "$res")" --arg res_sha "$resolution_sha" \
-        --arg tar_sha "$(sha256 "$integrate_to")" \
-        '{version: 1, recipe: $name, recipe_sha256: $d, source_tree: $t, inputs_verified: true,
+        --arg tar_sha "$integrated_sha" --arg git "$(git --version)" \
+        '{version: 1, recipe: $name, recipe_sha256: $d, source_tree: $t, inputs_verified: true, git: $git,
           conflicts_resolved: $conflicts,
           resolution: (if $res_sha == "" then null else {file: $res_file, sha256: $res_sha} end),
           tar_sha256: $tar_sha}'
@@ -595,12 +635,22 @@ fw="$core/packages/framework-arduinoespressif32"
 [ -x "$pio" ] || die_missing "PlatformIO Core at $pio"
 [ -d "$fw" ] || die_missing "cached framework at $fw"
 [ -d "$seed/MeshCore" ] || die_missing "seeded libraries at $seed"
+# Physical paths: the compiler sees the real directory, so a -ffile-prefix-map token (@FW@) must
+# name it, not a symlinked or ../ spelling of it.
+cache=$(cd "$cache" && pwd -P) || die "cannot resolve $cache"
+pio="$cache/pio-core/penv/bin/pio"
+core="$cache/pio-core-meshcore"
+seed="$cache/build/meshcore-fork/seed-libdeps"
+fw="$core/packages/framework-arduinoespressif32"
+# Every pio call gets this allowlisted environment and nothing else the caller exported
+# (PLATFORMIO_*, PYTHON*, compiler search paths such as CPATH, NO_PROXY).
+base_env=(PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}")
+for v in LANG LC_ALL LC_CTYPE; do
+  if val=$(printenv "$v"); then base_env+=("$v=$val"); fi
+done
+pio_cmd() { env -i "${base_env[@]}" PLATFORMIO_CORE_DIR="$core" "$pio" "$@"; }
 if [ -n "$recipe" ]; then
   check_pins "$R"
-  cardlab_src="${CARDLAB_SRC:-$here/../../tools/cardlab/src}"
-  manifest="${LAB_MANIFEST:-$here/../../manifests/firmware.toml}"
-  [ -f "$cardlab_src/cardlab/slot.py" ] || die_missing "cardlab's source at $cardlab_src"
-  [ -f "$manifest" ] || die_missing "the firmware manifest at $manifest"
   if [ -n "${CARDLAB_PYTHON-}" ]; then
     py=("$CARDLAB_PYTHON")
   else
@@ -608,6 +658,8 @@ if [ -n "$recipe" ]; then
     py=(uv run --offline --no-project --python 3.12 python)
   fi
   prepare_slot_check
+  cardlab_python=$("${py[@]}" -I -B -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])') ||
+    die_missing "a Python that runs cardlab"
 fi
 
 # ---------------------------------------------------------------- source tree
@@ -621,8 +673,8 @@ if [ -n "$recipe" ]; then
   R="$work/inputs/recipe.json"
   [ "$(sha256 "$R")" = "$recipe_sha" ] || die "the recipe snapshot changed while it was moved"
 fi
-tree="$work/tree"
-mkdir -p "$tree" || die "cannot create $tree"
+mkdir -p "$work/tree" || die "cannot create $work/tree"
+tree=$(cd "$work/tree" && pwd -P) || die "cannot resolve $work/tree"
 tar -xf "$SRC" -C "$tree" || die "cannot unpack $src"
 tree_fw="" app_version="" stamp="" got_tree=""
 if [ -n "$recipe" ]; then
@@ -631,6 +683,10 @@ if [ -n "$recipe" ]; then
   if [ -n "$(find "$tree" -name .git 2>/dev/null | head -1)" ]; then
     die "$src contains .git entries, which a git archive export never has"
   fi
+  # Only regular files and directories, as for the seeded libraries: a symlink could lead the
+  # build to content the tree id does not cover.
+  bad=$(find "$tree" ! -type f ! -type d -print 2>/dev/null | head -1)
+  [ -z "$bad" ] || die "$src contains ${bad#"$tree"/}, which is neither a regular file nor a directory"
   want_tree=$(jq -r .source.tree "$R")
   got_tree=$(tree_id "$tree" "$work/source.git") || die "cannot compute the git tree id of $src"
   rm -rf "$work/source.git"
@@ -657,6 +713,9 @@ if [ -n "$recipe" ]; then
   # The copy is what the build consumes.
   libdeps_sha=$(libdeps_digest "$libdeps")
   [ "$libdeps_sha" = "$(jq -r .pins.libdeps_sha256 "$R")" ] || die "the seeded library copy has manifest digest $libdeps_sha"
+  # PlatformIO writes one file into libdeps during the build, integrity.dat (its record of the
+  # lib_deps specs); everything else must still be what was seeded when the build ends.
+  libdeps_core=$(libdeps_digest "$libdeps" ! -path ./integrity.dat)
 fi
 
 # ---------------------------------------------------------------- build
@@ -670,14 +729,18 @@ else
   echo "legacy mode: an experimental build, not a deployment candidate (no recipe, tree, pin, image or slot checks)" >&2
 fi
 
+# The build gets the allowlisted environment (base_env) plus these. The proxy variables point at a
+# dead local port, which stops proxy-respecting downloads; it is not network isolation.
+build_env=("${base_env[@]}" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9
+  https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9
+  SOURCE_DATE_EPOCH="$epoch" PLATFORMIO_CORE_DIR="$core" PLATFORMIO_BUILD_FLAGS="$resolved")
+build_env_names=$(printf '%s\n' "${build_env[@]}" | sed 's/=.*//' | jq -R . | jq -s -c 'sort')
+
 echo "building $tree (epoch $epoch${version:+, version $version}) ..." >&2
 start=$(date +%s)
 (
   cd "$tree" || exit 1
-  HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
-    https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 \
-    SOURCE_DATE_EPOCH="$epoch" PLATFORMIO_CORE_DIR="$core" \
-    PLATFORMIO_BUILD_FLAGS="$resolved" "$pio" "${pio_args[@]}"
+  env -i "${build_env[@]}" "$pio" "${pio_args[@]}"
 ) >"$out/build.log" 2>&1
 rc=$?
 secs=$(($(date +%s) - start))
@@ -704,12 +767,26 @@ if [ -n "$recipe" ]; then
   if [ "$recipe_origin_unchanged" = false ]; then
     echo "warning: $recipe changed during the build; the build used the snapshot taken at its start" >&2
   fi
+  tooling_end=$(tooling_digests) || die "cannot hash the build tooling"
+  if [ "$tooling_end" != "$tooling_start" ]; then
+    i=0
+    for name in "$0" "$here/synthetic-prewrite.py" "$manifest" "cardlab's source in $cardlab_src"; do
+      i=$((i + 1))
+      if [ "$(sed -n "${i}p" <<<"$tooling_end")" != "$(sed -n "${i}p" <<<"$tooling_start")" ]; then
+        die "$name changed during the build"
+      fi
+    done
+  fi
   # Checked in the build directory, so a failed check leaves no image in --out.
   [ -f "$b/firmware.bin" ] || die "missing build output firmware.bin"
   after_tree=$(tree_id "$tree" "$work/source-after.git" ':(exclude).pio') ||
     die "cannot compute the source tree id after the build"
   rm -rf "$work/source-after.git"
   [ "$after_tree" = "$got_tree" ] || die "the source tree changed during the build (now $after_tree)"
+  [ "$(libdeps_digest "$libdeps" ! -path ./integrity.dat)" = "$libdeps_core" ] ||
+    die "the seeded library copy changed during the build"
+  platformio_metadata='[]'
+  if [ -f "$libdeps/integrity.dat" ]; then platformio_metadata='["integrity.dat"]'; fi
   check_log_pins "$out/build.log" "$R"
   slot_check "$b/firmware.bin" "$(sha256 "$b/firmware.bin")"
   check_stamp "$b/firmware.bin" "$version" "$tree_fw" "$app_version"
@@ -718,13 +795,29 @@ outputs=(firmware.bin firmware.elf firmware.map bootloader.bin partitions.bin)
 for f in "${outputs[@]}"; do
   cp "$b/$f" "$out/$f" || die "missing build output $f"
 done
+# artifacts: each output's size and SHA-256, taken once, right after the copy. A recipe build's
+# firmware.bin must be the very file cardlab checked, and the outputs must not change afterwards.
+artifacts='{}'
+for f in "${outputs[@]}"; do
+  artifacts=$(jq -c --arg f "$f" --argjson n "$(wc -c <"$out/$f" | tr -d ' ')" \
+    --arg s "$(sha256 "$out/$f")" '. + {($f): {bytes: $n, sha256: $s}}' <<<"$artifacts") ||
+    die "cannot record $f"
+done
+if [ -n "$recipe" ] &&
+  [ "$(jq -r '.["firmware.bin"].sha256' <<<"$artifacts")" != "$(jq -r .artifact.sha256 "$work/slot-plan.json")" ]; then
+  die "firmware.bin changed after it was checked"
+fi
 
-size=$(wc -c <"$out/firmware.bin" | tr -d ' ')
-bin_sha=$(sha256 "$out/firmware.bin")
-elf_sha=$(sha256 "$out/firmware.elf")
+size=$(jq -r '.["firmware.bin"].bytes' <<<"$artifacts")
+bin_sha=$(jq -r '.["firmware.bin"].sha256' <<<"$artifacts")
+elf_sha=$(jq -r '.["firmware.elf"].sha256' <<<"$artifacts")
 ram_line=$(grep -E '^RAM:' "$out/build.log" | tail -1)
 flash_line=$(grep -E '^Flash:' "$out/build.log" | tail -1)
-pio_version=$("$pio" --version 2>/dev/null)
+pio_version=$(pio_cmd --version 2>/dev/null)
+for f in "${outputs[@]}"; do
+  [ "$(sha256 "$out/$f")" = "$(jq -r --arg f "$f" '.[$f].sha256' <<<"$artifacts")" ] ||
+    die "$f changed after it was checked and copied"
+done
 
 if [ -z "$recipe" ]; then
   (cd "$out" && shasum -a 256 firmware.bin firmware.elf firmware.map bootloader.bin partitions.bin >SHA256SUMS) ||
@@ -746,17 +839,14 @@ else
   cp "$SRC" "$out/source.tar" || die "cannot copy the source snapshot"
   cp "$work/slot-plan.json" "$out/slot-plan.json" || die "cannot copy the slot plan"
   jq -jSc . "$R" >"$out/recipe.canonical.json" || die "cannot write the canonical recipe"
-  artifacts='{}'
-  for f in "${outputs[@]}"; do
-    artifacts=$(jq -c --arg f "$f" --argjson n "$(wc -c <"$out/$f" | tr -d ' ')" \
-      --arg s "$(sha256 "$out/$f")" '. + {($f): {bytes: $n, sha256: $s}}' <<<"$artifacts") ||
-      die "cannot record $f"
-  done
+  # A deployment candidate also has its recipe's base and patch commits verified (--repo).
+  deployment_candidate="$inputs_verified"
+  if [ "$deployment_candidate" = false ]; then
+    echo "warning: without --repo the recipe's commits are unverified: not a deployment candidate" >&2
+  fi
   libraries=$(sed -n 's/^|-- //p' "$out/build.log" | jq -R . | jq -s -c .) || die "cannot read the dependency graph"
   listed=$(jq -c --arg unlisted "$UNLISTED_PACKAGES" '.pins.packages | keys - ($unlisted | split(" "))' "$R")
   unlisted=$(jq -c --arg unlisted "$UNLISTED_PACKAGES" '.pins.packages | keys - (keys - ($unlisted | split(" ")))' "$R")
-  cardlab_digest=$(cd "$cardlab_src" && find . -type f -name '*.py' -print0 | LC_ALL=C sort -z |
-    xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
   jq -n \
     --arg name "$(jq -r .name "$R")" --arg digest "$digest" \
     --arg recipe_sha "$recipe_sha" --argjson recipe_origin "$recipe_origin_unchanged" \
@@ -769,10 +859,13 @@ else
     --argjson libraries "$libraries" --argjson artifacts "$artifacts" \
     --argjson slot_info "$slot_info" --argjson plan "$(jq -c . "$out/slot-plan.json")" \
     --arg host "$(uname -sr) $(uname -m)" --arg git "$(git --version)" \
-    --arg script_sha "$(sha256 "$0")" --arg cardlab_digest "$cardlab_digest" \
+    --arg script_sha "$(sed -n 1p <<<"$tooling_start")" --arg prewrite_sha "$(sed -n 2p <<<"$tooling_start")" \
+    --arg manifest_sha "$(sed -n 3p <<<"$tooling_start")" --arg cardlab_digest "$(sed -n 4p <<<"$tooling_start")" \
+    --arg cardlab_python "$cardlab_python" --argjson candidate "$deployment_candidate" \
+    --argjson build_env "$build_env_names" --argjson pio_meta "$platformio_metadata" \
     --argjson bin_bytes "$size" --arg ram "$ram_line" --arg flash "$flash_line" --argjson secs "$secs" \
     '($plan.write) as $w | ($slot_info.slot) as $s |
-     {version: 1, mode: "recipe", deployment_candidate: true,
+     {version: 1, mode: "recipe", deployment_candidate: $candidate,
       recipe: {name: $name, sha256: $digest, canonical: "recipe.canonical.json", file: "recipe.json"},
       inputs: {
         recipe: {sha256: $recipe_sha, file: "recipe.json", origin_unchanged: $recipe_origin},
@@ -785,8 +878,10 @@ else
       source_date_epoch: $epoch, build_flags: $flags,
       toolchain: {pins: $pins, platformio: $pio, checked_in_build_log: $listed,
         checked_by_package_json_only: $unlisted},
-      libdeps: {manifest_sha256: $libdeps_sha,
+      libdeps: {manifest_sha256: $libdeps_sha, unchanged_after_build: true,
+        written_by_platformio: $pio_meta,
         covers: "paths and contents of regular files (not .DS_Store); symlinks and special files refused"},
+      build_environment: $build_env,
       libraries: $libraries,
       slot: {layout: $slot_info.layout, label: $s.label, subtype: $s.subtype, offset: $s.offset,
         size: $s.size, firmware_bytes: $bin_bytes, free_bytes: ($s.size - $bin_bytes),
@@ -795,7 +890,10 @@ else
         report: "slot-plan.json"},
       image: {chip_id: $plan.artifact.chip_id, app_description: {project: $plan.artifact.project,
         version: $plan.artifact.app_version}, cardlab_checks: [$plan.checks[].name]},
-      host: $host, git: $git, script_sha256: $script_sha, cardlab_source_digest: $cardlab_digest,
+      host: $host, git: $git,
+      tooling: {script_sha256: $script_sha, synthetic_prewrite_sha256: $prewrite_sha,
+        manifest_sha256: $manifest_sha, cardlab_source_digest: $cardlab_digest,
+        cardlab_python: $cardlab_python, unchanged_after_build: true},
       artifacts: $artifacts, firmware_bin_bytes: $bin_bytes, meshco_slot_bytes: $s.size,
       free_in_meshco_slot: ($s.size - $bin_bytes),
       ram: $ram, flash: $flash, build_seconds: $secs}' >"$out/build-info.json" ||

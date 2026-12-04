@@ -5,7 +5,7 @@
 # checks. Everything else is real: recipe validation and digests, input snapshots, git tree
 # verification, integration from a fixture repository, pin checks, version stamping, cardlab's
 # image and slot checks against the manifest's Launcher layout, and provenance.
-# Needs bats >= 1.5, git >= 2.40, jq, and uv with Python 3.12 (or CARDLAB_PYTHON).
+# Needs bats >= 1.5, git >= 2.45, jq, and uv with Python 3.12 (or CARDLAB_PYTHON).
 
 bats_require_minimum_version 1.5.0
 
@@ -139,6 +139,15 @@ make_cache() {
   # The documented libdeps manifest digest (README), computed independently of the script.
   LIBDEPS_SHA=$(cd "$SEED" && find . -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 }
+# stub_env: the stub's settings. mc-test-build.sh gives pio an allowlisted environment, so the
+# stub reads them from stub.env: the fixed paths plus every STUB_* variable set for this run.
+stub_env() {
+  local v
+  {
+    printf 'export CARDLAB_PYTHON=%q STUB_FIXTURES=%q CARDLAB_TESTS=%q\n' "$CARDLAB_PYTHON" "$STUB_FIXTURES" "$CARDLAB_TESTS"
+    for v in $(compgen -e | grep '^STUB_'); do printf 'export %s=%q\n' "$v" "${!v}"; done
+  } >"$CACHE/pio-core/penv/bin/stub.env"
+}
 pkg() {
   mkdir -p "$CACHE/pio-core-meshcore/packages/$1"
   printf '{"name": "%s", "version": "%s"}\n' "$1" "$2" >"$CACHE/pio-core-meshcore/packages/$1/package.json"
@@ -183,7 +192,14 @@ write_recipe() {
 
 digest_of() { jq -jSc . "$1" | shasum -a 256 | cut -d' ' -f1; }
 
-build() { LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W" --out "$O" "$@"; }
+build() {
+  stub_env
+  LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W" --out "$O" "$@"
+}
+legacy() {
+  stub_env
+  LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --source "$TAR" --epoch 1796259925 --work "$W" --out "$O" "$@"
+}
 integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --repo "$FIX" --integrate "$BATS_TEST_TMPDIR/int.tar" "$@"; }
 
 # ---------------------------------------------------------------- arguments (all modes)
@@ -520,6 +536,12 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   [ "$(jq -r .source.tree_after_build "$info")" = "$RESULT_T" ]
   [ "$(jq -r .source.inputs_verified "$info")" = true ]
   [ "$(jq -r .libdeps.manifest_sha256 "$info")" = "$LIBDEPS_SHA" ]
+  [ "$(jq -r .libdeps.unchanged_after_build "$info")" = true ]
+  [ "$(jq -r .tooling.script_sha256 "$info")" = "$(sha "$SCRIPT")" ]
+  [ "$(jq -r .tooling.synthetic_prewrite_sha256 "$info")" = "$(sha "$BATS_TEST_DIRNAME/../synthetic-prewrite.py")" ]
+  [ "$(jq -r .tooling.manifest_sha256 "$info")" = "$(sha "$BATS_TEST_DIRNAME/../../../manifests/firmware.toml")" ]
+  [[ "$(jq -r .tooling.cardlab_python "$info")" == 3.* ]]
+  [ "$(jq -c '.build_environment | index("PLATFORMIO_BUILD_FLAGS") != null' "$info")" = true ]
   [ "$(jq -r '.toolchain.pins.packages["toolchain-xtensa-esp32s3"]' "$info")" = 8.4.0+2021r2-patch5 ]
   [ "$(jq -c .toolchain.checked_by_package_json_only "$info")" = '["tool-scons"]' ]
   [ "$(jq -r '.toolchain.checked_in_build_log | index("framework-arduinoespressif32") != null' "$info")" = true ]
@@ -539,7 +561,9 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   (cd "$O" && shasum -a 256 -c SHA256SUMS >/dev/null)
   for f in recipe.canonical.json build-info.json source.tar slot-plan.json; do grep -q "  $f\$" "$O/SHA256SUMS"; done
   # The recipe flags with tokens resolved, then the stamp, last, so it overrides platformio.ini.
-  [ "$(cat "$BATS_TEST_TMPDIR/flags")" = "-D DATA_PARTITION='\"mcdata\"' -ffile-prefix-map=$W/tree=. -D FW_VERSION='\"0.5.0-lab.1+${d:0:8}\"'" ]
+  # @TREE@ is the tree's physical path, the one the compiler sees (on macOS /var is a symlink).
+  tree=$(cd "$W/tree" && pwd -P)
+  [ "$(cat "$BATS_TEST_TMPDIR/flags")" = "-D DATA_PARTITION='\"mcdata\"' -ffile-prefix-map=$tree=. -D FW_VERSION='\"0.5.0-lab.1+${d:0:8}\"'" ]
   LC_ALL=C grep -a -q -F "MeshCore Cardputer v0.5.0-lab.1+${d:0:8}" "$O/firmware.bin"
   [[ "$stderr" == *"free"* ]]
   [ ! -e "$W/source.git" ]
@@ -647,7 +671,7 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   write_recipe "$BATS_TEST_TMPDIR/r.json"
   STUB_IGNORE_VERSION=1 build
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"version"* ]]
+  [[ "$stderr" == *"does not contain the stamped version"* ]]
 }
 
 @test "an image that still holds the stock splash string fails" {
@@ -705,7 +729,8 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   STUB_OVERSIZE=1 build
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"artifact_fits_slot"* ]]
-  [[ "$stderr" != *"artifact_valid ("* ]]
+  # Only the size checks fail: the image is otherwise valid.
+  [ "$(jq -c '[.checks[] | select(.passed | not) | .name]' "$W/slot-plan.json")" = '["artifact_fits_slot","erase_range_inside_target","erase_range_clear_of_protected_regions"]' ]
   [ ! -e "$O/firmware.bin" ]
 }
 
@@ -732,10 +757,19 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   write_recipe "$BATS_TEST_TMPDIR/r.json"
   build
   [ "$status" -eq 0 ]
-  LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" \
-    --work "$BATS_TEST_TMPDIR/a-longer-second-path/w" --out "$BATS_TEST_TMPDIR/o2"
+  W2="$BATS_TEST_TMPDIR/a-longer-second-path/w" O2="$BATS_TEST_TMPDIR/o2"
+  LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W2" --out "$O2"
   [ "$status" -eq 0 ]
-  cmp -s "$O/firmware.bin" "$BATS_TEST_TMPDIR/o2/firmware.bin"
+  cmp -s "$O/firmware.bin" "$O2/firmware.bin"
+  # Without the prefix map, the stub (like the compiler) keeps the build path, so the images differ:
+  # the comparison above can detect a path leak.
+  write_recipe "$BATS_TEST_TMPDIR/r.json" '.build.flags = ["-D DATA_PARTITION='"'"'\"mcdata\"'"'"'"]'
+  rm -rf "$W" "$O" "$W2" "$O2"
+  build
+  [ "$status" -eq 0 ]
+  LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W2" --out "$O2"
+  [ "$status" -eq 0 ]
+  run -1 cmp -s "$O/firmware.bin" "$O2/firmware.bin"
 }
 
 @test "a build uses the inputs snapshotted at its start, even if the originals change" {
@@ -793,12 +827,183 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   [ ! -e "$O/firmware.bin" ]
 }
 
+@test "a recipe build without --repo is not a deployment candidate" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  build
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .deployment_candidate "$O/build-info.json")" = false ]
+  [ "$(jq -r .source.inputs_verified "$O/build-info.json")" = false ]
+  [[ "$stderr" == *"not a deployment candidate"* ]]
+}
+
+@test "a symlink in the source tree is refused before building" {
+  make_fixture
+  make_cache
+  g -C "$FIX" checkout -q combined
+  ln -s main.cpp "$FIX/src/link.cpp"
+  g -C "$FIX" add -A && g -C "$FIX" commit -q -m link
+  RESULT_T=$(g -C "$FIX" rev-parse 'HEAD^{tree}')
+  g -C "$FIX" archive --format=tar --mtime=@1796259925 "$RESULT_T" >"$TAR"
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_PIO_MARKER="$BATS_TEST_TMPDIR/flags" build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"link.cpp"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/flags" ]
+}
+
+@test "a package line outside the PACKAGES block does not count" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_DROP_PACKAGE=tool-esptoolpy STUB_LATE_PACKAGE="tool-esptoolpy @ 1.40501.0" build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"does not report the pinned package tool-esptoolpy"* ]]
+}
+
+@test "pio gets only the allowlisted environment" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_ENV_MARKER="$BATS_TEST_TMPDIR/env" NO_PROXY='*' no_proxy='*' PLATFORMIO_LIBDEPS_DIR=/elsewhere \
+    PLATFORMIO_EXTRA_SCRIPTS=/evil.py CPATH=/evil PYTHONPATH=/evil build --repo "$FIX"
+  [ "$status" -eq 0 ]
+  for v in NO_PROXY no_proxy PLATFORMIO_LIBDEPS_DIR PLATFORMIO_EXTRA_SCRIPTS CPATH PYTHONPATH; do
+    run -1 grep -q "^$v=" "$BATS_TEST_TMPDIR/env"
+  done
+  grep -q '^HTTPS_PROXY=http://127.0.0.1:9$' "$BATS_TEST_TMPDIR/env"
+  grep -q '^SOURCE_DATE_EPOCH=1796259925$' "$BATS_TEST_TMPDIR/env"
+  run -1 jq -e '.build_environment | index("NO_PROXY")' "$O/build-info.json"
+}
+
+@test "the user's git configuration changes neither the integration nor the tree check" {
+  make_fixture
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  integrate
+  [ "$status" -eq 0 ]
+  clean=$(sha "$BATS_TEST_TMPDIR/int.tar")
+  rm "$BATS_TEST_TMPDIR/int.tar"
+  printf '[tar]\n\tumask = 0022\n[core]\n\tautocrlf = true\n' >"$BATS_TEST_TMPDIR/hostile.gitconfig"
+  GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/hostile.gitconfig" GIT_CONFIG_PARAMETERS="'tar.umask'='0022' 'core.autocrlf'='true'" integrate
+  [ "$status" -eq 0 ]
+  [ "$(sha "$BATS_TEST_TMPDIR/int.tar")" = "$clean" ]
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  # An attributes file and a clean filter, injected the way `git -c` passes them on, would rewrite
+  # every blob that git add stores, and so the tree id.
+  echo '* filter=evil' >"$BATS_TEST_TMPDIR/attributes"
+  GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/hostile.gitconfig" \
+    GIT_CONFIG_PARAMETERS="'core.attributesFile'='$BATS_TEST_TMPDIR/attributes' 'filter.evil.clean'='tr a-z A-Z'" build --repo "$FIX"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .source.tree_verified "$O/build-info.json")" = "$RESULT_T" ]
+}
+
+@test "--integrate needs git 2.45 or later" {
+  make_fixture
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  mkdir -p "$BATS_TEST_TMPDIR/oldgit"
+  real=$(command -v git)
+  printf '#!/usr/bin/env bash\nif [ "$1" = --version ]; then echo "git version 2.44.2"; exit 0; fi\nexec %q "$@"\n' "$real" >"$BATS_TEST_TMPDIR/oldgit/git"
+  chmod +x "$BATS_TEST_TMPDIR/oldgit/git"
+  PATH="$BATS_TEST_TMPDIR/oldgit:$PATH" integrate
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"git 2.45 or later"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/int.tar" ]
+}
+
+@test "a change to the seeded library copy during the build fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  STUB_DURING_BUILD="echo '#define EVIL 1' >>.pio/libdeps/cardputer_adv_lora1262/MeshCore/src/Mesh.h" build
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"seeded library copy changed during the build"* ]]
+  [ ! -e "$O/firmware.bin" ]
+}
+
+@test "a seed that changes after the pin check is caught in the copy" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  # A Python wrapper that edits the seed when the script prepares the slot check, after check_pins.
+  cat >"$BATS_TEST_TMPDIR/py" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *synthetic-prewrite.py*) echo '// late' >>"$SEED/MeshCore/src/Mesh.h" ;; esac
+exec "$CARDLAB_PYTHON" "\$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/py"
+  stub_env
+  CARDLAB_PYTHON="$BATS_TEST_TMPDIR/py" LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" \
+    --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W" --out "$O"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"the seeded library copy has manifest digest"* ]]
+}
+
+@test "a published firmware.bin that is not the checked one fails" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  # pio --version also runs after the outputs are copied: change the published image then.
+  STUB_ON_VERSION="if [ -f '$O/firmware.bin' ]; then printf x >>'$O/firmware.bin'; fi" build --repo "$FIX"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"firmware.bin changed after"* ]]
+  [ ! -e "$O/SHA256SUMS" ]
+}
+
+@test "an image that changes after cardlab checked it is not published" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  # A Python wrapper that lets cardlab check the image, then changes it before it is copied out.
+  cat >"$BATS_TEST_TMPDIR/py" <<EOF
+#!/usr/bin/env bash
+"$CARDLAB_PYTHON" "\$@"
+rc=\$?
+case "\$*" in *"slot plan"*)
+  while [ \$# -gt 0 ]; do if [ "\$1" = --artifact ]; then printf x >>"\$2"; fi; shift; done ;;
+esac
+exit \$rc
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/py"
+  stub_env
+  CARDLAB_PYTHON="$BATS_TEST_TMPDIR/py" LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" \
+    --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W" --out "$O" --repo "$FIX"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"firmware.bin changed after it was checked"* ]]
+  [ ! -e "$O/SHA256SUMS" ]
+}
+
+@test "the script, the slot helper and the manifest must not change during the build" {
+  make_fixture
+  make_cache
+  write_recipe "$BATS_TEST_TMPDIR/r.json"
+  for f in mc-test-build.sh synthetic-prewrite.py manifest; do
+    rm -rf "$W" "$O" "$BATS_TEST_TMPDIR/sc"
+    mkdir -p "$BATS_TEST_TMPDIR/sc"
+    cp "$SCRIPT" "$BATS_TEST_DIRNAME/../synthetic-prewrite.py" "$BATS_TEST_TMPDIR/sc/"
+    cp "$BATS_TEST_DIRNAME/../../../manifests/firmware.toml" "$BATS_TEST_TMPDIR/sc/manifest"
+    export STUB_DURING_BUILD="echo '# changed' >>'$BATS_TEST_TMPDIR/sc/$f'"
+    stub_env
+    unset STUB_DURING_BUILD
+    CARDLAB_SRC="$BATS_TEST_DIRNAME/../../../tools/cardlab/src" LAB_MANIFEST="$BATS_TEST_TMPDIR/sc/manifest" \
+      LAB_CACHE="$CACHE" run --separate-stderr "$BATS_TEST_TMPDIR/sc/mc-test-build.sh" \
+      --recipe "$BATS_TEST_TMPDIR/r.json" --source "$TAR" --work "$W" --out "$O"
+    [ "$status" -eq 1 ] || {
+      echo "accepted a change to $f (status $status)"
+      return 1
+    }
+    [[ "$stderr" == *"changed during the build"* ]]
+    [ ! -e "$O/firmware.bin" ]
+  done
+}
+
 # ---------------------------------------------------------------- legacy mode (stub cache)
 
 @test "legacy mode is labelled experimental and keeps its summary fields" {
   make_fixture
   make_cache
-  LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" --source "$TAR" --epoch 1796259925 --work "$W" --out "$O" --flags "-D X=1"
+  legacy --flags "-D X=1"
   [ "$status" -eq 0 ]
   [ "$(jq -c 'keys' <<<"$output")" = '["build_seconds","deployment_candidate","extra_build_flags","firmware_bin_bytes","firmware_bin_sha256","firmware_elf_sha256","flash","free_in_meshco_slot","meshco_slot_bytes","mode","platformio","ram","source_date_epoch","source_tar_sha256","version"]' ]
   [ "$(jq -r .mode <<<"$output")" = legacy-experimental ]
@@ -813,8 +1018,7 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   make_fixture
   make_cache
   tar_sha=$(sha "$TAR")
-  STUB_DURING_BUILD="printf junk >>'$TAR'" LAB_CACHE="$CACHE" run --separate-stderr "$SCRIPT" \
-    --source "$TAR" --epoch 1796259925 --work "$W" --out "$O" --flags ""
+  STUB_DURING_BUILD="printf junk >>'$TAR'" legacy --flags ""
   [ "$status" -eq 0 ]
   [ "$(jq -r .source_tar_sha256 <<<"$output")" = "$tar_sha" ]
   [[ "$stderr" == *"changed during the build"* ]]
