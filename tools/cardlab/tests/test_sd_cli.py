@@ -323,6 +323,23 @@ def test_plan_never_copies_a_malformed_artifact_even_when_its_digest_is_pinned(
     assert checks(report)["artifacts_available"] is False
 
 
+def test_plan_never_copies_from_a_symlinked_cache_directory(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.3: the pinned file, but reached through a symlink below the cache root."""
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    put(tmp_path / "outside", "v1.0/guest.bin", GUEST)
+    cache = cache_with(repo)
+    cache.mkdir(parents=True)
+    (cache / "guest").symlink_to(tmp_path / "outside")
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "blocked"}
+    reason = next(a["reason"] for a in report["actions"] if a["id"] == "guest")
+    assert reason.startswith("cached artifact mismatch (guest in the cache is a symlink")
+
+
 def test_plan_never_overwrites_or_writes_through_anything(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

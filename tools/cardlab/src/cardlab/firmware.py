@@ -17,13 +17,15 @@ disposable test configuration), and says so: a download never admits anything.
 """
 
 import contextlib
+import errno
 import hashlib
 import http.client
 import os
-import tempfile
+import secrets
+import stat
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -124,20 +126,102 @@ def _accept(firmware: Firmware, blob: bytes) -> tuple[str, str]:
     return ("invalid", "; ".join(problems)) if problems else ("verified", "")
 
 
+class CacheLayoutError(Exception):
+    """Something other than a real directory stands where the cache needs one."""
+
+
+# O_NOFOLLOW refuses a symlink: ELOOP, or ENOTDIR with O_DIRECTORY on macOS.
+_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_NOT_FOLLOWED = (errno.ELOOP, errno.ENOTDIR)
+
+
+def _subdirectory(parent: int, part: str, name: str) -> int | None:
+    """A descriptor for ``part`` inside ``parent``, never through a symlink; None if missing."""
+    try:
+        return os.open(part, _DIRECTORY, dir_fd=parent)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno not in _NOT_FOLLOWED:
+            raise
+        try:
+            link = stat.S_ISLNK(os.stat(part, dir_fd=parent, follow_symlinks=False).st_mode)
+        except OSError:
+            link = False
+        kind = "a symlink, not a directory" if link else "not a directory"
+        raise CacheLayoutError(f"{name} in the cache is {kind}") from error
+
+
+@contextlib.contextmanager
+def _artifact_directory(cache: Path, firmware: Firmware, *, create: bool) -> Iterator[int | None]:
+    """A descriptor for ``<cache>/<id>/<version>``, never reached through a symlink below it.
+
+    The cache root may itself be a symlink: pointing the cache at another disk is a deliberate
+    choice of location. Each directory below it must be a real one, or CacheLayoutError is
+    raised and nothing is read or written through it. Each level is opened relative to the one
+    before, so a component swapped after the check can't redirect anything either. Yields None
+    when a level is missing and ``create`` is false.
+    """
+    if create:
+        cache.mkdir(parents=True, exist_ok=True)
+    try:
+        current = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        yield None
+        return
+    except NotADirectoryError as error:
+        raise CacheLayoutError("the cache is not a directory") from error
+    opened = [current]
+    try:
+        walked: list[str] = []
+        for part in (firmware.id, firmware.version):
+            walked.append(part)
+            name = "/".join(walked)
+            child = _subdirectory(current, part, name)
+            if child is None and create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o777, dir_fd=current)
+                child = _subdirectory(current, part, name)
+            if child is None:
+                yield None
+                return
+            opened.append(child)
+            current = child
+        yield current
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
+
+
 def read_cached(cache: Path, firmware: Firmware) -> tuple[str, bytes | None, str]:
     """(state, the verified bytes or None, detail) for one entry's cached artifact.
 
     The state is missing, verified, mismatch (anything present that is not exactly the pinned
-    file) or invalid (the pinned bytes, but not a sound image). Bytes come back only when
-    verified, so callers use exactly the bytes that were checked.
+    file, including one reached through a symlink) or invalid (the pinned bytes, but not a
+    sound image). Bytes come back only when verified, so callers use exactly the bytes that
+    were checked.
     """
-    path = cache_path(cache, firmware)
-    if not path.exists() and not path.is_symlink():
-        return "missing", None, ""
-    if path.is_symlink() or not path.is_file():
-        return "mismatch", None, ""
-    with path.open("rb") as handle:
-        blob = handle.read(firmware.source.size + 1)  # one byte more shows a longer file
+    asset = firmware.source.asset
+    try:
+        with _artifact_directory(cache, firmware, create=False) as directory:
+            if directory is None:
+                return "missing", None, ""
+            try:
+                # O_NONBLOCK: a FIFO in the cache must not hang the open.
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                descriptor = os.open(asset, flags, dir_fd=directory)
+            except FileNotFoundError:
+                return "missing", None, ""
+            except OSError as error:
+                if error.errno != errno.ELOOP:
+                    raise
+                return "mismatch", None, "the cached file is a symlink"
+            with os.fdopen(descriptor, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return "mismatch", None, "the cached file is not a regular file"
+                blob = handle.read(firmware.source.size + 1)  # one byte more shows a longer file
+    except CacheLayoutError as error:
+        return "mismatch", None, f"{error}; nothing is read through it"
     state, detail = _accept(firmware, blob)
     return state, (blob if state == "verified" else None), detail
 
@@ -656,19 +740,30 @@ def _open(request: urllib.request.Request, timeout: float) -> BinaryIO:
     return response
 
 
-def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[str, str]:
-    """Download to a temporary file beside ``destination``; keep it only if it verifies.
+def _download(firmware: Firmware, cache: Path, opener: Opener) -> tuple[str, str]:
+    """Download into the entry's cache directory; keep the file only if it verifies.
 
     Returns (state, detail): downloaded, digest-mismatch (the wrong bytes, or more than the
     pinned size: a definite no), invalid (the pinned bytes, but not a sound image: a definite
-    no) or download-failed (network, HTTP, a short transfer or a local write error: worth
-    retrying). Nothing but a verified file is ever left at ``destination``.
+    no), mismatch (a symlink or file where a cache directory must be: nothing is written) or
+    download-failed (network, HTTP, a short transfer or a local write error: worth retrying).
+    Nothing but a verified file is ever left at the artifact's path.
     """
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(
-        prefix=f".{firmware.source.asset}.", suffix=".partial", dir=destination.parent
-    )
-    temp_path = Path(temporary)
+    try:
+        with _artifact_directory(cache, firmware, create=True) as directory:
+            assert directory is not None  # created
+            return _download_into(directory, firmware, opener)
+    except CacheLayoutError as error:
+        return "mismatch", f"{error}; nothing was written through it"
+    except OSError as error:
+        return "download-failed", f"{type(error).__name__}: {error}"
+
+
+def _download_into(directory: int, firmware: Firmware, opener: Opener) -> tuple[str, str]:
+    asset = firmware.source.asset
+    temporary = f".{asset}.{secrets.token_hex(8)}.partial"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    handle = os.open(temporary, flags, 0o600, dir_fd=directory)
     expected = firmware.source.size
     try:
         received = bytearray()
@@ -681,6 +776,7 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
+            os.fchmod(out.fileno(), 0o644)
         if len(received) < expected:
             return "download-failed", f"short transfer: {len(received)} of {expected} bytes"
         state, problem = _accept(firmware, bytes(received))
@@ -689,8 +785,8 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
             return "digest-mismatch", f"got {len(received)} bytes, sha256 {actual}"
         if state == "invalid":
             return "invalid", f"the pinned bytes, but {problem}; not cached (review the pin)"
-        temp_path.chmod(0o644)
-        os.replace(temp_path, destination)
+        os.replace(temporary, asset, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
         return "downloaded", ""
     except urllib.error.URLError as error:
         return "download-failed", str(error.reason)
@@ -699,7 +795,7 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
         return "download-failed", f"{type(error).__name__}: {error}"
     finally:
         with contextlib.suppress(FileNotFoundError):
-            temp_path.unlink()
+            os.unlink(temporary, dir_fd=directory)
 
 
 def default_fetch(manifest: Manifest) -> tuple[list[Firmware], list[Firmware]]:
@@ -740,14 +836,18 @@ def fetch(
         state, _, problem = read_cached(cache, firmware)
         detail = ""
         if state == "mismatch":
-            detail = "a different file is cached here; it was left untouched (remove it to refetch)"
+            detail = (
+                f"{problem}; left untouched"
+                if problem
+                else "a different file is cached here; it was left untouched (remove it to refetch)"
+            )
         elif state == "invalid":
             detail = f"the cached file is the pinned bytes, but {problem}; left untouched"
         elif state == "missing":
             if dry_run:
                 state = "would-download"
             else:
-                state, detail = _download(firmware, destination, opener or _open)
+                state, detail = _download(firmware, cache, opener or _open)
         admitted = daily_use_library(manifest, firmware)
         if admitted is False:
             notes.append(_not_admitted_note(firmware) + "; a download is for research only")

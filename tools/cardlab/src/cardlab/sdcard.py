@@ -285,6 +285,10 @@ def _cache_refusal(cache: Path, firmware: Firmware) -> str | None:
     if state == "invalid":
         # Fetching again brings the same bytes: the pin itself needs review.
         return f"cached artifact invalid ({problem}); review its pin in the manifest"
+    if problem:
+        # A symlink, or something else where the cache needs a directory or file: fetch
+        # refuses it too, so it needs a look by hand.
+        return f"cached artifact {state} ({problem}); inspect the cache by hand"
     return f"cached artifact {state}; run cardlab fw fetch {firmware.key}"
 
 

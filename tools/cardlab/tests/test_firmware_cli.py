@@ -1100,6 +1100,89 @@ def test_a_symlink_in_the_cache_is_never_trusted(
     assert cached.is_symlink()
 
 
+def outside_cache(tmp_path: Path, component: str, blob: bytes | None) -> Path:
+    """Make ``component`` of cache/guest/v1.0 a symlink to a directory outside the cache.
+
+    With ``blob``, the outside directory holds the pinned file where the link leads.
+    """
+    outside = tmp_path / "outside"
+    target = outside / "v1.0" if component == "guest" else outside
+    target.mkdir(parents=True)
+    if blob is not None:
+        (target / "guest.bin").write_bytes(blob)
+    link = tmp_path / "cache" / ("guest" if component == "guest" else "guest/v1.0")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    return outside
+
+
+def files_under(directory: Path) -> list[str]:
+    return sorted(str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("component", ["guest", "version"])
+def test_a_symlinked_cache_directory_is_never_read_through(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], component: str
+) -> None:
+    """R45.3: the pinned file, but reached through a symlinked directory below the cache."""
+    blob = merged_blob()
+    path = setup(tmp_path, [bit_pirate_like(app_slot=0x10000)])
+    outside_cache(tmp_path, component, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "mismatch"
+    assert "FAIL cache_has_no_mismatched_artifacts: guest@v1.0" in err
+    code, report, _ = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    assert checks(report)["guest@v1.0_artifact_verified"] is False
+
+
+def test_a_file_where_a_cache_directory_must_be_is_a_mismatch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blob = merged_blob()
+    path = fetch_setup(tmp_path, "http://127.0.0.1:9", blob)
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "guest").write_bytes(b"not a directory")
+    code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
+    assert (tmp_path / "cache" / "guest").read_bytes() == b"not a directory"
+
+
+@pytest.mark.parametrize("component", ["guest", "version"])
+def test_fetch_never_writes_through_a_symlinked_cache_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], component: str
+) -> None:
+    """R45.3: a download never lands outside the cache through a symlinked directory."""
+    blob = merged_blob()
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        outside = outside_cache(tmp_path, component, None)
+        code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
+    assert "not a directory" in report["artifacts"][0]["detail"]
+    assert files_under(outside) == []
+
+
+def test_the_cache_root_itself_may_be_a_symlink(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pointing --cache (or .cache) at another disk is a deliberate choice of location."""
+    blob = merged_blob()
+    real = tmp_path / "elsewhere"
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        real.mkdir()
+        (tmp_path / "cache").symlink_to(real)
+        code, report, err = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (0, "downloaded"), err
+    assert files_under(real) == ["guest/v1.0/guest.bin"]
+    code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (0, "verified")
+
+
 @pytest.mark.parametrize("klass", ["incompatible", "unassessed"])
 def test_fetch_downloads_named_research_firmware_without_admitting_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], klass: str
