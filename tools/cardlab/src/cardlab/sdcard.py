@@ -282,17 +282,30 @@ def _notes(inventory: Inventory, summary: dict[str, Any]) -> list[str]:
     ]
     if inventory.find(".metadata_never_index") is None:
         notes.append("no /.metadata_never_index: Spotlight may index the card (guide Stage 0)")
-    if preserved["appledouble"]:
+    # Targeted manual cleanup only (owner decision B7): name the library's own files, and
+    # never suggest a card-wide sweep that reaches Launcher's backups or application data.
+    named = summary["appledouble_in_library"]
+    elsewhere = preserved["appledouble"] - len(named)
+    if named:
         notes.append(
-            f"{preserved['appledouble']} AppleDouble (._*) files: remove them with dot_clean -m "
-            "on the card; cardlab never deletes"
+            f"{len(named)} AppleDouble (._*) file(s) under /firmware (appledouble_in_library): "
+            "with the owner's approval, remove exactly those by hand (Launcher would list "
+            "._*.bin as installers); cardlab never deletes"
         )
+    if elsewhere:
+        what = f"{elsewhere} more" if named else f"{elsewhere} AppleDouble (._*) file(s)"
+        notes.append(
+            f"{what} outside /firmware, beside application data (counted, not named): review "
+            "them with the owner before any change, and never clean up the whole card"
+        )
+
     if summary["outside_daily_use_library"]:
         notes.append(
             "on the card but outside the daily-use library (incompatible or unassessed): "
             + ", ".join(summary["outside_daily_use_library"])
-            + "; Launcher can install it from the card, so move it off by hand if it should "
-            "not be offered beside the real identity (cardlab never deletes)"
+            + "; Launcher can install it from the card, so if it should not be offered beside "
+            "the real identity, move exactly those files off by hand, with the owner's approval "
+            "(cardlab never deletes)"
         )
     if summary["other_versions_in_library"]:
         notes.append(

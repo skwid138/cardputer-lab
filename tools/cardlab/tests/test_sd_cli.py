@@ -182,7 +182,33 @@ def test_status_flags_appledouble_files_everywhere(
     assert report["preserved"]["appledouble"] == 2
     # Only library paths are named; the rest is counted.
     assert report["appledouble_in_library"] == ["/firmware/guest/v1.0/._guest.bin"]
-    assert "dot_clean -m" in err
+    assert "remove exactly those by hand" in err
+
+
+def test_appledouble_cleanup_advice_is_targeted_and_needs_approval(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R46.4 (B7): the named library files only, by hand, with the owner's approval; never a
+    card-wide cleanup that reaches Launcher's backups or MeshCore's data."""
+    root = card(tmp_path)
+    put(root, "firmware/guest/v1.0/._guest.bin", b"\x00\x05\x16\x07")
+    put(root, "meshcore/._wd-20261201-101010.csv", b"\x00\x05\x16\x07")
+    put(root, "bkp/._backupData.json", b"\x00\x05\x16\x07")
+    before = snapshot(root)
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    assert report["appledouble_in_library"] == ["/firmware/guest/v1.0/._guest.bin"]
+    assert report["preserved"]["appledouble"] == 3
+    assert "dot_clean -m" not in err
+    assert (
+        "NOTE 1 AppleDouble (._*) file(s) under /firmware (appledouble_in_library): with the "
+        "owner's approval, remove exactly those by hand" in err
+    )
+    assert (
+        "2 more outside /firmware, beside application data (counted, not named): review them "
+        "with the owner before any change, and never clean up the whole card" in err
+    )
+    assert snapshot(root) == before
 
 
 def test_status_keeps_other_versions_and_catalogued_entries(

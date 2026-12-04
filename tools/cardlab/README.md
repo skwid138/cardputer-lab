@@ -249,9 +249,10 @@ uv run cardlab sd plan /path/to/staging bit-pirate
   - Only library files are opened, to hash them.
   - `missing` counts only entries with `sd = true`. Entries with `sd = false` are reported when present.
   - Each entry carries its `class` and `daily_use_library` (`null` for the launcher and the resident).
-  - **`outside_daily_use_library`** names manifest entries found on the card that are `incompatible` or `unassessed`, with a note: Launcher can install them from the card, so move them off by hand if they shouldn't be offered beside the real identity. This doesn't fail `status`; the card may legitimately hold them, and cardlab never deletes.
+  - **`outside_daily_use_library`** names manifest entries found on the card that are `incompatible` or `unassessed`, with a note: Launcher can install them from the card, so if they shouldn't be offered beside the real identity, move exactly those files off by hand, with the owner's approval. This doesn't fail `status`; the card may legitimately hold them, and cardlab never deletes.
   - **`unmanaged_in_library`** names every other file under `/firmware`; **`other_versions_in_library`** is the subset at a version of a manifest firmware that the manifest doesn't list (older known-working versions, say). Unlisted versions are unassessed, so outside the daily-use library. They are reported and kept.
-  - It fails on a modified, missing, non-file or ambiguous library file, and on any AppleDouble (`._*`) file. Launcher would list `._*.bin` as installers; remove them with `dot_clean -m`.
+  - It fails on a modified, missing, non-file or ambiguous library file, and on any AppleDouble (`._*`) file. Launcher would list `._*.bin` as installers.
+  - **AppleDouble cleanup is targeted and manual** (owner decision B7). Files under `/firmware` are named in `appledouble_in_library`: remove exactly those by hand, with the owner's approval. Those elsewhere sit beside Launcher's backups or application data and are only counted: review them with the owner before any change. Never run a card-wide cleanup (such as `dot_clean` on the card's root).
 - **`sd plan DIR [ID[@VERSION] ...]`** is a dry run for the `sd = true` entries, or the named ones. Each path gets one action:
   - `skip`: verified;
   - `copy`: from the cache, only if the cached file is verified;
