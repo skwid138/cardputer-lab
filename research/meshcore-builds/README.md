@@ -8,7 +8,7 @@ The MeshCore builds for the disposable hardware session: the stock control, the 
   - **C1:** lightweight recipe-based integration builds from clean upstream mirrors, ordered independent contribution patches, pinned inputs and verified source trees.
   - **C2:** local builds; the artifacts are retained privately (git-ignored). No binary is in Git. Durable snapshots or tracked conflict resolutions only where work would otherwise be unreproducible.
   - **C3:** deterministic lab versions, `0.5.0-lab.1+<short recipe digest>`. Interoperability-sensitive protocol identifiers are preserved; provenance records the full recipe digest.
-- **Not a release.** C4–C10 were approved on 2026-12-03. C4 is centralized build-only CI in cardputer-lab on Linux and macOS runners, using the shared recipes, with no workflows on upstream-facing branches. Running this suite in CI is deferred to C4. None of C4–C10 is a prerequisite for these builds.
+- **Not a release.** C4–C10 were approved on 2026-12-03. C4 is centralized build-only CI in cardputer-lab on Linux and macOS runners, using the shared recipes, with no workflows on upstream-facing branches. It is implemented: [Build-only CI (C4)](#build-only-ci-c4) runs this suite and builds both recipes from public pinned inputs. None of C4–C10 is a prerequisite for these builds.
 
 ## Hardware candidates: versioned recipe builds (built 2026-12-03)
 
@@ -41,7 +41,7 @@ Slot: Launcher's `meshco` app partition, 0x170000 = 1,507,328 B.
   - **Slot:** cardlab's `slot plan` (after #60) passes for both retained `firmware.bin` files.
 - **Reproducibility [V]:**
   - **Target:** built ten times, each from a different absolute work directory (six distinct path lengths, 129–186 characters), with four versions of the script. `firmware.bin` and `firmware.elf` are byte-identical in all ten.
-  - **Scope:** all ten used the same PlatformIO core path, so only the tree path was varied. The caveats of the earlier build 3 apply (below).
+  - **Scope:** all ten used the same PlatformIO core path, so only the tree path was varied. A rebuild with only the core path changed differs in exactly 65 bytes, and on another host's toolchain package in more ([Build-only CI (C4)](#build-only-ci-c4)).
   - **Fallback:** it is path-dependent. It was rebuilt three times at its original work path, byte-identical each time.
 - **The fallback has no prefix map** (no compiler changes, by B3), so its digests are specific to its build and core paths, like the earlier build 2. Rebuilt from a work directory of the same length but another name, it differed in exactly 64 bytes [V]. They are the embedded ELF SHA-256 (32 bytes at 0xb0) and the appended image SHA-256. Its size and code were unchanged. The table gives the retained build.
 - **The stock control is not rebuilt or stamped.** A `FW_VERSION` define would need no source patch, but a source build is not the release binary (build 1a below differs from it even without the define). So the control stays the unmodified release asset, the binary of record. It identifies itself as `v0.5.0`, distinct from both lab versions.
@@ -202,10 +202,13 @@ The builds of PR #54, kept with their provenance. Builds 2 and 3 are superseded 
 
 - **Tree path [V]:** built from two absolute directories of different lengths, `firmware.bin` and `firmware.elf` are byte-identical.
 - **A third directory [V]:** with `SOURCE_DATE_EPOCH=1796259951` instead of the recipe's 1796259925, the same tree and flags reproduce, byte for byte, the size research's earlier build of this configuration (`firmware.bin` `370c0461…`, `firmware.elf` `995b0799…`), made from another directory the same day.
-- **Not covered [I, untested]:** every build used the same PlatformIO core directory.
-  - The image holds no local path. Its 4 remaining absolute strings are Espressif's toolchain build paths, the same for everyone.
-  - The ELF's DWARF still records about 1,000 toolchain include paths under the core directory. So a different core path should change the ELF and with it the image's embedded ELF SHA-256 (65 bytes), but not the code.
+- **Core path [V] (2026-12-03, checked during C4):** these builds all used the same PlatformIO core directory. The target recipe was then rebuilt on the same Mac with an APFS clone of that directory at another path, so only the core path changed.
+  - `firmware.bin` kept its size and differed in exactly 65 bytes: the embedded ELF SHA-256 (32 bytes at 0xb0), the checksum byte and the appended image SHA-256. `firmware.elf` differed too.
+  - The cause is as predicted: the ELF's DWARF records about 1,000 toolchain include paths under the core directory. The image holds no local path.
   - Mapping the toolchain directory as well would probably close this; it is not part of the approved configuration.
+- **Toolchain host [V] (C4 CI):** the image's 4 remaining absolute strings are the toolchain's own build paths, in newlib's assert messages. They are the same for every user of one toolchain package, but the macOS and Linux packages were built in different directories: the build prefix is 55 characters in the macOS ARM64 package and 12 in the Linux x86_64 one. So a Linux build differs from the recorded (macOS) target beyond those 65 bytes.
+  - It is 176 B smaller; the shorter strings account for 172 B [V], the rest is presumably alignment [I].
+  - Whether anything else differs is not established [?]: no binary leaves the runner, and the Linux image was not compared byte by byte.
 - `firmware.map` lists build paths and is never reproducible across directories.
 - Builds 2 and 2a have no prefix map, so their digests are specific to the build and core paths. Rebuilt from another tree directory, they keep their size and code and differ in the embedded ELF hash, the checksum and the image hash. A different core directory also changes their size (28 framework `__FILE__` strings). Build 2b uses the same maps as build 3 and is expected to behave like it [I].
 
@@ -288,7 +291,7 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
   - `SHA256SUMS` over all of them.
 - `--repo` and `--integrate` only read the clone (`cat-file`, `rev-parse`, `merge-base`, and objects through alternates).
 - **The app description cardlab reports is the framework's** (`arduino-lib-builder`, `esp-idf: v4.4.7 38eeba213a`), not the lab version [V]. The lab version is in the splash string.
-- **Tests:** `bats research/meshcore-builds/tests` (66 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`, and git ≥ 2.45). CI does not run them yet; that is deferred to C4. They cover:
+- **Tests:** `bats research/meshcore-builds/tests` (66 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`, and git ≥ 2.45). CI runs them on Linux and macOS ([Build-only CI (C4)](#build-only-ci-c4)). They cover:
   - argument and recipe validation, digest properties, and input checks against a fixture repository;
   - integration from a fixture repository, clean and with a tracked resolution. They check the clone is untouched and every refusal: unlisted conflicts, listed non-conflicts, a missing resolution, one touching other files, one giving another tree, and one for a recipe without conflicts;
   - recipe builds against a fake cache. Its `pio` ([`tests/fixtures/pio`](tests/fixtures/pio)) writes a structurally valid ESP32-S3 app made with cardlab's own test builders ([`tests/fixtures/make-app-image.py`](tests/fixtures/make-app-image.py)), and the log lines the script checks;
@@ -319,6 +322,46 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
     - `synthetic-prewrite.py`'s read-back comparison: the encoder always reproduces the layout;
     - the explicit `tar.umask`: once the config scrubbing is in place, no configuration source is left that could set it.
 
+## Build-only CI (C4)
+
+The [`meshcore-builds`](../../.github/workflows/meshcore-builds.yml) workflow runs this folder's checks and builds its recipes on GitHub-hosted runners. It uses the same script and recipes as the local builds (owner decision C4, 2026-12-03). It adds no workflow to the fork's upstream-facing branches and publishes nothing.
+
+- **Triggers:** manual dispatch, plus pull requests and pushes to `main` that change this folder, `tools/cardlab/src`, `manifests/firmware.toml` or the workflow.
+- **Build tooling** (ubuntu-latest and macos-latest): shellcheck (`-S warning`), shfmt (`-i 2 -ci`, bats dialect for the suite) and `bats research/meshcore-builds/tests`.
+- **Firmware builds:** always on ubuntu-latest. On macos-latest only on manual dispatch, when this folder or the workflow changes, or on a push of several commits, which the scope check does not diff. Only those files can change the firmware bytes; cardlab and the manifest decide only the checks. Each run:
+  1. fetches the recipes' base and patch commits by id from the public repositories into a scratch bare repository;
+  2. runs `--describe --repo` and `--integrate` for each recipe;
+  3. builds a fresh `LAB_CACHE` from public sources, cached under a key derived from the recipes' `pins`:
+     - PlatformIO Core: pioarduino 6.2.0.post1 from its PyPI wheel, checked by SHA-256 (`efa66c8b…`). Its RECORD equals the lab cache's installation [V];
+     - the pinned tool packages at their exact versions, then the platform, `tool-scons` and MeshCore through the tree's own `lib_deps`;
+     - the seeded libraries at the versions under Provenance. Every library's content equals the lab seed's [V, first CI runs]. Two PlatformIO records are rewritten to the lab seed's form: MeshCore's `.piopm` moves out of `.git`, which is dropped, and the registry `id` in each library's `.piopm` is set to null;
+     - the manifest digest must then equal `pins.libdeps_sha256`, and the build checks it again;
+  4. builds each recipe with `--repo`, so every check in "Checks on a recipe build" runs and each build must be a deployment candidate;
+  5. compares each `firmware.bin` with the recorded candidate. The job summary gets each version, size, slot headroom, erase range and digest.
+- **Masked digest:** the SHA-256 of `firmware.bin` without the 65 bytes the core path changes. Those are the embedded ELF SHA-256 at 0xb0 (zeroed), the checksum byte (zeroed) and the appended image SHA-256 (dropped). For the recorded target it is `abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6`. That value comes from a local rebuild of the target from the public commits, which reproduced `e9763c66…` byte for byte. The masked check is drift detection only: deployment writes the exact retained artifact that passed hardware acceptance, never a CI build.
+- **Failure policy:** a job fails when a check or build fails, when a recipe no longer builds its recorded version, or when a build is not a deployment candidate. It also fails when the target's masked digest differs on macOS ARM64. Exact digests are reported, not enforced:
+  - **Exact digests can't match on a runner.** A runner's core path is not the recorded build's, and the core path changes the embedded ELF hash [V, above].
+  - **The masked digest is enforced on macOS ARM64.** There the toolchain package is the recorded build's, so a mismatch means the public pinned inputs no longer reproduce the candidate's code and data. Possible causes are a package changed under its pinned version (pins are by version only), a script change or a changed runner toolchain.
+  - **On Linux it is reported.** The Linux toolchain package embeds other build paths (above), so its image differs as expected. Those differences are not regressions.
+  - **The fallback is reported only.** It has no prefix map, so a different core path also changes its size.
+- **Nothing is published.** No firmware, ELF, map or other build output is uploaded. The outputs stay on the ephemeral runner.
+- **Hardening:** a read-only token, actions pinned by full commit SHA, no secrets, `persist-credentials: false`, and the shfmt binary and pioarduino wheel checked by SHA-256.
+
+**First results** (PR #65, two runs on 2026-12-04, one building the cache and one restoring it, with identical digests; images `ubuntu-26`, x86_64, and `macos-26-arm64`):
+
+| Runner | Recipe | `firmware.bin` | Free in slot | Masked digest vs recorded | Exact `firmware.bin` SHA-256 |
+|---|---|---|---|---|---|
+| macOS ARM64 | target | 1,417,376 (= recorded) | 89,952 | **match** (`abf10341…`) | `bea25d5c…` (another core path) |
+| macOS ARM64 | fallback | 1,504,688 | 2,640 | differs (path-dependent) | `af3f9e03…` |
+| Linux X64 | target | 1,417,200 | 90,128 | differs: `009fe77b…` (toolchain host) | `f2c7290f…` |
+| Linux X64 | fallback | 1,504,496 | 2,832 | differs (path-dependent) | `e8b2f0de…` |
+
+- On both runners the seeded libraries matched `2137862d…`, the reconstructed source tar was `31c5de0b…`, and both builds were deployment candidates.
+- **Run time:**
+  - The firmware job took about 3 minutes with the cache and 4–5½ without it. Installing the toolchain took about 100–120 s, and each build 55–75 s.
+  - The build-tooling job took 1–1½ minutes on Linux and 2–2½ on macOS, most of it the bats suite.
+- **Not hardware-validated:** a CI build is evidence about the build, not the device. The binaries to validate on the device stay the recorded candidates.
+
 ## Provenance
 
 | Item | Value |
@@ -334,13 +377,14 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
 | cardlab | `tools/cardlab/src` at the commit of this branch, run with Python 3.12.15 (uv); `slot plan` and its parser, reused unchanged |
 | Integration | `--integrate` from the fork clone (read-only, objects through alternates) and `resolutions/e34760b04ca064bf4ddcfce902f67fd8808e9e55.patch` (SHA-256 `d9c4166dcc6c8d87371ddbdb22c1d574066dbf75ee2a47ae6c2e628b255d75dc`); git 2.56.1 |
 | Recipe builds | 2026-12-03, same host, cache and core path; script mode `--recipe`; inputs checked against the fork clone (`--repo`); `jq` 1.8.2 for the canonical form |
+| CI (C4) | GitHub-hosted `ubuntu-latest` and `macos-latest` (images `ubuntu-26` and `macos-26-arm64` on 2026-12-04); uv 0.13.10; Python 3.12 (cardlab) and 3.13.18 (PlatformIO venv); pioarduino 6.2.0.post1 wheel SHA-256 `efa66c8bc9902d203c1f9fa6383c515ed3ed2e707d3511a1b4feac11179162a4`; inputs fetched from the public repositories by commit id |
 | Fork state used | fork `main` = upstream `main` = tag `v0.5.0` = `a06ed3a` (clean mirror); PR #1 head = `7f27c7d` (8 commits on the base), PR #2 head = `010cfcb` (7 commits on the base); neither contains the other |
 
 ## Limitations
 
 - **Build-time results only.** Nothing here says how a build behaves at runtime, on the radio or over Bluetooth. That needs the owner-operated disposable session (#51).
 - **The digests depend on the lab's cached inputs.** A fresh library resolution or another framework package changes them.
-- **One host, one core path.** Path independence was shown for the build tree only.
+- **Exact digests are host- and core-path-specific.** Path independence holds for the build tree only. The recorded target reproduces byte for byte only with the recorded core path; elsewhere on macOS ARM64 it reproduces up to the 65 path-dependent bytes, and a Linux build differs further (see [Build-only CI (C4)](#build-only-ci-c4)).
 - **The size research's other options were not built.** newlib-nano, LTO and the rest are excluded at this stage by the owner's decision.
 - **The recipe digest pins the recipe, not the script, host or core path.** The provenance records the script's SHA-256 and the host. A changed script that still accepts a recipe could in principle build differently; the pinned tree, toolchain and flags make that unlikely [I].
 - **The version stamp is verified in the image's splash string only.** That Settings and the serial line show the same value follows from the define applying to every file [I]. Check it on the device [HW]. That the splash is clipped is [I].
@@ -348,6 +392,7 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
 - **The fallback's digests are path-dependent** (no prefix map). It has only 2,496 B of slot headroom, and its erase range is the whole slot.
 - **The slot check uses a synthetic table, not a device read.** It establishes that the image fits the manifest's Launcher layout. `fgate` must still plan against the real pre-write read (#48).
 - **Packages are pinned by version metadata, not content**, and the seed digest does not cover file modes or timestamps (see "Seeded libraries").
+- **CI enforces reproduction on macOS ARM64 only.** On Linux the target's masked digest is reported, so drift there shows only in the job summary. The CI cache is trusted like the lab's: its packages are checked by version and its libraries by manifest digest.
 - **Cached packages are checked before the build, by version.** The seeded library copy is checked before and after it. A package changed during a build would not be detected.
 
 Privacy review before committing: no keys, MACs, device data, flash-image digests, private folder names or absolute paths.
