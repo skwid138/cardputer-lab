@@ -100,11 +100,14 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
 | ESP32 Bit Pirate v1.8 | `bit_pirate_18_cardputer-adv.bin` | `822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` | SD |
 | `spiffsgen.py` (ESP-IDF `38eeba2`) | `spiffsgen.py` | `5779792a4d98a12383233267511735769a201b5c2c79b582186a40c22b7c6466` | the Mac (owner runs it) |
 | **Resident MeshCore build, target:** `0.5.0-lab.1+8f9fc03b` ([`recipes/combined-opt.json`](../../research/meshcore-builds/README.md)) | `firmware.bin` | `e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c` | the owner's private build folder; written by [8e3](#real-migration) |
-| Resident MeshCore build, fallback: `0.5.0-lab.1+12750f77` ([`recipes/combined.json`](../../research/meshcore-builds/README.md)) | `firmware.bin` | `2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608` | the owner's private build folder; written by 8e3 only if S3's evidence selects it |
+| Resident MeshCore build, fallback: `0.5.0-lab.1+12750f77` ([`recipes/combined.json`](../../research/meshcore-builds/README.md)) | `firmware.bin` | `2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608` | the owner's private build folder; written by 8e3 only if the owner selects it and it passed the S3-equivalent checklist |
 
 - **The resident build deployed in 8e3 is the exact binary that passed the disposable session's S3** (hardware validation on disposable data). It is written from its private build folder, whose provenance (`build-info.json`) says `"deployment_candidate": true`. Only a recipe build made with `--repo` gets that ([build recipes](../../research/meshcore-builds/README.md)).
 - The fallback's digest depends on the build path (no prefix map), so it is that retained folder's file only; a rebuild elsewhere differs.
-- The target is the optimized build. The versioned combined build and the stock release stay fallbacks, depending on S3's evidence. The stock release has no build provenance; deploying it instead would need its own guide revision.
+- **The target is the optimized build.** The versioned combined build is the fallback.
+  - **If the owner selects the fallback instead** (owner finding R66.2), it must first pass **the equivalent S3 acceptance checklist** on hardware: the disposable session's S3 steps run on the fallback binary. S2's shorter pass isn't enough.
+  - **Selecting the stock release** stays conditional on hardware evidence, and would need its own procedure revision (it has no build provenance).
+- **Exact artifact identity** (owner decision 2026-12-04): the deployed `firmware.bin` must be byte-identical (`FWSHA`) to the binary that passed the hardware checklist. A rebuild that passes a masked reproducibility check (#65) doesn't replace that.
 
 ## Session setup (every session)
 
@@ -269,18 +272,22 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
 
    - *Expect:* `skip` (already verified) or `copy` (from the verified cache) lines, `passed`, and no `conflict` or `blocked`; the full report goes to a file in `BK`. On `conflict` or `blocked`, stop and report.
 
-   **4b. WRITE to the SD card (needs approval)**, only if 4a listed a `copy`:
+   **4b. WRITE to the SD card (needs its own approval)**, only if 4a listed a `copy`. It copies **only the artifacts whose action is `copy`** (owner finding R66.1). It plans again first and takes the list from that plan's per-artifact actions; a `skip` (already verified) is never copied or overwritten:
 
    ```sh
-   umask 077 && SD=/Volumes/CARDPUTER &&
-   touch "$SD/.metadata_never_index" &&
-   mkdir -p "$SD/firmware/zbruceli-meshcore/v0.5.0" "$SD/firmware/bit-pirate/v1.8" &&
-   /bin/cp -X "$FWCACHE/zbruceli-meshcore/v0.5.0/meshcore-cardputer-v0.5.0.bin" "$SD/firmware/zbruceli-meshcore/v0.5.0/" &&
-   /bin/cp -X "$FWCACHE/bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin" "$SD/firmware/bit-pirate/v1.8/" &&
-   cardlab sd status --manifest "$REPO/manifests/firmware.toml" "$SD" > "$BK/sd-status-$(date +%Y%m%d-%H%M%S).json"
+   umask 077 && SD=/Volumes/CARDPUTER && W="$BK/$(date +%Y%m%d-%H%M%S)-sd-prepare" && mkdir -m 700 "$W" && echo "$W" &&
+   cardlab sd plan --manifest "$REPO/manifests/firmware.toml" "$SD" zbruceli-meshcore bit-pirate > "$W/sd-plan.json" &&
+   jq -e '[.actions[] | select(.action != "copy" and .action != "skip")] | length == 0' "$W/sd-plan.json" > /dev/null &&
+   jq -r '.actions[] | select(.action == "copy" and (.path | startswith("/firmware/"))) | .path' "$W/sd-plan.json" > "$W/copy-list.txt" &&
+   touch "$SD/.metadata_never_index" && rc=0 &&
+   while IFS= read -r f; do mkdir -p "$SD${f%/*}" && /bin/cp -X -n "$FWCACHE${f#/firmware}" "$SD$f" && echo "COPIED $f" || { rc=1; break; }; done < "$W/copy-list.txt" &&
+   [ "$rc" = 0 ] &&
+   cardlab sd status --manifest "$REPO/manifests/firmware.toml" "$SD" > "$W/sd-status.json" && echo SD-STATUS-OK
    ```
 
-   - *Expect:* `sd status` passes: both library files `verified`, and no AppleDouble (`._*`) file. Launcher would list `._*.bin` files as installers.
+   - *Expect:* the folder path, one `COPIED` line per `copy` action and none for a `skip`, then `sd status` passing and `SD-STATUS-OK`: both library files `verified`, and no AppleDouble (`._*`) file. Launcher would list `._*.bin` files as installers.
+   - **Fails closed before writing anything:** any action other than `copy` or `skip` (`conflict`, `blocked`). The plan, the copy list and the status report stay in `W`.
+   - The card path `/firmware/<id>/<version>/<asset>` maps onto the cache's `<id>/<version>/<asset>`, which `sd plan` checked. `cp -n` never replaces an existing file.
    - **AppleDouble cleanup is targeted and manual** (owner decision B7). If `sd status` names files in `appledouble_in_library`, remove exactly those by hand, with the owner's approval, and run `sd status` again.
      - Review any it only counts elsewhere with the owner before changing anything.
      - **Never run a card-wide cleanup** such as `dot_clean` on the card's root: it would also touch Launcher's backups and application data.
@@ -618,7 +625,7 @@ grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 **Preconditions:**
 - The rehearsal succeeded, including the Stage 7 rollback.
 - The disposable hardware session ([#51](https://github.com/skwid138/cardputer-lab/issues/51)) passed:
-  - **S3 with exactly the resident build 8e3 will deploy** (its `firmware.bin` digest recorded with S3's evidence);
+  - **S3 with exactly the resident build 8e3 will deploy** (its `firmware.bin` digest recorded with S3's evidence). If the owner selects the versioned fallback instead, the fallback has passed the equivalent S3 checklist, and that run is the one 8e3's `FWSHA` refers to (R66.2);
   - S5, the sanitation prototype on disposable data;
   - S6, the mixed-layout rollback.
 - The cache holds the pinned artifacts in `fw fetch`'s layout (Stage 0 step 2). Check it before 8a:
@@ -783,7 +790,7 @@ mkdir -m 700 "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$E/mac.txt" &&
   - If anything outside the range changed (`unchanged_before_range_0`, `unchanged_after_ranges`), stop. With approval, use the [emergency rollback](#emergency-rollback-write) to `P1`.
 
 **8e3. Deploy the selected resident MeshCore build into `meshco` (WRITE, needs its own approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e2's post-erase read `E`: download mode, Cap removed. 8d installed the stock release from SD, as the established layout creation does. This step replaces only its app slot, `meshco` (`ota_0`, 0x170000, size 0x170000), with **the exact build that passed the disposable session's S3** (owner finding R59.2). It runs before the real identity is transplanted, so the identity's first boot is on the deployed build.
-- **Which build.** The target is `0.5.0-lab.1+8f9fc03b`, whose `firmware.bin` is `e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c`. If S3's evidence selects it instead, the fallback is `0.5.0-lab.1+12750f77` (`2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608`); see [pinned artifacts](#pinned-artifacts).
+- **Which build.** The target is `0.5.0-lab.1+8f9fc03b`, whose `firmware.bin` is `e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c`. The fallback is `0.5.0-lab.1+12750f77` (`2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608`), deployed only if the owner selects it and it passed the equivalent S3 checklist; see [pinned artifacts](#pinned-artifacts).
   - `BUILD` is that build's private folder, as an absolute path. `FWSHA` is the `firmware.bin` digest S3 validated.
   - Both are literal in the block, and the unedited placeholders fail closed.
   - The block refuses unless the folder's `SHA256SUMS` verifies and its provenance (`build-info.json`) is a recipe build with `"deployment_candidate": true` whose `firmware.bin` has exactly `FWSHA`.
@@ -848,6 +855,7 @@ mkdir -m 700 "$D" && macrec "$D/mac.txt" && cmp -s "$P1/mac.txt" "$D/mac.txt" &&
 - That proves the slot holds exactly the checked copy, the rest of the erased sectors are `0xFF`, and every other byte equals `E`, including the erased free tail. `DEPLOY-OK` also goes into `$D/deploy-ok.txt`, written only when every step before it passed.
 - `FW` and `FWSHA` here are `fgate`'s own records in `E`: the checked copy, and the digest its plan proved equal to the block's literal `FWSHA`. Nothing is typed again, so a typo can't look like a bad flash.
 - **`D` is the checkpoint before the identity transplant, and replaces `E` from here on.** Don't boot anything before 8f's write is verified.
+  - There is no default smoke boot of the deployed build before the transplant (owner decision 2026-12-04). S3 has already booted that exact binary on disposable data, and 8g is its first boot on this device.
 - **If `FCHECK-OK` is missing, don't boot.** Keep `E` and `D`, and report.
   - First read `$E/slot-check.log`. A `usage:` line there means the check itself couldn't run, not that the flash is wrong; report it before anything else.
   - Otherwise list the failing checks: `jq -r '.checks[] | select(.passed == false) | .name' "$E/slot-check.json"`.
