@@ -134,7 +134,9 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "files (/config.conf*, /bkp, /downloads, /Launcher_error.log), MeshCore's (/meshcore), "
         "filesystem metadata and unknown files. Names, without failing, incompatible or "
         "unassessed manifest firmware and unlisted versions found under /firmware. Fails on "
-        "modified or missing library files and on AppleDouble (._*) files.",
+        "modified or missing library files and on AppleDouble (._*) files. Reports, separately "
+        "and without changing the exit code, daily-use readiness: not-ready with what stands "
+        "against it, or needs-owner-review (never ready).",
     )
     status.add_argument("dir", type=Path, metavar="DIR")
     plan = _command(
@@ -147,7 +149,8 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "not in the cache is blocked; Launcher, and any guest outside the daily-use library "
         "(incompatible or unassessed), is blocked even when named. Kept or copied guests' "
         "conditions are printed. Also estimates the space needed. Never proposes a removal. "
-        "Writes nothing; there is no apply step yet.",
+        "Writes nothing; there is no apply step yet. A passing plan means only that the copies "
+        "can be made: daily-use readiness of the card is reported separately.",
     )
     plan.add_argument("dir", type=Path, metavar="DIR")
     plan.add_argument("firmware", nargs="*", metavar="ID[@VERSION]")
@@ -261,6 +264,9 @@ def _summarize(report: dict[str, Any]) -> None:
         print(f"CONDITION {condition['firmware']}: {condition['condition']}", file=sys.stderr)
     for note in report.get("notes", []):
         print(f"NOTE {note}", file=sys.stderr)
+    if verdict := report.get("daily_use_readiness"):
+        found = "; ".join(verdict["blockers"]) or "cardlab found nothing against daily use"
+        print(f"READINESS {verdict['state']}: {found}", file=sys.stderr)
     print("passed" if report.get("passed") else "FAILED", file=sys.stderr)
 
 

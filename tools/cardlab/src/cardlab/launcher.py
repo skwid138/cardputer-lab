@@ -62,6 +62,7 @@ class InstallPlan:
     app_slot: int
     data: tuple[DataRequest, ...]
     apps_not_installed: tuple[str, ...]
+    app_partition_size: int | None = None  # the declared app partition (merged images only)
 
 
 def subtype_name(subtype: int) -> str:
@@ -172,6 +173,7 @@ def install_plan(blob: bytes) -> InstallPlan:
         _align(size, APP_ALIGN),
         tuple(_data_requests(blob, table)),
         others,
+        app.size,
     )
 
 

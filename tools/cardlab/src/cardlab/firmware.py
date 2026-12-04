@@ -3,7 +3,8 @@
 Three kinds of state are kept apart:
 - **declarations** in Git (``manifests/firmware.toml``, read by :mod:`cardlab.manifest`);
 - **reproducible artifacts** in an ignored cache (``.cache/firmware/<id>/<version>/<asset>``),
-  only ever accepted when their size and SHA-256 match the manifest;
+  only ever accepted when their size and SHA-256 match the manifest and they are sound images,
+  never read or written through a symlink below the cache, and never overwritten;
 - **mutable device and application state**, which nothing here reads or writes.
 
 ``check`` is an assessment from the declarations plus emulation of Launcher 3.0.0's install code.
@@ -17,13 +18,15 @@ disposable test configuration), and says so: a download never admits anything.
 """
 
 import contextlib
+import errno
 import hashlib
 import http.client
 import os
-import tempfile
+import secrets
+import stat
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -31,8 +34,9 @@ from urllib.parse import urlsplit
 
 from cardlab import launcher
 from cardlab.app_image import AppImageError, parse_esp_image
+from cardlab.image import ESP32S3_CHIP_ID
 from cardlab.manifest import LOOPBACK_HOSTS, Firmware, Manifest, Mount
-from cardlab.partitions import Partition, PartitionTableError, parse_partition_table
+from cardlab.partitions import TABLE_OFFSET, Partition, PartitionTableError, parse_partition_table
 
 EXIT_OK, EXIT_FAILED, EXIT_UPSTREAM = 0, 1, 5
 CHIPS = {0: "esp32", 2: "esp32s2", 5: "esp32c3", 9: "esp32s3", 12: "esp32c2", 13: "esp32c6"}
@@ -92,29 +96,210 @@ def cache_path(cache: Path, firmware: Firmware) -> Path:
     return cache / firmware.id / firmware.version / firmware.source.asset
 
 
-def file_digest(path: Path) -> tuple[int, str]:
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as handle:
-        while chunk := handle.read(_CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-    return size, digest.hexdigest()
+def embedded_table(blob: bytes) -> tuple[dict[str, Any], Check]:
+    """A merged image's partition table as reported, and whether it is structurally valid.
+
+    The verdict is the strict reading every cardlab gate shares (``PartitionTable.valid``: an
+    MD5 entry that matches, and no problem from the parser, whose layout rules mirror
+    Launcher's own validation). It
+    says whether the input is sound, apart from what Launcher would attempt to install from it.
+    """
+    try:
+        table = parse_partition_table(blob[TABLE_OFFSET:])
+    except PartitionTableError as error:
+        return {"error": str(error)}, Check("partition_table_valid", False, str(error))
+    valid = table.valid
+    report = {
+        "valid": valid,
+        "md5_valid": table.md5_valid,
+        "problems": table.problems,
+        "partitions": [_describe(p) for p in table.partitions],
+    }
+    return report, Check("partition_table_valid", valid, "; ".join(table.problems))
+
+
+def integrity_problems(blob: bytes) -> list[str]:
+    """Why a firmware file is not a sound image, whatever its digest: empty when it is.
+
+    A pinned digest proves only that the bytes are the ones pinned, and a release can be
+    broken. A merged image's embedded partition table must be structurally valid, and the app
+    Launcher would install (the whole file when it is app-only) must pass its checksum, and
+    its appended SHA-256 when the image has one.
+    """
+    problems = []
+    if launcher.is_merged(blob):
+        _, table = embedded_table(blob)
+        if not table.passed:
+            problems.append(f"embedded partition table is not valid: {table.detail}")
+    try:
+        plan = launcher.install_plan(blob)
+    except launcher.LauncherError as error:
+        return [*problems, f"no app image to check: {error}"]
+    return [*problems, *app_problems(blob, plan)]
+
+
+def app_problems(blob: bytes, plan: launcher.InstallPlan) -> list[str]:
+    """Why the app Launcher would install is not sound: empty when it is.
+
+    Its checksum, its appended SHA-256 when it has one, and its extent: the whole parsed app
+    must lie inside its declared partition and inside the bytes Launcher installs. Parsing
+    from the app's offset could otherwise read on into the next partition. Padding and data
+    payloads after the app are not part of it, so they don't count.
+    """
+    try:
+        image = parse_esp_image(blob[plan.app_offset :])
+    except AppImageError as error:
+        return [f"app image at {_hex(plan.app_offset)}: {error}"]
+    problems = []
+    if not image.checksum_valid:
+        problems.append("app checksum is invalid")
+    if image.sha256_valid is False:
+        problems.append("app's appended SHA-256 is invalid")
+    size = _hex(image.length)
+    partition = plan.app_partition_size
+    if partition is not None and image.length > partition:
+        problems.append(f"the app ({size} bytes) runs past its {_hex(partition)}-byte partition")
+    if image.length > plan.app_size:
+        problems.append(
+            f"the app ({size} bytes) runs past the {_hex(plan.app_size)} bytes Launcher would "
+            "install"
+        )
+    return problems
+
+
+def target_problem(blob: bytes) -> str | None:
+    """Why the app is not for the Cardputer's ESP32-S3, the way image verify's
+    boot_app_chip_esp32s3 judges a boot app: None when it is, or when there is no app to read.
+    """
+    try:
+        offset = launcher.install_plan(blob).app_offset
+        chip = parse_esp_image(blob[offset:]).chip_id
+    except (launcher.LauncherError, AppImageError):
+        return None  # not a sound image at all: integrity_problems says why
+    if chip == ESP32S3_CHIP_ID:
+        return None
+    name = CHIPS.get(chip, "an unknown chip")
+    return (
+        f"its app is built for {name} (chip id {chip}), not the Cardputer's ESP32-S3 "
+        f"(chip id {ESP32S3_CHIP_ID})"
+    )
+
+
+def _accept(firmware: Firmware, blob: bytes) -> tuple[str, str]:
+    """verified, mismatch (not the pinned bytes) or invalid (pinned bytes, not a sound image)."""
+    pinned = (firmware.source.size, firmware.source.sha256)
+    if (len(blob), hashlib.sha256(blob).hexdigest()) != pinned:
+        return "mismatch", ""
+    problems = integrity_problems(blob)
+    return ("invalid", "; ".join(problems)) if problems else ("verified", "")
+
+
+class CacheLayoutError(Exception):
+    """Something other than a real directory stands where the cache needs one."""
+
+
+# O_NOFOLLOW refuses a symlink: ELOOP, or ENOTDIR with O_DIRECTORY on macOS.
+_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_NOT_FOLLOWED = (errno.ELOOP, errno.ENOTDIR)
+
+
+def _subdirectory(parent: int, part: str, name: str) -> int | None:
+    """A descriptor for ``part`` inside ``parent``, never through a symlink; None if missing."""
+    try:
+        return os.open(part, _DIRECTORY, dir_fd=parent)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno not in _NOT_FOLLOWED:
+            raise
+        try:
+            link = stat.S_ISLNK(os.stat(part, dir_fd=parent, follow_symlinks=False).st_mode)
+        except OSError:
+            link = False
+        kind = "a symlink, not a directory" if link else "not a directory"
+        raise CacheLayoutError(f"{name} in the cache is {kind}") from error
+
+
+@contextlib.contextmanager
+def _artifact_directory(cache: Path, firmware: Firmware, *, create: bool) -> Iterator[int | None]:
+    """A descriptor for ``<cache>/<id>/<version>``, never reached through a symlink below it.
+
+    The cache root may itself be a symlink: pointing the cache at another disk is a deliberate
+    choice of location. Each directory below it must be a real one, or CacheLayoutError is
+    raised and nothing is read or written through it. Each level is opened relative to the one
+    before, so a component swapped after the check can't redirect anything either. Yields None
+    when a level is missing and ``create`` is false.
+    """
+    if create:
+        cache.mkdir(parents=True, exist_ok=True)
+    try:
+        current = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        yield None
+        return
+    except NotADirectoryError as error:
+        raise CacheLayoutError("the cache is not a directory") from error
+    opened = [current]
+    try:
+        walked: list[str] = []
+        for part in (firmware.id, firmware.version):
+            walked.append(part)
+            name = "/".join(walked)
+            child = _subdirectory(current, part, name)
+            if child is None and create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o777, dir_fd=current)
+                child = _subdirectory(current, part, name)
+            if child is None:
+                yield None
+                return
+            opened.append(child)
+            current = child
+        yield current
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
+
+
+def read_cached(cache: Path, firmware: Firmware) -> tuple[str, bytes | None, str]:
+    """(state, the verified bytes or None, detail) for one entry's cached artifact.
+
+    The state is missing, verified, mismatch (anything present that is not exactly the pinned
+    file, including one reached through a symlink) or invalid (the pinned bytes, but not a
+    sound image). Bytes come back only when verified, so callers use exactly the bytes that
+    were checked.
+    """
+    asset = firmware.source.asset
+    try:
+        with _artifact_directory(cache, firmware, create=False) as directory:
+            if directory is None:
+                return "missing", None, ""
+            try:
+                # O_NONBLOCK: a FIFO in the cache must not hang the open.
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                descriptor = os.open(asset, flags, dir_fd=directory)
+            except FileNotFoundError:
+                return "missing", None, ""
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    return "mismatch", None, "the cached file is a symlink"
+                # A socket or device, say: anything that won't open as a file is not the file.
+                return "mismatch", None, f"the cached file can't be read ({error.strerror})"
+            # Checked on the descriptor, before any file object: Python refuses a directory.
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.close(descriptor)
+                return "mismatch", None, "the cached file is not a regular file"
+            with os.fdopen(descriptor, "rb") as handle:
+                blob = handle.read(firmware.source.size + 1)  # one byte more shows a longer file
+    except CacheLayoutError as error:
+        return "mismatch", None, f"{error}; nothing is read through it"
+    state, detail = _accept(firmware, blob)
+    return state, (blob if state == "verified" else None), detail
 
 
 def cache_state(cache: Path, firmware: Firmware) -> str:
-    """missing, verified, or mismatch (anything present that is not exactly the pinned file)."""
-    path = cache_path(cache, firmware)
-    if not path.exists() and not path.is_symlink():
-        return "missing"
-    if path.is_symlink() or not path.is_file():
-        return "mismatch"
-    size, digest = file_digest(path)
-    return (
-        "verified"
-        if (size, digest) == (firmware.source.size, firmware.source.sha256)
-        else "mismatch"
-    )
+    """missing, verified, mismatch or invalid: see :func:`read_cached`."""
+    return read_cached(cache, firmware)[0]
 
 
 # --- list ----------
@@ -173,8 +358,11 @@ def _hardware(firmware: Firmware) -> list[dict[str, Any]]:
 
 def list_firmware(manifest: Manifest, cache: Path, root: Path) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
+    invalid: list[str] = []
     for f in manifest.firmware:
-        state = cache_state(cache, f)
+        state, _, detail = read_cached(cache, f)
+        if state == "invalid":
+            invalid.append(f"{f.key} ({detail})")
         entries.append(
             {
                 "id": f.id,
@@ -206,15 +394,18 @@ def list_firmware(manifest: Manifest, cache: Path, root: Path) -> dict[str, Any]
     mismatched = [
         e["id"] + "@" + e["version"] for e in entries if e["cache"]["state"] == "mismatch"
     ]
+    checks = [
+        Check("cache_has_no_mismatched_artifacts", not mismatched, ", ".join(mismatched)),
+        # The pinned bytes, but not a sound image: the pin itself needs review.
+        Check("cache_has_no_invalid_artifacts", not invalid, ", ".join(invalid)),
+    ]
     return {
         "version": 1,
         "manifest": display_path(manifest.path, root),
         "layout": manifest.layout.name,
         "firmware": entries,
-        "checks": _checks(
-            [Check("cache_has_no_mismatched_artifacts", not mismatched, ", ".join(mismatched))]
-        ),
-        "passed": not mismatched,
+        "checks": _checks(checks),
+        "passed": all(c.passed for c in checks),
     }
 
 
@@ -273,15 +464,9 @@ def inspect_blob(blob: bytes, name: str, manifest: Manifest | None) -> dict[str,
     report["partition_table"] = None
     checks = [Check("recognised", kind != "unknown", "" if kind != "unknown" else "no ESP image")]
     if merged:
-        try:
-            table = parse_partition_table(blob[0x8000:])
-            report["partition_table"] = {
-                "md5_valid": table.md5_valid,
-                "problems": table.problems,
-                "partitions": [_describe(p) for p in table.partitions],
-            }
-        except PartitionTableError as error:
-            report["partition_table"] = {"error": str(error)}
+        # Whether the input is sound; launcher_install below is what Launcher would attempt.
+        report["partition_table"], table_check = embedded_table(blob)
+        checks.append(table_check)
     plan: launcher.InstallPlan | None = None
     if kind != "unknown":
         try:
@@ -292,8 +477,15 @@ def inspect_blob(blob: bytes, name: str, manifest: Manifest | None) -> dict[str,
         checks.append(Check("launcher_installable", plan is not None))
         app = _app_summary(blob, plan.app_offset if plan else 0)
         report["app"] = app
-        valid = "error" not in app and app["checksum_valid"] and app["sha256_valid"] is not False
-        checks.append(Check("app_image_valid", bool(valid), app.get("error", "")))
+        if plan is not None:
+            # Sound, and wholly inside its partition and the bytes Launcher installs.
+            problems = app_problems(blob, plan)
+            checks.append(Check("app_image_valid", not problems, "; ".join(problems)))
+        else:
+            valid = (
+                "error" not in app and app["checksum_valid"] and app["sha256_valid"] is not False
+            )
+            checks.append(Check("app_image_valid", bool(valid), app.get("error", "")))
         checks.append(Check("chip_esp32s3", app.get("chip") == "esp32s3", str(app.get("chip"))))
     report["checks"] = _checks(checks)
     report["passed"] = all(c.passed for c in checks)
@@ -350,7 +542,7 @@ def _artifact_checks(
     firmware: Firmware, cache: Path, checks: list[Check], notes: list[str], *, require: bool
 ) -> str:
     """Cross-check the declared install requirements against the cached release binary."""
-    state = cache_state(cache, firmware)
+    state, blob, problem = read_cached(cache, firmware)
     key = firmware.key
     if state == "missing" and require:
         checks.append(Check(f"{key}_artifact_verified", False, "not cached"))
@@ -361,10 +553,10 @@ def _artifact_checks(
             "cross-checked against the binary (run cardlab fw fetch)"
         )
         return state
-    checks.append(Check(f"{key}_artifact_verified", state == "verified", state))
-    if state != "verified" or firmware.install is None:
+    detail = f"{state}: {problem}" if problem else state
+    checks.append(Check(f"{key}_artifact_verified", state == "verified", detail))
+    if blob is None or firmware.install is None:
         return state
-    blob = cache_path(cache, firmware).read_bytes()
     differences = []
     try:
         plan = launcher.install_plan(blob)
@@ -396,11 +588,12 @@ def _artifact_checks(
 
 
 def _payload(firmware: Firmware, label: str, cache: Path) -> bool | None:
-    """Whether Launcher would copy the image's payload into ``label``; None if not cached."""
-    if cache_state(cache, firmware) != "verified":
+    """Whether Launcher would copy the image's payload into ``label``; None if not verified."""
+    _, blob, _ = read_cached(cache, firmware)
+    if blob is None:
         return None
     try:
-        plan = launcher.install_plan(cache_path(cache, firmware).read_bytes())
+        plan = launcher.install_plan(blob)
     except launcher.LauncherError:
         return None
     return any(d.payload for d in plan.data if d.label == label)
@@ -619,39 +812,68 @@ def _open(request: urllib.request.Request, timeout: float) -> BinaryIO:
     return response
 
 
-def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[str, str]:
-    """Download to a temporary file beside ``destination``; keep it only if it verifies.
+def _download(firmware: Firmware, cache: Path, opener: Opener) -> tuple[str, str]:
+    """Download into the entry's cache directory; keep the file only if it verifies.
 
     Returns (state, detail): downloaded, digest-mismatch (the wrong bytes, or more than the
-    pinned size: a definite no) or download-failed (network, HTTP, a short transfer or a local
-    write error: worth retrying). Nothing but a verified file is ever left at ``destination``.
+    pinned size: a definite no), invalid (the pinned bytes, but not a sound image: a definite
+    no), mismatch (a symlink or file where a cache directory must be: nothing is written),
+    taken (a file appeared at the artifact's path during the download: left untouched),
+    publish-failed (the cache's filesystem has no hard links: a definite no) or
+    download-failed (network, HTTP, a short transfer or a local write error: worth retrying).
+    Nothing but a verified file is ever published, and nothing is ever overwritten.
     """
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(
-        prefix=f".{firmware.source.asset}.", suffix=".partial", dir=destination.parent
-    )
-    temp_path = Path(temporary)
+    try:
+        with _artifact_directory(cache, firmware, create=True) as directory:
+            if directory is None:  # created, then gone before it could be opened
+                return "download-failed", "the cache directory vanished while it was created"
+            return _download_into(directory, firmware, opener)
+    except CacheLayoutError as error:
+        return "mismatch", f"{error}; nothing was written through it"
+    except OSError as error:
+        return "download-failed", f"{type(error).__name__}: {error}"
+
+
+def _download_into(directory: int, firmware: Firmware, opener: Opener) -> tuple[str, str]:
+    asset = firmware.source.asset
+    temporary = f".{asset}.{secrets.token_hex(8)}.partial"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    handle = os.open(temporary, flags, 0o600, dir_fd=directory)
     expected = firmware.source.size
     try:
-        digest = hashlib.sha256()
-        received = 0
+        received = bytearray()
         request = urllib.request.Request(firmware.source.url, headers={"User-Agent": "cardlab"})
         with os.fdopen(handle, "wb") as out, opener(request, 60.0) as response:
             while chunk := response.read(_CHUNK):
-                received += len(chunk)
-                if received > expected:
+                if len(received) + len(chunk) > expected:
                     return "digest-mismatch", f"larger than the pinned {expected} bytes"
-                digest.update(chunk)
+                received += chunk
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
-        actual = digest.hexdigest()
-        if received < expected:
-            return "download-failed", f"short transfer: {received} of {expected} bytes"
-        if received != expected or actual != firmware.source.sha256:
-            return "digest-mismatch", f"got {received} bytes, sha256 {actual}"
-        temp_path.chmod(0o644)
-        os.replace(temp_path, destination)
+            os.fchmod(out.fileno(), 0o644)
+        if len(received) < expected:
+            return "download-failed", f"short transfer: {len(received)} of {expected} bytes"
+        state, problem = _accept(firmware, bytes(received))
+        if state == "mismatch":
+            actual = hashlib.sha256(received).hexdigest()
+            return "digest-mismatch", f"got {len(received)} bytes, sha256 {actual}"
+        if state == "invalid":
+            return "invalid", f"the pinned bytes, but {problem}; not cached (review the pin)"
+        try:
+            # link() never replaces an existing name, unlike rename(): a file that appeared
+            # since the cache was checked is left as it is.
+            os.link(temporary, asset, src_dir_fd=directory, dst_dir_fd=directory)
+        except FileExistsError:
+            return "taken", ""
+        except OSError as error:
+            # FAT, exFAT and some network shares have no hard links: retrying can't help.
+            return "publish-failed", (
+                f"the cache can't publish with a hard link ({error.strerror}); put the cache on "
+                "a filesystem with hard links"
+            )
+        with contextlib.suppress(OSError):
+            os.fsync(directory)  # the file is published either way; this only adds durability
         return "downloaded", ""
     except urllib.error.URLError as error:
         return "download-failed", str(error.reason)
@@ -660,7 +882,16 @@ def _download(firmware: Firmware, destination: Path, opener: Opener) -> tuple[st
         return "download-failed", f"{type(error).__name__}: {error}"
     finally:
         with contextlib.suppress(FileNotFoundError):
-            temp_path.unlink()
+            os.unlink(temporary, dir_fd=directory)
+
+
+def _taken(cache: Path, firmware: Firmware) -> tuple[str, str]:
+    """What took the artifact's path during the download, judged like any cached file."""
+    state, _, problem = read_cached(cache, firmware)
+    if state == "verified":
+        return state, "the pinned file appeared during the download; the download was discarded"
+    detail = "a file appeared during the download and was left untouched"
+    return state, f"{detail} ({problem})" if problem else detail
 
 
 def default_fetch(manifest: Manifest) -> tuple[list[Firmware], list[Firmware]]:
@@ -698,15 +929,23 @@ def fetch(
     notes = [ADMISSION]
     for firmware in selected:
         destination = cache_path(cache, firmware)
-        state = cache_state(cache, firmware)
+        state, _, problem = read_cached(cache, firmware)
         detail = ""
         if state == "mismatch":
-            detail = "a different file is cached here; it was left untouched (remove it to refetch)"
+            detail = (
+                f"{problem}; left untouched"
+                if problem
+                else "a different file is cached here; it was left untouched (remove it to refetch)"
+            )
+        elif state == "invalid":
+            detail = f"the cached file is the pinned bytes, but {problem}; left untouched"
         elif state == "missing":
             if dry_run:
                 state = "would-download"
             else:
-                state, detail = _download(firmware, destination, opener or _open)
+                state, detail = _download(firmware, cache, opener or _open)
+                if state == "taken":
+                    state, detail = _taken(cache, firmware)
         admitted = daily_use_library(manifest, firmware)
         if admitted is False:
             notes.append(_not_admitted_note(firmware) + "; a download is for research only")
@@ -751,7 +990,7 @@ def fetch(
     }
     if states <= good:
         return report, EXIT_OK
-    # A wrong file is a definite "no"; a network failure is worth retrying.
-    if states & {"mismatch", "digest-mismatch"}:
+    # A wrong or broken file is a definite "no"; a network failure is worth retrying.
+    if states & {"mismatch", "digest-mismatch", "invalid", "publish-failed"}:
         return report, EXIT_FAILED
     return report, EXIT_UPSTREAM

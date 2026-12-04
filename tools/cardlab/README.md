@@ -155,7 +155,7 @@ uv run cardlab slot verify-write PREWRITE POSTWRITE --label app0 --subtype ota_0
 
 The firmware manifest, [`manifests/firmware.toml`](../../manifests/firmware.toml), is the declarative part of the firmware library. Three kinds of state stay apart:
 - **Declarations, in Git:** each firmware's pinned release binary (repository, tag, commit, asset, URL, size, SHA-256 and the upstream digest), license, chip and format, its SD destination, what Launcher 3.0.0 creates when it installs it, what it mounts at runtime, and its assessment. Also the resident layout guests are assessed against.
-- **Reproducible artifacts, in a git-ignored cache:** `.cache/firmware/<id>/<version>/<asset>`, accepted only when size and SHA-256 match.
+- **Reproducible artifacts, in a git-ignored cache:** `.cache/firmware/<id>/<version>/<asset>`, accepted only when size and SHA-256 match and the file is a sound image: a merged image's embedded partition table is structurally valid, and the app Launcher would install passes its checksum, and its appended SHA-256 when it has one, and lies wholly inside its declared partition and the bytes Launcher installs (padding and data payloads after it don't count). A pinned digest proves only that the bytes are the ones pinned. Nothing below the cache directory is read or written through a symlink: a symlinked or non-directory `<id>` or `<version>` directory, or a symlinked artifact, is a `mismatch` and left alone. The cache directory itself may be a symlink, say to another disk.
 - **Mutable state** (identities, configs, app data): never read or written here. The manifest is not a backup.
 
 **Each guest is rated under the [firmware catalog](../../docs/ecosystem/firmware-compatibility.md#classes-and-validation-levels)'s policy A2**, in its `[firmware.assessment]`, and three things stay separate:
@@ -174,21 +174,25 @@ uv run cardlab fw check bit-pirate
 uv run cardlab fw check bruce --resident-label spiffs
 ```
 
-- **`fw list`** prints every entry with its role (launcher, resident or guest), SD path, `assessment` (class, conditions, validation level, summary and sources), `daily_use_library` (`true` or `false` for a guest, `null` for the launcher and the resident), hardware validation records, and cache state (`missing`, `verified`, `mismatch`). It fails if a cached file is not the pinned one.
+- **`fw list`** prints every entry with its role (launcher, resident or guest), SD path, `assessment` (class, conditions, validation level, summary and sources), `daily_use_library` (`true` or `false` for a guest, `null` for the launcher and the resident), hardware validation records, and cache state (`missing`, `verified`, `mismatch`, or `invalid`: the pinned bytes, but not a sound image). It fails if a cached file is not the pinned one (`cache_has_no_mismatched_artifacts`) or is invalid (`cache_has_no_invalid_artifacts`, which names the problem: the pin itself needs review).
 - **`fw fetch [ID[@VERSION] ...]`** downloads into the cache.
   - **With no names, it fetches Launcher, the resident and the daily-use library.** The other guests are listed under `not_fetched_by_default`.
   - **A named firmware is fetched whatever its class.** Incompatible and unassessed firmware may be downloaded for research, to explore in a [disposable test configuration](../../docs/ecosystem/firmware-compatibility.md#classes-and-validation-levels); no override flag is needed.
   - **Downloading never admits a firmware to the daily-use library.** Each artifact reports its `class` and `daily_use_library`, the report states this in `admission`, and an incompatible or unassessed firmware gets a note (class and validation level) saying a download is for research only.
   - Every download, whatever its class, goes to a temporary file and is kept only if its size and SHA-256 match.
     - Wrong bytes, or more than the pinned size, are deleted and fail (exit 1).
+    - The pinned bytes that aren't a sound image are deleted too, as `invalid` (exit 1): fetching again brings the same bytes.
+    - A cache on a filesystem without hard links (FAT, exFAT, some network shares) can't publish: `publish-failed` (exit 1), nothing kept.
     - A network or HTTP error, a short transfer, a dropped connection or a local write error deletes the partial file and exits 5 (worth retrying).
   - Redirects are followed, but never from https to plain http (except to a loopback host).
-  - A cached file is verified, never overwritten; a mismatched one is left for you to inspect. `--dry-run` downloads nothing.
+  - A cached file is verified, never overwritten; a mismatched or invalid one is left for you to inspect. That holds for a file that appears while the download runs, too: a verified download is published with a hard link, which never replaces an existing name, and the file that got there first is judged like any cached file. The cache must therefore be on a filesystem with hard links. `--dry-run` downloads nothing.
 - **`fw inspect FILE...`** reads bytes only and reports:
   - merged or app-only, the embedded partition table, chip and app description;
   - what Launcher 3.0.0 would install: app size and slot, data partitions with their sizes, payload copies, and apps a multi-app image would drop;
   - the manifest entry with the same SHA-256, if any.
-  - It fails for a file that isn't an installable ESP32-S3 image.
+  - It fails for a file that isn't an installable ESP32-S3 image, and for a merged image whose embedded partition table isn't structurally valid (`partition_table_valid`: an MD5 entry that matches and no structural problem, the strict reading `image verify` applies to a flash image's table).
+  - `app_image_valid` also requires the whole parsed app to lie inside its declared partition and the bytes Launcher would install, so a checksum that holds only by reading into the next partition fails.
+  - Whether the input is sound and what Launcher would attempt stay separate: `launcher_install` is reported even when the table or app is invalid.
 - **`fw check ID[@VERSION] ...`** assesses installing those guests, in order, beside the resident layout. It fails unless:
   - each guest is in the daily-use library (`<id>@<version>_in_daily_use_library`: class `compatible` or `compatible-with-conditions`, printed with its validation level). An incompatible or unassessed guest fails, with a note to explore it only in a disposable test configuration. Each admitted guest's conditions are listed in the report's `conditions` and printed as `CONDITION` lines;
   - only one guest is named (`one_guest_at_a_time`, added when several are). Each class was rated with that guest as the only one, and doesn't carry over to two guests at once, so a combination is unassessed. The other checks still run, so the report still shows fit and collisions;
@@ -205,7 +209,7 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 - unknown or missing fields, malformed digests, commits, sizes or dates;
 - an `upstream_digest` that disagrees with the pinned `sha256`;
 - a URL that isn't https (http only to a loopback host), or doesn't end in the asset name;
-- ids, versions and assets that aren't plain path components (no `/`, no `..`);
+- ids, versions and assets that aren't plain path components (no `/`, no `..`), and ids or versions ending in a dot, which FAT would drop;
 - a missing `mounts` key (write `mounts = []` for a firmware that mounts nothing);
 - a guest without a `class` or `validation`, or with a value outside the lists above;
 - `conditions` missing on a `compatible-with-conditions` guest, or present on any other class;
@@ -215,6 +219,8 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 - `class`, `validation` or `conditions` on the launcher or the resident;
 - `sd = true` on a guest outside the daily-use library, or on Launcher;
 - duplicate `id@version` entries or digests;
+- two entries that would share a `/firmware/<id>/<version>/` directory on the case-insensitive FAT card, such as versions `v1.0` and `V1.0`;
+- an install data partition with `size = "use-remaining"` and subtype `fat` (Launcher sizes FAT partitions itself; only SPIFFS and LittleFS can take the remaining space);
 - a resident layout with overlaps or misalignment, or whose `resident_data` isn't one data/spiffs partition.
 
 Updates are deliberate: a new version is a new `[[firmware]]` entry, and the previous known-working one stays. Where several versions of an id exist, name one as `id@version`. A new version or asset is unassessed until the catalog rates it.
@@ -243,23 +249,29 @@ uv run cardlab sd plan /path/to/staging bit-pirate
 ```
 
 - **`sd status DIR`** reports each library file as `verified`, `modified`, `missing`, `not-a-file` or `ambiguous`.
-  - `ambiguous`: two names that differ only in case, which a FAT card would treat as one.
+  - `ambiguous`: two names that differ only in case or in trailing dots or spaces, which a FAT card would treat as one: the file's own name, or any directory above it (`/firmware`, `/firmware/<id>`, `/firmware/<id>/<version>`). Only a staging directory can hold both.
   - Only library files are opened, to hash them.
   - `missing` counts only entries with `sd = true`. Entries with `sd = false` are reported when present.
   - Each entry carries its `class` and `daily_use_library` (`null` for the launcher and the resident).
-  - **`outside_daily_use_library`** names manifest entries found on the card that are `incompatible` or `unassessed`, with a note: Launcher can install them from the card, so move them off by hand if they shouldn't be offered beside the real identity. This doesn't fail `status`; the card may legitimately hold them, and cardlab never deletes.
+  - **`outside_daily_use_library`** names manifest entries found on the card that are `incompatible` or `unassessed`, with a note: Launcher can install them from the card, so if they shouldn't be offered beside the real identity, move exactly those files off by hand, with the owner's approval. This doesn't fail `status`; the card may legitimately hold them, and cardlab never deletes.
   - **`unmanaged_in_library`** names every other file under `/firmware`; **`other_versions_in_library`** is the subset at a version of a manifest firmware that the manifest doesn't list (older known-working versions, say). Unlisted versions are unassessed, so outside the daily-use library. They are reported and kept.
-  - It fails on a modified, missing, non-file or ambiguous library file, and on any AppleDouble (`._*`) file. Launcher would list `._*.bin` as installers; remove them with `dot_clean -m`.
+  - It fails on a modified, missing, non-file or ambiguous library file, and on any AppleDouble (`._*`) file. Launcher would list `._*.bin` as installers.
+  - **AppleDouble cleanup is targeted and manual** (owner decision B7). Files under `/firmware` are named in `appledouble_in_library`: remove exactly those by hand, with the owner's approval. Those elsewhere sit beside Launcher's backups or application data and are only counted: review them with the owner before any change. Never run a card-wide cleanup (such as `dot_clean` on the card's root).
 - **`sd plan DIR [ID[@VERSION] ...]`** is a dry run for the `sd = true` entries, or the named ones. Each path gets one action:
   - `skip`: verified;
   - `copy`: from the cache, only if the cached file is verified;
-  - `conflict`: a modified file, a non-file, an ambiguous name, or a file or symlink where a directory must be. Never overwritten or written through;
-  - `blocked`: the artifact is missing from the cache or mismatched (`cardlab fw fetch` first).
+  - `conflict`: a modified file, a non-file, an ambiguous name (the file's or a directory's above it), or a file or symlink where a directory must be. Never overwritten or written through;
+  - `blocked`: the artifact is missing from the cache or mismatched (`cardlab fw fetch` first), or invalid (the pinned bytes, but not a sound image: review the pin).
   - `blocked` (`selection_allowed` fails), checked before anything else: Launcher, which is flashed over USB; a guest outside the daily-use library (`incompatible` or `unassessed`); an entry with `sd = false`, even when named. The manifest already refuses `sd = true` on such guests.
+  - `blocked` (`selection_allowed` fails) too: an artifact whose app is built for another chip than the Cardputer's ESP32-S3, judged from the verified bytes on the card, or else in the cache, the way `image verify` judges a boot app. It is never copied or kept as part of the library, even when it is already on the card. `fw fetch` still downloads and caches such a pinned file for research, and `fw check` reports the chip difference.
 
   Each action carries the entry's `class` and `daily_use_library`. A guest the plan keeps or copies has its conditions listed in `conditions` and printed as `CONDITION` lines: it is usable only while they hold.
 
   It also estimates the space needed, rounding each file up to the filesystem's block size and adding a block per new directory, and compares it with the free space. **It never plans a delete:** other versions, unmanaged files, Launcher's backups and application data stay, and any cleanup is a separate step the owner approves (done by hand for now).
+- **`daily_use_readiness`**, in both reports, is a separate verdict from `passed`. A passing `sd status` means only that the library files are verified and complete, and a passing `sd plan` only that the additive copies can be made; neither means the card suits daily use.
+  - `not-ready` lists its `blockers`: library files that aren't verified (for a plan, those its copies don't fix), incompatible or unassessed manifest firmware, library files whose app is built for another chip, versions the manifest doesn't list, unknown files under `/firmware`, AppleDouble files, and `.bin` files outside `/firmware` that Launcher may offer (`bin_files_outside_library`: unknown places and Launcher's `/downloads`, counted but never named; `/bkp` backups and `/meshcore` data don't count).
+  - `needs-owner-review` means cardlab found nothing against daily use. It never says `ready`: FAT32/MBR, Spotlight, other files and the firmware's behaviour on the device aren't checked, and **the owner reviews daily-use readiness before any real migration**.
+  - It is printed as a `READINESS` line, and doesn't change the exit code. Nothing is deleted or planned away to reach it: any removal is a separate, owner-approved step.
 - **Everything else is preserved and never opened:**
   - Launcher's files (`/config.conf*`, `/bkp/**`, `/downloads/**`, `/Launcher_error.log`);
   - zbruceli MeshCore's (`/meshcore/**`, its wardrive logs);
