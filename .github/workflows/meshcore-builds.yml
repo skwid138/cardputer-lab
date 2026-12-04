@@ -315,6 +315,20 @@ jobs:
           done
           rm -f "$seed/integrity.dat"
           rm -rf "$tree"
+          # A registry install records the registry's package id in .piopm's spec; the lab's seed
+          # has "id": null there, with the same library content (each library's content digest
+          # below, without .piopm, matched the lab's in the first CI runs). The id is package-manager
+          # metadata, not library content: null it, keeping PlatformIO's json.dump format. The
+          # manifest digest below still covers every file, .piopm included.
+          uv run --offline --no-project --python 3.12 python -I -c '
+          import json, sys
+          for path in sys.argv[1:]:
+              with open(path, encoding="utf8") as fp:
+                  meta = json.load(fp)
+              if meta["spec"]["uri"] is None:
+                  meta["spec"]["id"] = None
+              with open(path, "w", encoding="utf8") as fp:
+                  json.dump(meta, fp)' "$seed"/*/.piopm
           for d in "$seed"/*/; do
             n=$(cd "$d" && find . -type f ! -name .DS_Store ! -name .piopm -print0 | LC_ALL=C sort -z |
               xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-16)
