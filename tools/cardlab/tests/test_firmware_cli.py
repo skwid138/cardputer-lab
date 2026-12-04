@@ -13,6 +13,7 @@ from cardlab.cli import main
 
 from builders import Entry
 from firmware_builders import (
+    GUEST_TABLE,
     LITTLEFS_BY_LABEL,
     MANIFEST_SOURCE,
     RESIDENT_LAYOUT,
@@ -453,6 +454,69 @@ def test_inspect_merged_image(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert install["data"] == [
         {"label": "spiffs", "subtype": "spiffs", "size": "0x70000", "payload_copied": False}
     ]
+
+
+MD5_DIGEST = 0x8000 + 32 * len(GUEST_TABLE) + 16  # the stored MD5 after GUEST_TABLE's entries
+
+
+def broken_table(kind: str) -> bytes:
+    """A merged image whose embedded table is structurally invalid; its app is sound."""
+    if kind == "md5":
+        blob = bytearray(merged_blob())
+        blob[MD5_DIGEST] ^= 0xFF
+        return bytes(blob)
+    if kind == "overlap":  # a valid MD5 over entries where spiffs overlaps the factory app
+        overlapping = [*GUEST_TABLE[:3], Entry(1, 0x82, 0x400000, 0x3E0000, "spiffs")]
+        return merged_blob(overlapping)
+    raise ValueError(kind)
+
+
+@pytest.mark.parametrize(
+    ("kind", "problem"),
+    [
+        ("md5", "partition table MD5 does not match its entries"),
+        ("overlap", "partition 'spiffs' overlaps 'factory'"),
+    ],
+)
+def test_inspect_fails_an_invalid_embedded_table_but_still_reports_the_install(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str, problem: str
+) -> None:
+    """R45.2: whether the input is sound and what Launcher would attempt stay separate."""
+    image = tmp_path / "guest.bin"
+    image.write_bytes(broken_table(kind))
+    code, report, err = run(capsys, "fw", "inspect", str(image))
+    assert code == 1
+    item = report["files"][0]
+    result = {c["name"]: c["passed"] for c in item["checks"]}
+    assert result == {
+        "recognised": True,
+        "partition_table_valid": False,
+        "launcher_installable": True,
+        "app_image_valid": True,
+        "chip_esp32s3": True,
+    }
+    assert item["partition_table"]["valid"] is False
+    assert problem in item["partition_table"]["problems"]
+    assert item["launcher_install"]["app_slot"] == "0x10000"  # still reported
+    assert f"FAIL guest.bin partition_table_valid {problem}" in err
+
+
+def test_a_pinned_artifact_with_an_invalid_embedded_table_is_never_verified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.2: the table is part of the cached artifact's validation verdict too."""
+    blob = broken_table("md5")
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "invalid"
+    assert (
+        "FAIL cache_has_no_invalid_artifacts: guest@v1.0 (embedded partition table is not "
+        "valid: partition table MD5 does not match its entries)" in err
+    )
 
 
 def test_inspect_names_a_known_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

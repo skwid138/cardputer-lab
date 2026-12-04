@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 from cardlab import launcher
 from cardlab.app_image import AppImageError, parse_esp_image
 from cardlab.manifest import LOOPBACK_HOSTS, Firmware, Manifest, Mount
-from cardlab.partitions import Partition, PartitionTableError, parse_partition_table
+from cardlab.partitions import TABLE_OFFSET, Partition, PartitionTableError, parse_partition_table
 
 EXIT_OK, EXIT_FAILED, EXIT_UPSTREAM = 0, 1, 5
 CHIPS = {0: "esp32", 2: "esp32s2", 5: "esp32c3", 9: "esp32s3", 12: "esp32c2", 13: "esp32c6"}
@@ -94,22 +94,48 @@ def cache_path(cache: Path, firmware: Firmware) -> Path:
     return cache / firmware.id / firmware.version / firmware.source.asset
 
 
+def embedded_table(blob: bytes) -> tuple[dict[str, Any], Check]:
+    """A merged image's partition table as reported, and whether it is structurally valid.
+
+    The verdict is the strict reading every cardlab gate shares: an MD5 entry that matches,
+    and no problem from the parser (whose layout rules mirror Launcher's own validation). It
+    says whether the input is sound, apart from what Launcher would attempt to install from it.
+    """
+    try:
+        table = parse_partition_table(blob[TABLE_OFFSET:])
+    except PartitionTableError as error:
+        return {"error": str(error)}, Check("partition_table_valid", False, str(error))
+    valid = table.md5_valid is True and not table.problems
+    report = {
+        "valid": valid,
+        "md5_valid": table.md5_valid,
+        "problems": table.problems,
+        "partitions": [_describe(p) for p in table.partitions],
+    }
+    return report, Check("partition_table_valid", valid, "; ".join(table.problems))
+
+
 def integrity_problems(blob: bytes) -> list[str]:
     """Why a firmware file is not a sound image, whatever its digest: empty when it is.
 
     A pinned digest proves only that the bytes are the ones pinned, and a release can be
-    broken. The app Launcher would install (the whole file when it is app-only) must pass its
-    checksum, and its appended SHA-256 when the image has one.
+    broken. A merged image's embedded partition table must be structurally valid, and the app
+    Launcher would install (the whole file when it is app-only) must pass its checksum, and
+    its appended SHA-256 when the image has one.
     """
+    problems = []
+    if launcher.is_merged(blob):
+        _, table = embedded_table(blob)
+        if not table.passed:
+            problems.append(f"embedded partition table is not valid: {table.detail}")
     try:
         offset = launcher.install_plan(blob).app_offset
     except launcher.LauncherError as error:
-        return [f"no app image to check: {error}"]
+        return [*problems, f"no app image to check: {error}"]
     try:
         image = parse_esp_image(blob[offset:])
     except AppImageError as error:
-        return [f"app image at {_hex(offset)}: {error}"]
-    problems = []
+        return [*problems, f"app image at {_hex(offset)}: {error}"]
     if not image.checksum_valid:
         problems.append("app checksum is invalid")
     if image.sha256_valid is False:
@@ -393,15 +419,9 @@ def inspect_blob(blob: bytes, name: str, manifest: Manifest | None) -> dict[str,
     report["partition_table"] = None
     checks = [Check("recognised", kind != "unknown", "" if kind != "unknown" else "no ESP image")]
     if merged:
-        try:
-            table = parse_partition_table(blob[0x8000:])
-            report["partition_table"] = {
-                "md5_valid": table.md5_valid,
-                "problems": table.problems,
-                "partitions": [_describe(p) for p in table.partitions],
-            }
-        except PartitionTableError as error:
-            report["partition_table"] = {"error": str(error)}
+        # Whether the input is sound; launcher_install below is what Launcher would attempt.
+        report["partition_table"], table_check = embedded_table(blob)
+        checks.append(table_check)
     plan: launcher.InstallPlan | None = None
     if kind != "unknown":
         try:
