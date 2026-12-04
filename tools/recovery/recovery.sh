@@ -27,6 +27,20 @@
 # bound image again after its device checks, and pgate binds its migration source the same
 # way.
 #
+# Consistency within a gate run, and its limits (#47, R62.1/R62.5): a gate loads the
+# recorded session ($P/session-now.json) once, validated, and uses those values for the rest
+# of the run; at the end it requires the file unchanged, the bound image unchanged, and the
+# connected device's MAC equal to the session's as well as to the backup's record. Plans
+# (slot-plan.json, erase-plan.json) are hashed when first proven and must be the same file
+# when proven again after the device checks; their digest is recorded with the offset or
+# range, and the post-write checks (fcheck, echeck) require it. Offsets and ranges are
+# written last, only by a run in which every check passed, after earlier runs' files were
+# set aside. These are checks at fixed points, not atomicity: a file changed and restored
+# between two checks, two runs in the same folder at once, or a change in the seconds
+# between the gate and esptool opening its file are not excluded (each esp call is its own
+# connection). They catch operator mistakes, stale evidence and accidental file changes;
+# they are not a boundary against a hostile local process.
+#
 # Single app-slot writes (#48): fgate makes every rgate check, then checks one firmware
 # artifact against one app partition of the verified pre-write read (cardlab slot plan);
 # fcheck verifies the post-write read before anything boots.
@@ -176,15 +190,36 @@ _session_verify() {
 
 _sha256_of() { shasum -a 256 <"$1" | awk '{ print $1 }'; }
 
+# _session_load FILE: validate a recorded session and load what it binds into the caller's
+# _rs_phase, _rs_mac, _rs_dir, _rs_image, _rs_sha256 and _rs_layout, plus the file's own
+# SHA-256 in _rs_file_sha256. Every gate declares these local, so the values live exactly as
+# long as one gate run and never leak into the owner's shell. The file is hashed before and
+# after it is read, so the values all come from the one validated version (#47, R62.1).
+_session_load() {
+  local before
+  before="$(_sha256_of "$1")"
+  _session_valid "$1" || return 1
+  _rs_phase="$(jq -r .phase "$1")"
+  _rs_mac="$(jq -r .device_mac "$1")"
+  _rs_dir="$(jq -r .backup_dir "$1")"
+  _rs_image="$(jq -r .image "$1")"
+  _rs_sha256="$(jq -r .image_sha256 "$1")"
+  _rs_layout="$(jq -r .layout "$1")"
+  [ -n "$before" ] && [ "$(_sha256_of "$1")" = "$before" ] || return 1
+  _rs_file_sha256="$before"
+}
+
 # _session_check GATE [NAME]: copy $BK/recovery-session.json to $P/session-now.json (this
-# run's record), validate the copy, and require it to bind exactly this phase ($RPHASE),
-# backup dir ($B), image ($IMG, with its recorded SHA-256) and device ($B/mac.txt). B and IMG
-# are compared by file identity (-ef), not spelling: GNU realpath keeps the case as typed, so
-# two spellings of one folder on a case-insensitive volume differ as strings. Offline: it
-# runs before the gate touches the device. NAME is the variable the caller's image came
-# from, for messages (default IMG; pgate's is SRC).
+# run's record), load and validate the copy (_session_load), and require it to bind exactly
+# this phase ($RPHASE), backup dir ($B), image ($IMG, with its recorded SHA-256) and device
+# ($B/mac.txt). B and IMG are compared by file identity (-ef), not spelling: GNU realpath
+# keeps the case as typed, so two spellings of one folder on a case-insensitive volume differ
+# as strings. Offline: it runs before the gate touches the device. NAME is the variable the
+# caller's image came from, for messages (default IMG; pgate's is SRC). Later checks in the
+# same gate run use the loaded values, never the file again; _session_recheck requires the
+# file to be unchanged at the end.
 _session_check() {
-  local gate="$1" what="${2:-IMG}" session="$BK/recovery-session.json" copy="$P/session-now.json" bound
+  local gate="$1" what="${2:-IMG}" session="$BK/recovery-session.json" copy="$P/session-now.json"
   if [ -L "$session" ] || [ ! -f "$session" ]; then
     echo "$gate: no recovery session ($session); bind the intended rollback image with rbind" >&2
     return 1
@@ -193,28 +228,27 @@ _session_check() {
     echo "$gate: cannot record the recovery session in $copy" >&2
     return 1
   fi
-  if ! _session_valid "$copy"; then
+  if ! _session_load "$copy"; then
     echo "$gate: the recovery session $session is invalid; bind the rollback image again with rbind" >&2
     return 1
   fi
-  bound="$(jq -r .phase "$copy")"
-  if [ "$bound" != "$RPHASE" ]; then
-    echo "$gate: the recovery session is for phase '$bound', not '$RPHASE' (stale, or the wrong phase)" >&2
+  if [ "$_rs_phase" != "$RPHASE" ]; then
+    echo "$gate: the recovery session is for phase '$_rs_phase', not '$RPHASE' (stale, or the wrong phase)" >&2
     return 1
   fi
-  if [ ! -d "$B" ] || ! [ "$B" -ef "$(jq -r .backup_dir "$copy")" ]; then
-    echo "$gate: B is not the session's rollback source ($(jq -r .backup_dir "$copy")); another source needs its own approved rbind" >&2
+  if [ ! -d "$B" ] || ! [ "$B" -ef "$_rs_dir" ]; then
+    echo "$gate: B is not the session's rollback source ($_rs_dir); another source needs its own approved rbind" >&2
     return 1
   fi
-  if [ ! -f "$IMG" ] || ! [ "$IMG" -ef "$(jq -r .image "$copy")" ]; then
-    echo "$gate: $what is not the session's rollback image ($(jq -r .image "$copy"))" >&2
+  if [ ! -f "$IMG" ] || ! [ "$IMG" -ef "$_rs_image" ]; then
+    echo "$gate: $what is not the session's rollback image ($_rs_image)" >&2
     return 1
   fi
-  if [ "$(cat "$B/mac.txt")" != "$(jq -r .device_mac "$copy")" ]; then
+  if [ "$(cat "$B/mac.txt")" != "$_rs_mac" ]; then
     echo "$gate: the session binds another device than the backup's MAC record" >&2
     return 1
   fi
-  if [ "$(_sha256_of "$IMG")" != "$(jq -r .image_sha256 "$copy")" ]; then
+  if [ "$(_sha256_of "$IMG")" != "$_rs_sha256" ]; then
     echo "$gate: the image's SHA-256 differs from the one bound in the session" >&2
     return 1
   fi
@@ -387,14 +421,17 @@ _rollback_offline() {
   _session_check "$1" || return 1
 }
 
-# _session_recheck GATE: after the device checks, the image (IMG) must still be the file the
-# recorded session binds, with the bound SHA-256. _session_check hashed it before the device
+# _session_recheck GATE: after the device checks, the recorded session must be unchanged (the
+# version _session_load validated), and the image (IMG) still the file it binds, with the
+# bound SHA-256. _session_check hashed it before the device
 # checks, which take minutes, and the write reopens IMG by path afterwards: this narrows the
 # gap between the last check and the write to the seconds after the gate (#47).
 _session_recheck() {
-  local copy="$P/session-now.json"
-  if ! [ "$IMG" -ef "$(jq -r .image "$copy")" ] ||
-    [ "$(_sha256_of "$IMG")" != "$(jq -r .image_sha256 "$copy")" ]; then
+  if [ -z "${_rs_file_sha256-}" ] || [ "$(_sha256_of "$P/session-now.json")" != "$_rs_file_sha256" ]; then
+    echo "$1: the recorded session $P/session-now.json changed during the checks; nothing was written" >&2
+    return 1
+  fi
+  if ! [ "$IMG" -ef "$_rs_image" ] || [ "$(_sha256_of "$IMG")" != "$_rs_sha256" ]; then
     echo "$1: $IMG is no longer the bound file with the bound SHA-256 (it changed during the device checks); nothing was written" >&2
     return 1
   fi
@@ -407,6 +444,11 @@ _rollback_device() {
   macrec "$P/mac-now.txt" || return 1
   if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
     echo "$1: the connected device's MAC differs from the backup's" >&2
+    return 1
+  fi
+  # Also the session's own MAC: the backup's record was checked minutes ago and is a file.
+  if [ "$(cat "$P/mac-now.txt")" != "$_rs_mac" ]; then
+    echo "$1: the connected device's MAC differs from the session's" >&2
     return 1
   fi
   security_ok "$P/security-now.txt" || return 1
@@ -425,11 +467,12 @@ _rollback_device() {
 # BK (where the recovery session is) and RPHASE (the phase this operation belongs to).
 rgate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}"
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
   _keep_earlier rgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     backup-verify.json backup-verify.log session-now.json || return 1
   _rollback_offline rgate || return 1
   _rollback_device rgate || return 1
-  echo "rgate: rollback image $IMG, bound for phase $RPHASE ($(jq -r .layout "$P/session-now.json") layout)"
+  echo "rgate: rollback image $IMG, bound for phase $RPHASE ($_rs_layout layout)"
   echo GATE-OK
 }
 
@@ -454,11 +497,12 @@ rgate() {
 fgate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}" "${FW:?}" "${FWSHA:?}" "${SLOT:?}" \
     "${SLOTSUB:?}" "${SLOTOFF:?}" "${SLOTSIZE:?}"
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 plan_sha256
   # As with pgate's offset: only this run's slot-offset.txt may ever reach a write.
   if ! _keep_earlier fgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
     backup-verify.json backup-verify.log session-now.json slot-plan.json slot-plan.log \
-    slot-offset.txt slot-artifact.bin slot-check.json slot-check.log; then
-    rm -f "$P/slot-offset.txt"
+    slot-plan.sha256 slot-offset.txt slot-artifact.bin slot-check.json slot-check.log; then
+    rm -f "$P/slot-offset.txt" "$P/slot-plan.sha256"
     return 1
   fi
   _rollback_offline fgate || return 1
@@ -476,18 +520,22 @@ fgate() {
     echo "fgate: the planned write does not start at SLOTOFF (write it as cardlab does, e.g. 0x170000)" >&2
     return 1
   fi
+  plan_sha256="$(_sha256_of "$P/slot-plan.json")"
   _rollback_device fgate || return 1
-  # The plan file is read again here, minutes later: prove all of it again against the files
-  # as they are now, then record SLOTOFF itself, which the plan has just been proven to equal.
-  if ! jq -e --arg off "$SLOTOFF" --arg want "$FWSHA" --arg fw "$(_sha256_of "$P/slot-artifact.bin")" \
-    --arg pre "$(_sha256_of "$P/flash-current.bin")" '.passed == true and .write.offset == $off
+  # The plan file is read again here, minutes later: it must be the very file proven above
+  # (same SHA-256), and all of it is proven again against the files as they are now. Then
+  # its digest and SLOTOFF itself, which it has just been proven to hold, are recorded.
+  if [ -z "$plan_sha256" ] || [ "$(_sha256_of "$P/slot-plan.json")" != "$plan_sha256" ] ||
+    ! jq -e --arg off "$SLOTOFF" --arg want "$FWSHA" --arg fw "$(_sha256_of "$P/slot-artifact.bin")" \
+      --arg pre "$(_sha256_of "$P/flash-current.bin")" '.passed == true and .write.offset == $off
       and .artifact.sha256 == $fw and $fw == ($want | ascii_downcase) and .prewrite.sha256 == $pre' \
-    "$P/slot-plan.json" >/dev/null 2>&1; then
+      "$P/slot-plan.json" >/dev/null 2>&1; then
     echo "fgate: the artifact copy, the pre-write read or the plan changed after the plan; nothing was written" >&2
     return 1
   fi
-  if ! printf '%s\n' "$SLOTOFF" >"$P/slot-offset.txt"; then
-    rm -f "$P/slot-offset.txt"
+  if ! printf '%s\n' "$plan_sha256" >"$P/slot-plan.sha256" ||
+    ! printf '%s\n' "$SLOTOFF" >"$P/slot-offset.txt"; then
+    rm -f "$P/slot-offset.txt" "$P/slot-plan.sha256"
     return 1
   fi
   echo "fgate: $(jq -r '"\(.write.length) bytes at \(.write.offset), erasing \(.write.offset)-\(.write.erase_last)"' "$P/slot-plan.json") in $SLOT"
@@ -506,6 +554,10 @@ fcheck() {
   _keep_earlier fcheck slot-check.json slot-check.log || return 1
   if [ ! -s "$P/slot-offset.txt" ] || ! jq -e '.passed == true' "$P/slot-plan.json" >/dev/null 2>&1; then
     echo "fcheck: $P holds no passed fgate run" >&2
+    return 1
+  fi
+  if [ ! -s "$P/slot-plan.sha256" ] || [ "$(_sha256_of "$P/slot-plan.json")" != "$(cat "$P/slot-plan.sha256")" ]; then
+    echo "fcheck: $P/slot-plan.json is not the plan fgate passed (its SHA-256 differs from the one fgate recorded)" >&2
     return 1
   fi
   if [ "$(_sha256_of "$P/flash-current.bin")" != "$(jq -r .prewrite.sha256 "$P/slot-plan.json")" ]; then
@@ -536,10 +588,15 @@ fcheck() {
 # stale report cannot authorise the write.
 r2check() {
   : "${P:?}" "${IMG:?}"
-  local rc=0
+  local rc=0 _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
   _keep_earlier r2check compare.json compare.log || return 1
-  if ! jq -e '.layout == "standalone"' "$P/session-now.json" >/dev/null 2>&1; then
+  if ! _session_load "$P/session-now.json" || [ "$_rs_layout" != standalone ]; then
     echo "r2check: R2 restores a standalone layout's spiffs; run rgate with a standalone session first" >&2
+    return 1
+  fi
+  # rgate's report must be for the bound image: r2check reads its partition table below.
+  if ! jq -e --arg sha "$_rs_sha256" '.image.sha256 == $sha' "$P/backup-verify.json" >/dev/null 2>&1; then
+    echo "r2check: $P/backup-verify.json is not for the bound image; run rgate again" >&2
     return 1
   fi
   cardlab image compare "$IMG" "$P/flash-current.bin" >"$P/compare.json" 2>"$P/compare.log" || rc=$?
@@ -560,6 +617,7 @@ r2check() {
 # r2extract: cut the backup's SPIFFS partition into $P/backup-spiffs.bin, exactly 1.5 MiB.
 r2extract() {
   : "${P:?}" "${IMG:?}"
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
   if ! dd if="$IMG" of="$P/backup-spiffs.bin" bs=4096 skip=$((0x670000 / 4096)) count=$((0x180000 / 4096)) 2>"$P/dd.log"; then
     echo "r2extract: dd failed; see $P/dd.log" >&2
     return 1
@@ -569,6 +627,10 @@ r2extract() {
     return 1
   fi
   # The cut is taken after rgate's own recheck: IMG must still be the bound image now.
+  if ! _session_load "$P/session-now.json"; then
+    echo "r2extract: no valid recorded session in $P; run rgate first" >&2
+    return 1
+  fi
   _session_recheck r2extract || return 1
 }
 
@@ -591,14 +653,17 @@ r2extract() {
 #              source is the device itself.
 #   migration  SRC is "$B/flash.bin", checksum-verified by "$B/SHA256SUMS", in the backup
 #              dir whose mac.txt matches the connected device, and (#47) the rollback image
-#              that the recovery session binds for this device and phase: also needs BK and
-#              RPHASE. The session is checked before the device is touched, and SRC is
-#              checked again after the device checks, as rgate checks IMG.
+#              that the recovery session binds for this device and phase, as a standalone
+#              image, with SRCPART its spiffs partition: also needs BK and RPHASE. The
+#              session is checked before the device is touched, the connected device's MAC
+#              against the session's too, and the recorded session and SRC are checked again
+#              after the device checks, as rgate checks IMG.
 # In both modes the safety read and VOL must be unchanged from before the device checks to the
 # end (the write reopens VOL by path), and part-offset.txt is written only after every check.
 pgate() {
   : "${B:?}" "${P:?}" "${VOL:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}"
   local size mode read_sha vol_sha offset IMG
+  local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256
   # Also moves an earlier run's part-offset.txt away, so only this run's can reach the write.
   # If setting aside fails (even partway), that offset is deleted instead: it must never
   # outlive a failing run, and it can be re-derived from that run's table-now.json.
@@ -640,6 +705,16 @@ pgate() {
     fi
     IMG="$SRC"
     _session_check pgate SRC || return 1
+    # The migration copies the standalone layout's node data: P1 bound as standalone, and its
+    # one SPIFFS partition, spiffs, as the source (R62.3).
+    if [ "$_rs_layout" != standalone ]; then
+      echo "pgate: the migration source must be bound as a standalone image (the session's layout is $_rs_layout)" >&2
+      return 1
+    fi
+    if [ "$SRCPART" != spiffs ]; then
+      echo "pgate: SRC is the standalone backup: SRCPART must be spiffs, its node-data partition" >&2
+      return 1
+    fi
   fi
   read_sha="$(_sha256_of "$P/flash-current.bin")"
   vol_sha="$(_sha256_of "$VOL")"
@@ -650,6 +725,10 @@ pgate() {
   macrec "$P/mac-now.txt" || return 1
   if ! cmp -s "$B/mac.txt" "$P/mac-now.txt"; then
     echo "pgate: the connected device's MAC differs from the backup's" >&2
+    return 1
+  fi
+  if [ "$mode" = migration ] && [ "$(cat "$P/mac-now.txt")" != "$_rs_mac" ]; then
+    echo "pgate: the connected device's MAC differs from the session's" >&2
     return 1
   fi
   security_ok "$P/security-now.txt" || return 1

@@ -45,7 +45,11 @@ setup() {
   esp() {
     echo "esp $*" >>"$CALLS"
     case "$1" in
-      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT"; return "${ESP_READ_MAC_RC:-0}" ;;
+      read-mac)
+        [ -z "${ESP_READ_MAC_HOOK-}" ] || eval "$ESP_READ_MAC_HOOK"
+        printf '%s\n' "$ESP_READ_MAC_OUT"
+        return "${ESP_READ_MAC_RC:-0}"
+        ;;
       get-security-info) printf '%s\n' "${ESP_SECURITY_OUT-$SECURITY_DISABLED}" ;;
       verify-flash)
         [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
@@ -438,6 +442,51 @@ JSON
     run write
     [ "$status" -ne 0 ] || { echo "accepted: $spelling" >&2; return 1; }
     has "SRC must be"
+    refute_device
+  done
+}
+
+# --- R62.1-R62.3: the recorded session, the device identity and the source context ---
+
+@test "pgate migration: a recorded session changed during the device checks blocks the write" {
+  migration_mode
+  ESP_VERIFY_HOOK='jq -c ".created_utc = \"20261204T000000Z\"" "$P/session-now.json" >"$P/s.tmp" && mv "$P/s.tmp" "$P/session-now.json"'
+  run write
+  [ "$status" -ne 0 ]
+  has "the recorded session $P/session-now.json changed during the checks"
+  refute_written
+  [ ! -e "$P/part-offset.txt" ]
+}
+
+@test "pgate migration: another device, with the backup's MAC record changed to match it, blocks the write" {
+  migration_mode
+  ESP_READ_MAC_HOOK='printf "%s\n" "$OTHER_MAC" >"$B/mac.txt"'
+  ESP_READ_MAC_OUT="MAC:                $OTHER_MAC"
+  run write
+  [ "$status" -ne 0 ]
+  has "differs from the session's"
+  refute_written
+}
+
+@test "pgate migration: a source bound with a Launcher layout blocks the write before the device" {
+  migration_mode
+  jq -c '. + {layout: "launcher", resident: "mcdata", resident_size: "0x70000", guest: "spiffs", guest_size: "0x70000", guest_filesystem: "littlefs"}' \
+    "$BK/recovery-session.json" >"$BK/edited.json"
+  mv "$BK/edited.json" "$BK/recovery-session.json"
+  run write
+  [ "$status" -ne 0 ]
+  has "the migration source must be bound as a standalone image"
+  refute_device
+}
+
+@test "pgate migration: a source partition other than the standalone spiffs blocks the write before the device" {
+  migration_mode
+  for part in mcdata vfs; do
+    SRCPART="$part"
+    : >"$CALLS"
+    run write
+    [ "$status" -ne 0 ] || { echo "accepted SRCPART=$part" >&2; return 1; }
+    has "SRCPART must be spiffs"
     refute_device
   done
 }

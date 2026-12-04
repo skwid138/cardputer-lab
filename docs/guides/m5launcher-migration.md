@@ -666,8 +666,8 @@ grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 ```
 
 **Source binding:** in the migration, `SRC` must be `$B/flash.bin`: the checksum-verified `P1` read whose `mac.txt` matches the connected device, **and the rollback image that the recovery session binds for phase `migration`** ([8a](#real-migration)'s binding). `BK` comes from the session setup; `RPHASE` is set literally on the block's first line.
-- **Before the device is touched,** `pgate` makes `rgate`'s session check: the session is valid, for phase `migration`, and binds exactly `P1` (folder and image, by file identity), this device, and `P1`'s SHA-256. A missing session, another phase, `P0` (or any other backup of this device) or a `P1` changed since binding stops the block; nothing is written.
-- **After the device checks,** `P1` must still be the bound file with the bound SHA-256, and `R2` and the volume unchanged since before them.
+- **Before the device is touched,** `pgate` makes `rgate`'s session check: the session is valid, for phase `migration`, and binds exactly `P1` (folder and image, by file identity) **as a standalone image**, this device, and `P1`'s SHA-256; and `SRCPART` is `spiffs`, the standalone layout's node-data partition. A missing session, another phase, `P0` (or any other backup of this device), a Launcher-layout binding, another source partition, or a `P1` changed since binding stops the block; nothing is written.
+- **During and after the device checks,** the connected device's MAC must equal the session's (not only the backup's `mac.txt`), and at the end the recorded session (`session-now.json`) must be unchanged, `P1` still the bound file with the bound SHA-256, and `R2` and the volume unchanged since before them.
 - No other device's backup, no other file, and no unbound backup can be written. There is no option to skip the session; another source needs its own approved `rbind`.
 
 **Evidence:** `pgate`'s records stay in `R2` (its `P`), the write log in `W`. The agent's gate-only run and this run are both kept: the second moves the first's records into `R2/gate-history/` ([owner-operated gated writes](#owner-operated-gated-writes)).
