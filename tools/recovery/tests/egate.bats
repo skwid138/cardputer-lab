@@ -355,12 +355,14 @@ has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 
   ! grep -q 'verify-erase' "$CALLS"
 }
 
-@test "echeck: a check for another guest app, artifact or retained stretches than planned fails" {
+@test "echeck: a check for another guest app, artifact, stretch, resident or guest than planned fails" {
   after_erase
   local json
   for json in "$(plan_json | jq -c '.guest_app.offset = "0x360000"')" \
     "$(plan_json | jq -c '.guest_artifact.app_size = "0x3df900"')" \
-    "$(plan_json | jq -c '.retained = []')"; do
+    "$(plan_json | jq -c '.retained = []')" "$(plan_json | jq -c '.reclaimed = []')" \
+    "$(plan_json | jq -c '.kept_in_place = [{"offset": "0x9000"}]')" \
+    "$(plan_json | jq -c '.resident = {"label": "other"}')" "$(plan_json | jq -c '.guest = {"label": "other"}')"; do
     CHECK_JSON="$json"
     run echeck "$V/flash-current.bin"
     [ "$status" -ne 0 ] || { echo "accepted: $json" >&2; return 1; }

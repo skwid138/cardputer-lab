@@ -16,8 +16,8 @@
 # an earlier run left are moved into a new folder, $P/gate-history/<UTC time>-before-<gate>/
 # (with a -N suffix when runs land in the same second), so a repeated run never overwrites
 # earlier evidence (#42). If they can't be set aside, the gate fails before it touches the
-# device, and a gate that publishes an offset (pgate, fgate) also deletes an earlier one
-# (with its plan digest).
+# device, and a gate that publishes an offset or a range (pgate, fgate, egate) also deletes
+# an earlier one (with its plan digest).
 #
 # Recovery session (#47): rgate restores, or protects a write with, only the rollback image
 # that the private session file $BK/recovery-session.json binds for this device and phase.
@@ -708,6 +708,8 @@ egate() {
 # 0xFF, and every other byte is unchanged.
 echeck() {
   local post="${1:?usage: echeck POST_ERASE_READ}"
+  # GUESTFW is required with the rest of egate's variables so the same block sets them all,
+  # but never read: echeck checks egate's copy, which must still be the planned one.
   : "${P:?}" "${IMG:?}" "${RESIDENT:?}" "${RESIDENTSIZE:?}" "${GUEST:?}" "${GUESTSIZE:?}" \
     "${GUESTAPP:?}" "${GUESTFW:?}" "${GUESTFWSHA:?}"
   _keep_earlier echeck erase-check.json erase-check.log || return 1
@@ -742,9 +744,10 @@ echeck() {
     return 1
   fi
   if ! jq -e -s --arg off "$(cat "$P/erase-offset.txt")" --arg len "$(cat "$P/erase-length.txt")" '
-      .[1].passed == true and .[0].erase == .[1].erase and .[0].source.sha256 == .[1].source.sha256
-      and .[0].preerase.sha256 == .[1].preerase.sha256 and .[0].guest_artifact == .[1].guest_artifact
-      and .[0].guest_app == .[1].guest_app and .[0].retained == .[1].retained
+      .[1].passed == true
+      and (.[0] | {source, preerase, resident, guest, guest_app, guest_artifact, reclaimed, retained,
+        kept_in_place, erase}) == (.[1] | {source, preerase, resident, guest, guest_app,
+        guest_artifact, reclaimed, retained, kept_in_place, erase})
       and .[1].erase.ranges[0].offset == $off and .[1].erase.ranges[0].length == $len' \
     "$P/erase-plan.json" "$P/erase-check.json" >/dev/null 2>&1; then
     echo "echeck: this check is not for the erase egate planned and recorded" >&2

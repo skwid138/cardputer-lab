@@ -331,9 +331,9 @@ cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
   - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
   - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
 - **Each gate run's records stay separate.**
-  - `rgate`, `r2check`, `pgate`, `fgate` and `fcheck` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, the recorded session (`session-now.json`), reports, plans with their recorded digest, and `part-offset.txt` or `slot-offset.txt`. Those names always hold the latest run.
+  - `rgate`, `r2check`, `pgate`, `fgate`, `fcheck`, `egate` and `echeck` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, the recorded session (`session-now.json`), reports, plans with their recorded digest, and `part-offset.txt`, `slot-offset.txt` or `erase-offset.txt` and `erase-length.txt`. Those names always hold the latest run.
   - Before a run writes anything, the files an earlier run left are moved into a new folder, `$P/gate-history/<UTC time>-before-<gate>/`. A `-N` suffix is added when two runs land in the same second. That includes the `backup-verify.json` and `compare.json` written above. Re-running a gate therefore never overwrites earlier evidence.
-  - If those files can't be moved, the gate stops before it touches the device. `pgate` and `fgate` then also delete an earlier offset (and `fgate` its plan digest), so no stale offset is left for a write. An offset is written last, only by a run in which every check passed. `r2extract` likewise leaves `backup-spiffs.bin` only when its own checks passed.
+  - If those files can't be moved, the gate stops before it touches the device. `pgate`, `fgate` and `egate` then also delete an earlier offset or range (and `fgate` and `egate` their plan digest), so no stale offset or range is left for a write or an erase. An offset or range is written last, only by a run in which every check passed. `r2extract` likewise leaves `backup-spiffs.bin` only when its own checks passed.
 
 **R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds.
 
