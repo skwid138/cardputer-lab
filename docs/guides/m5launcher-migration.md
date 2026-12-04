@@ -6,6 +6,13 @@
 > - **The rehearsal passed Stages 1–7 on hardware** with a disposable identity (Stages 1–2 in attempt 1; Stages 3–7 in attempt 2, 2026-12-02, continuing from attempt 1's device state), then restored the pre-migration read byte for byte and verified the real identity on the mesh ([record](../research/m5launcher-rehearsal-attempt-2.md)). The stages below include its corrections.
 > - Validated once, on one device, with the pinned versions only. It shows these versions coexist in this layout; it is not isolation or protection against other firmware.
 > - **Updated 2026-12-03 for the recovery gates merged that day** (#43, #52, #53, #55, #56): every `rgate` block needs a [recovery session](#recovery-session) and sets `RPHASE` literally; the emergency rollback selects its source and phase explicitly; Stage 8 checkpoints compare the identity file with `P1`; Launcher-layout `compare` calls pass roles and `--expect-boot-b`. These blocks are parse-checked and run against stubbed device commands only; **none of the changed blocks has run on hardware yet.**
+> - **Updated 2026-12-04 (owner findings R59.2, R59.4–R59.6, R46.4):**
+>   - Stage 8 deploys the exact resident MeshCore build that passed the disposable session's S3, with `fgate`/`fcheck` (new **8e3**), after the stock layout creation and the one-time erase, and before the identity transplant;
+>   - the guest's digest must stay unchanged after its last intentional save;
+>   - `cardlab image compare-unallocated` checks unallocated flash, including the erased free tail, for every Stage 8 checkpoint pair from 8e2 on;
+>   - Stage 0 uses `cardlab fw fetch` and `sd status`/`sd plan` instead of a card-wide `dot_clean`.
+>   
+>   Parse-checked and run against stubbed device commands only; **not run on hardware.**
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)).
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 
@@ -92,18 +99,28 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
 | zbruceli MeshCore v0.5.0 | `meshcore-cardputer-v0.5.0.bin` | `f84e4a48c1a098c7f5faed84ce1638a961a649790c4fcda75d8c55256b70e676` | SD |
 | ESP32 Bit Pirate v1.8 | `bit_pirate_18_cardputer-adv.bin` | `822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` | SD |
 | `spiffsgen.py` (ESP-IDF `38eeba2`) | `spiffsgen.py` | `5779792a4d98a12383233267511735769a201b5c2c79b582186a40c22b7c6466` | the Mac (owner runs it) |
+| **Resident MeshCore build, target:** `0.5.0-lab.1+8f9fc03b` ([`recipes/combined-opt.json`](../../research/meshcore-builds/README.md)) | `firmware.bin` | `e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c` | the owner's private build folder; written by [8e3](#real-migration) |
+| Resident MeshCore build, fallback: `0.5.0-lab.1+12750f77` ([`recipes/combined.json`](../../research/meshcore-builds/README.md)) | `firmware.bin` | `2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608` | the owner's private build folder; written by 8e3 only if the owner selects it and it passed the S3-equivalent checklist |
+
+- **The resident build deployed in 8e3 is the exact binary that passed the disposable session's S3** (hardware validation on disposable data). It is written from its private build folder, whose provenance (`build-info.json`) says `"deployment_candidate": true`. Only a recipe build made with `--repo` gets that ([build recipes](../../research/meshcore-builds/README.md)).
+- The fallback's digest depends on the build path (no prefix map), so it is that retained folder's file only; a rebuild elsewhere differs.
+- **The target is the optimized build.** The versioned combined build is the fallback.
+  - **If the owner selects the fallback instead** (owner finding R66.2), it must first pass **the equivalent S3 acceptance checklist** on hardware: the disposable session's S3 steps run on the fallback binary. S2's shorter pass isn't enough.
+  - **Selecting the stock release** stays conditional on hardware evidence, and would need its own procedure revision (it has no build provenance).
+- **Exact artifact identity** (owner decision 2026-12-04): the deployed `firmware.bin` must be byte-identical (`FWSHA`) to the binary that passed the hardware checklist. A rebuild that passes a masked reproducibility check (#65) doesn't replace that.
 
 ## Session setup (every session)
 
 Use the identity runbook's [session setup](meshcore-identity-backup.md#session-setup-every-session-including-restores), then:
 
 ```sh
-FW="$REPO/.cache/firmware"
-LAUNCHER="$FW/launcher-3.0.0/Launcher-m5stack-cardputer.bin"
+FWCACHE="$REPO/.cache/firmware"
+LAUNCHER="$FWCACHE/launcher/3.0.0/Launcher-m5stack-cardputer.bin"
 P0="$BK/PREMIGRATION_DIR_NAME"
 SPIFFSGEN="$BK/tools/spiffsgen-38eeba2/spiffsgen.py"
 ```
 
+- **`FWCACHE`** is `cardlab fw fetch`'s cache, `<id>/<version>/<asset>` (Stage 0 step 2). It is named so it can't be confused with `fgate`'s `FW`, which is always the artifact being written.
 - **`P0`** is the verified pre-migration read. It holds `flash.bin`, `SHA256SUMS` and `mac.txt`, and is the rollback image for the rehearsal.
 - **`SPIFFSGEN`** is the private, pinned copy of Espressif's `spiffsgen.py` (Stage 0 step 3).
 - **`P1`** (Stage 8a) replaces it for the real migration.
@@ -120,7 +137,7 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 - **Bindings in this guide:**
   - rehearsal: `P0`, phase `rehearsal`, standalone ([Stage 1](#stage-1-install-launcher-write));
   - real migration: `P1`, phase `migration`, standalone ([8a](#real-migration)). From then on `rgate` refuses `P0`.
-- **`RPHASE` is set literally on the first line of every `rgate` block, of 8e2's `egate` block and of 8f's `pgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; `egate` and the migration's `pgate` check the session too, the rehearsal's `pgate` in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
+- **`RPHASE` is set literally on the first line of every `rgate` block, of 8e2's `egate` block, of 8e3's `fgate` block and of 8f's `pgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; `egate`, `fgate` and the migration's `pgate` check the session too, the rehearsal's `pgate` in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
 - **Rebinding** to any other image (an older backup while a newer one is authoritative, or a Launcher-layout read) is `rbind … --replaces CURRENT_PHASE`, **its own approval**. `rbind` archives the replaced binding in `$BK/recovery-session-history/`. No gate option skips the session.
 - The session prevents operator mistakes (the wrong folder, a binding left from an earlier phase, the wrong layout). It is not an authorization mechanism: anyone who can run the helpers can rebind.
 
@@ -177,7 +194,14 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
   - **Around an app launch, add `--expect-boot-b APP`**, naming the app launched last by its label in the table listing (`meshco` or `bitpir` in the rehearsal) ([#39](https://github.com/skwid138/cardputer-lab/issues/39)). It replaces strict boot-slot equality with `b_boots_expected_app`: the second read's otadata must select exactly that app. Unreadable, invalid or pending otadata fails closed. Every other check stays: both reads verify with the roles, bootloader, table and apps are identical, the guest's filesystem survived (`guest_filesystem_kept`; `erased` or `unformatted` becoming LittleFS, the guest's first save, passes), and the identity in `mcdata` is identical.
   - **Between two reads with the same partition table, with the roles** (and `--expect-boot-b` where an app ran), `compare`'s result is a verdict, so it can sit in an `&&` chain (8h, 8j). It still allows data changes in `mcdata` and the guest, so each step adds an allow-list of the regions that may differ, checked with `jq` on `compare.json`, and the `DIFF` lines still need accounting.
   - **Across a layout change** (a rename, an install, a delete), `compare` fails by design: the code regions differ, and the first read may lack `mcdata` or the guest. Use only its `DIFF` lines there, and take the verdict from the checkpoint's `verify`.
-  - **`compare`'s regions are the bootloader, the table and the partitions.** Unallocated flash (0x7A0000–0x7FFFFF in this layout) isn't compared; 6d's and 8f's byte comparisons cover the whole image.
+  - **`compare`'s regions are the bootloader, the table and the partitions.** Unallocated flash (0x7A0000–0x7FFFFF in this layout) isn't among them.
+  - **Unallocated flash: `cardlab image compare-unallocated OLDER NEWER`** (R59.5). It passes only when both reads have byte-identical, valid tables (the same layout) and every byte outside the bootloader/table area and outside every partition is unchanged, except inside an `--expect-erased OFFSET:LENGTH` range, where `NEWER` must hold `0xFF`. Reports hold offsets, lengths and sector counts, never contents.
+    - The one expected change in Stage 8 is 8e2's erase. So every Stage 8 pair from 8e2 on passes `--expect-erased 0x730000:0xd0000`: the erase itself (`R2` → `E`), then each later checkpoint against the one before, so the free tail must stay `0xFF`.
+    - Any other change there is unexplained: stop and report.
+  - **The guest's digest after its last intentional save** (R59.4). The guest's saved bytes may change only at a step that intentionally stores guest data (8h step 1, the profile save).
+    - The checkpoint right after that step records `guest.sha256` as the reference. Every later checkpoint passes `--guest-sha256` with it, so the guest must stay byte-identical across switches, reloads and MeshCore's radio and Bluetooth activity.
+    - No later step's allow-list contains `partition:spiffs`: an earlier legitimate save is not a reason to accept a later difference.
+    - A changed guest is a finding: stop, keep both reads, report.
   - Two standalone reads (Stages 7c, 7e and 8a) need no roles.
   - Expected after one app launch with no Bluetooth bonds stored: `otadata`, and in NVS only `launcher/last_app`, the `l_bonds/owner` tag and PHY calibration (`phy`). Once a phone is paired, a launch that changes the owning app also moves bond records between `nimble_bond` and `l_bonds` [V `ble_bonds.cpp:100-180`]. `mcdata` and the guest must be unchanged unless the step says the app may write.
 
@@ -185,8 +209,14 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
 
 Every host **WRITE** is run by the owner as one chained command, after the agent has run the same gates read-only. Rehearsal attempt 2 used this for Stages 6 and 7.
 
-1. **The agent checks first, read-only:** the gate on its own (`pgate`, `egate`, or `rgate` with its safety read), the target offset, the image or volume checksums and permissions, and for `rgate` the [recovery session](#recovery-session)'s binding.
-2. **The owner runs one pasted block,** with every step joined by `&&`: `umask 077` and, for `rgate`, `egate` and the migration's `pgate`, a literal `RPHASE` on the first line, then the session variables, a new evidence folder, **the gate again**, any extra target check, the write with its log saved to that folder, then a short summary (`grep` of "Wrote", "Hash of data verified", "Staying in bootloader"). A failed gate or check writes nothing.
+1. **The agent checks first, read-only:** the gate on its own (`pgate`, `egate`, `fgate`, or `rgate` with its safety read), the target offset, the image or volume checksums and permissions, and for every session-bound gate the [recovery session](#recovery-session)'s binding.
+2. **The owner runs one pasted block,** with every step joined by `&&`: `umask 077` and, for `rgate`, `egate`, `fgate` and the migration's `pgate`, a literal `RPHASE` on the first line, then the session variables, a new evidence folder, **the gate again**, any extra target check, the write or erase with its log saved to that folder, then a short summary (`grep` of "Wrote", "Hash of data verified", "Staying in bootloader"). A failed gate or check writes nothing.
+   - **Every write and every erase is its own WRITE with its own approval:** 1b, 6c, 7b, 8c, 8e2, 8e3, 8f and the emergency rollback. Approving one never covers another, a retry or a rollback.
+   - **Firmware other than the bound rollback image** (Launcher, the resident build) **is written from a read-only copy** whose pinned digest is checked after the gate, immediately before the write:
+     - 1b and 8c check `$LAUNCHER`'s copy themselves;
+     - 8e3's `fgate` copies `FW`, proves the copy's digest again after its device checks, and writes the copy.
+   - `pgate`'s volume `VOL` (6c, 8f) is pinned by its digest from before the device checks to the end of the gate, and written by path.
+   - 8e2's `egate` plans and checks on its own read-only copy of `GUESTFW`, which is never written.
 3. **The device stays in download mode:** `esp` passes `--after no-reset`.
 4. **The agent verifies read-only** before anything boots (each stage lists what), then gives the boot instructions.
 
@@ -194,8 +224,14 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
 - That keeps the gap between check and write to seconds, but it isn't atomic. Each `esp` call opens its own connection, so a reset, a port change or a power loss in that gap would go unnoticed until the post-write verification. That is one reason every write is verified read-only before anything boots.
 - If any line is missing from the summary, stop and report. **Never retry a write or start a restore automatically.**
 - **Each gate run's records stay separate** ([#42](https://github.com/skwid138/cardputer-lab/issues/42)). A gate writes its records under fixed names in its folder (`$P`; for `pgate`, the rollback read's folder). Running it again there, as the owner's block does after the agent's gate-only run, first moves the earlier run's records into `$P/gate-history/UTC_TIME-before-GATE/` (with `-N` for runs in the same second), so both runs stay on record. If they can't be moved, the gate prints `…; nothing was written` and stops before it touches the device.
-- Pasted blocks contain no comments and quote every variable (zsh-safe: the owner's zsh runs with `interactivecomments` and `shwordsplit` off). The guide's blocks use session variables (`BK`, `R2`, `E`, `R6`, `X`, `F`, `P0`, `P1`, `LAUNCHER`, `PORT`; the write blocks inherit `PORT`, and an unset `PORT` stops `esp`); the block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, and the emergency rollback's `RB`, are literal in the guide itself.
-- **Single app-slot writes** (`fgate`, `fcheck`; [#48](https://github.com/skwid138/cardputer-lab/issues/48)) are not part of this flow: every firmware here is installed by Launcher from SD. The [runbook's helper list](meshcore-identity-backup.md#session-setup-every-session-including-restores) describes them.
+- Pasted blocks contain no comments and quote every variable (zsh-safe: the owner's zsh runs with `interactivecomments` and `shwordsplit` off).
+- **Session variables:**
+  - `BK`, `FWCACHE`, `LAUNCHER`, `P0`, `P1`, `PORT` and `SPIFFSGEN`;
+  - the stage folders `F`, `R1`, `R6` (rehearsal) and `R2`, `E`, `D`, `X`, `R3`, `S`, `T`, `U`, `R4` (Stage 8);
+  - the write blocks inherit `PORT`, and an unset `PORT` stops `esp`.
+  
+  The block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, the emergency rollback's `RB`, and 8e3's `BUILD` and `FWSHA` are literal in the block itself. A gate's own variables (`B`, `IMG`, `P`; `SRC`, `VOL` for `pgate`; `FW`, `SLOT…` for `fgate`; `GUEST…`, `ERASE…` for `egate`) are set on the block's first lines, never inherited.
+- **Single app-slot writes** (`fgate`, `fcheck`; [#48](https://github.com/skwid138/cardputer-lab/issues/48)) deploy the selected resident build in [8e3](#real-migration). Every other firmware here is installed by Launcher from SD. The [runbook's helper list](meshcore-identity-backup.md#session-setup-every-session-including-restores) describes them.
 
 ## Stage 0: prerequisites
 
@@ -204,17 +240,16 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
    - Security state checked (secure boot and flash encryption disabled).
    - Fresh pre-migration read taken, and `verify-flash` matched it.
    - `cardlab verify` and `compare` against the original backup both pass.
-2. **Fetch and check the artifacts** (read-only):
+2. **Fetch and check the artifacts** (read-only for the device; downloads the pinned public releases into the git-ignored cache):
 
    ```sh
-   mkdir -p "$FW/launcher-3.0.0" "$FW/bit-pirate-v1.8" "$FW/zbruceli-v0.5.0"
-   gh release download 3.0.0 --repo bmorcelli/Launcher --pattern 'Launcher-m5stack-cardputer.bin' --dir "$FW/launcher-3.0.0" --clobber
-   gh release download v1.8 --repo geo-tp/ESP32-Bit-Pirate --pattern 'bit_pirate_18_cardputer-adv.bin' --dir "$FW/bit-pirate-v1.8" --clobber
-   gh release download v0.5.0 --repo zbruceli/meshcore_cardputer --pattern 'meshcore-cardputer-v0.5.0.bin' --dir "$FW/zbruceli-v0.5.0" --clobber
-   (cd "$FW" && shasum -a 256 launcher-3.0.0/Launcher-m5stack-cardputer.bin bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin zbruceli-v0.5.0/meshcore-cardputer-v0.5.0.bin)
+   umask 077 && cardlab fw fetch --manifest "$REPO/manifests/firmware.toml" launcher zbruceli-meshcore bit-pirate > "$BK/fw-fetch-$(date +%Y%m%d-%H%M%S).json" &&
+   (cd "$FWCACHE" && shasum -a 256 launcher/3.0.0/Launcher-m5stack-cardputer.bin zbruceli-meshcore/v0.5.0/meshcore-cardputer-v0.5.0.bin bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin)
    ```
 
-   *Expect:* the three digests in the table above.
+   - *Expect:* the three digests in the table above.
+   - `fw fetch` keeps a download only when its size and SHA-256 match the [manifest](../../manifests/firmware.toml)'s pin and it is a sound image. It never overwrites a verified cached file.
+   - Done 2026-11-30 with `gh release download` into an older cache layout (`launcher-3.0.0/…`). **Run it again before Stage 1 or 8:** the paths here, and every later block's (`LAUNCHER`, `GUESTFW`), are `fw fetch`'s, `<id>/<version>/<asset>`, which `sd plan` copies from too.
 3. **Get `spiffsgen.py`** for Stages 6 and 8 (the owner runs it), into its own private folder:
 
    ```sh
@@ -227,24 +262,38 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
    - Not `/tmp`: macOS clears it, and in rehearsal attempt 2 the earlier copy was gone by Stage 6. Not inside the repository either.
    - `cardlab spiffs pack` refuses any other digest and runs the script isolated (`python -I`).
 
-4. **Prepare the SD card (WRITE to the SD card; needs approval).** With the card mounted on the Mac:
+4. **Prepare the SD card.** With the card mounted on the Mac at `/Volumes/CARDPUTER`.
+
+   **4a. Plan (read-only):** `cardlab sd plan` is a dry run that reads only the card. It never writes, deletes or plans a delete:
 
    ```sh
-   SD=/Volumes/CARDPUTER
-   touch "$SD/.metadata_never_index"
-   mkdir -p "$SD/firmware/zbruceli-meshcore/v0.5.0" "$SD/firmware/bit-pirate/v1.8"
-   /bin/cp -X "$FW/zbruceli-v0.5.0/meshcore-cardputer-v0.5.0.bin" "$SD/firmware/zbruceli-meshcore/v0.5.0/"
-   /bin/cp -X "$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" "$SD/firmware/bit-pirate/v1.8/"
-   dot_clean -m "$SD"
-   (cd "$SD/firmware" && shasum -a 256 zbruceli-meshcore/v0.5.0/meshcore-cardputer-v0.5.0.bin bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin)
-   diskutil eject "$SD"
+   umask 077 && SD=/Volumes/CARDPUTER && cardlab sd plan --manifest "$REPO/manifests/firmware.toml" "$SD" zbruceli-meshcore bit-pirate > "$BK/sd-plan-$(date +%Y%m%d-%H%M%S).json"
    ```
 
-   - *Expect:* the two SD digests match the table.
-   - No `._*` files are left behind; Launcher would list them as installable binaries.
+   - *Expect:* `skip` (already verified) or `copy` (from the verified cache) lines, `passed`, and no `conflict` or `blocked`; the full report goes to a file in `BK`. On `conflict` or `blocked`, stop and report.
+
+   **4b. WRITE to the SD card (needs its own approval)**, only if 4a listed a `copy`. It copies **only the artifacts whose action is `copy`** (owner finding R66.1). It plans again first and takes the list from that plan's per-artifact actions; a `skip` (already verified) is never copied or overwritten:
+
+   ```sh
+   umask 077 && SD=/Volumes/CARDPUTER && W="$BK/$(date +%Y%m%d-%H%M%S)-sd-prepare" && mkdir -m 700 "$W" && echo "$W" &&
+   cardlab sd plan --manifest "$REPO/manifests/firmware.toml" "$SD" zbruceli-meshcore bit-pirate > "$W/sd-plan.json" &&
+   jq -e '[.actions[] | select(.action != "copy" and .action != "skip")] | length == 0' "$W/sd-plan.json" > /dev/null &&
+   jq -r '.actions[] | select(.action == "copy" and (.path | startswith("/firmware/"))) | .path' "$W/sd-plan.json" > "$W/copy-list.txt" &&
+   touch "$SD/.metadata_never_index" && rc=0 &&
+   while IFS= read -r f; do mkdir -p "$SD${f%/*}" && /bin/cp -X -n "$FWCACHE${f#/firmware}" "$SD$f" && echo "COPIED $f" || { rc=1; break; }; done < "$W/copy-list.txt" &&
+   [ "$rc" = 0 ] &&
+   cardlab sd status --manifest "$REPO/manifests/firmware.toml" "$SD" > "$W/sd-status.json" && echo SD-STATUS-OK
+   ```
+
+   - *Expect:* the folder path, one `COPIED` line per `copy` action and none for a `skip`, then `sd status` passing and `SD-STATUS-OK`: both library files `verified`, and no AppleDouble (`._*`) file. Launcher would list `._*.bin` files as installers.
+   - **Fails closed before writing anything:** any action other than `copy` or `skip` (`conflict`, `blocked`). The plan, the copy list and the status report stay in `W`.
+   - The card path `/firmware/<id>/<version>/<asset>` maps onto the cache's `<id>/<version>/<asset>`, which `sd plan` checked. `cp -n` never replaces an existing file.
+   - **AppleDouble cleanup is targeted and manual** (owner decision B7). If `sd status` names files in `appledouble_in_library`, remove exactly those by hand, with the owner's approval, and run `sd status` again.
+     - Review any it only counts elsewhere with the owner before changing anything.
+     - **Never run a card-wide cleanup** such as `dot_clean` on the card's root: it would also touch Launcher's backups and application data.
    - **`/bin/cp`** is macOS's own `cp`, used deliberately: GNU coreutils' `cp`, if it comes first on `PATH`, has no `-X`.
-   - `dot_clean` reporting that it cannot enter `.Spotlight-V100` is expected: macOS protects that folder, and it holds no firmware files.
-   - **Done 2026-12-01** on the lab card (`disk4`, 15.5 GB, MBR/FAT32): both digests matched and no AppleDouble files remained.
+   - Then `diskutil eject "$SD"`.
+   - **Done 2026-12-01** on the lab card (`disk4`, 15.5 GB, MBR/FAT32): both digests matched and no AppleDouble files remained. That run used a card-wide `dot_clean`, which owner decision B7 has since replaced with the targeted cleanup above.
    - Turning Spotlight indexing fully off for the card needs `sudo mdutil -i off`; that's your call.
 
 ## Rehearsal (disposable identity)
@@ -426,7 +475,7 @@ mkdir -m 700 "$R6" && macrec "$R6/mac.txt" && cmp -s "$P0/mac.txt" "$R6/mac.txt"
 ```
 
 - *Expect:* `CHECKPOINT-OK`.
-- The guest digest isn't a gate here: loading the profile may legitimately write. Compare `jq -r .guest.sha256 "$R6/verify.json"` with the recorded digest and note the result (attempt 2: unchanged). Use this read's digest from now on.
+- The guest digest isn't a gate here: loading the profile may legitimately write. Compare `jq -r .guest.sha256 "$R6/verify.json"` with the recorded digest and note the result (attempt 2: unchanged). Use this read's digest from now on. (Stage 8 is stricter: there a changed guest after its last save is a finding; 8h step 6.)
 - Against the Stage 5 read (`R1`), account for every difference ([comparing reads](#checkpoint-read-read-only)). `mcdata` must be byte-identical.
 - **`R6` is the Stage 6 rollback point.** Don't boot anything until the write is verified.
 
@@ -573,7 +622,21 @@ grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 
 ## Real migration
 
-Run this only after the rehearsal succeeded, including the Stage 7 rollback. The Cap is removed and the device powered off unless a step says otherwise.
+**Preconditions:**
+- The rehearsal succeeded, including the Stage 7 rollback.
+- The disposable hardware session ([#51](https://github.com/skwid138/cardputer-lab/issues/51)) passed:
+  - **S3 with exactly the resident build 8e3 will deploy** (its `firmware.bin` digest recorded with S3's evidence). If the owner selects the versioned fallback instead, the fallback has passed the equivalent S3 checklist, and that run is the one 8e3's `FWSHA` refers to (R66.2);
+  - S5, the sanitation prototype on disposable data;
+  - S6, the mixed-layout rollback.
+- The cache holds the pinned artifacts in `fw fetch`'s layout (Stage 0 step 2). Check it before 8a:
+
+  ```sh
+  umask 077 && echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHER" | shasum -a 256 -c && echo "822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab  $FWCACHE/bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin" | shasum -a 256 -c && echo ARTIFACTS-OK
+  ```
+
+  *Expect:* two `…: OK` lines and `ARTIFACTS-OK`. Without them, run Stage 0 step 2 first: 8c and 8e2 read these files mid-migration.
+
+The Cap is removed and the device powered off unless a step says otherwise.
 
 **8a. Take a fresh read, `P1` (read-only).**
 - Follow runbook L1 into a new directory, **but skip its step 4 (the boot)**: stay in download mode, so `P1` remains the device's exact state until 8c. That writes `flash.bin`, `SHA256SUMS`, `mac.txt` and `verify.json`, with `macrec`, `security_ok` and `verify-flash`.
@@ -642,6 +705,8 @@ grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 3. [Checkpoint read](#checkpoint-read-read-only) **without** `--expect-pubkey-prefix XXXXXXXX` (the throwaway identity). *Expect:* `CHECKPOINT-OK`.
 4. Install Bit Pirate from SD, as in Stage 4 steps 1–2: power off at its first screen without using storage.
 
+- This is the established layout creation, with the pinned stock MeshCore release from SD. [8e3](#real-migration) later replaces only MeshCore's app slot, `meshco`, with the selected resident build, before the identity transplant.
+
 **8e. Read the rearranged device (read-only):**
 
 ```sh
@@ -653,7 +718,7 @@ mkdir -m 700 "$R2" && esp read-flash 0 ALL "$R2/flash-current.bin" && esp verify
 - No prefix check here: this is the throwaway identity.
 
 **8e2. Erase the reclaimed regions once (WRITE, needs its own approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e: download mode, Cap removed. The guest's new `spiffs` and the free space above it still hold what `P1`'s `spiffs` and `coredump` left there; Launcher erases neither. This step erases exactly that range, once (owner decision B6, [#50](https://github.com/skwid138/cardputer-lab/issues/50)). It removes stale data; it is not isolation between firmware.
-- **Its own approval:** the approvals of 8c and 8f don't cover it, and neither does the disposable prototype's.
+- **Its own approval:** the approvals of 8c, 8e3 and 8f don't cover it, and neither does the disposable prototype's.
 - **Why here:** after the layout rebuild and before the guest's first storage use (the guest is still `unformatted`), and **before the real identity is written**, so a mistake can cost only the throwaway identity; `P1` still holds the real one.
 
 The agent first runs `egate` on its own (read-only: it writes nothing to the device), with the variables of the block below, and shows the plan:
@@ -676,7 +741,7 @@ Then the owner runs:
 ```sh
 umask 077 && RPHASE=migration &&
 B="$P1" && IMG="$B/flash.bin" && P="$R2" && RESIDENT=mcdata && RESIDENTSIZE=0x70000 && GUEST=spiffs && GUESTSIZE=0x70000 && ERASEOFF=0x730000 && ERASELEN=0xd0000 &&
-GUESTAPP=bitpir && GUESTFW="$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" && GUESTFWSHA=822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab &&
+GUESTAPP=bitpir && GUESTFW="$FWCACHE/bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin" && GUESTFWSHA=822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab &&
 W="$BK/$(date +%Y%m%d-%H%M%S)-stage8e2-erase" && mkdir -m 700 "$W" &&
 egate &&
 esp erase-region "$(cat "$P/erase-offset.txt")" "$(cat "$P/erase-length.txt")" > "$W/erase-region.log" 2>&1 &&
@@ -712,24 +777,96 @@ grep -hE "Erasing flash memory region|erased successfully|Staying" "$W/erase-reg
 ```sh
 umask 077 && E="$BK/$(date +%Y%m%d-%H%M%S)-stage8e2-posterase" &&
 P="$R2" && IMG="$P1/flash.bin" && RESIDENT=mcdata && RESIDENTSIZE=0x70000 && GUEST=spiffs && GUESTSIZE=0x70000 &&
-GUESTAPP=bitpir && GUESTFW="$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" && GUESTFWSHA=822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab &&
-mkdir -m 700 "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$E/mac.txt" && security_ok "$E/security.txt" && esp read-flash 0 ALL "$E/flash-current.bin" && esp verify-flash 0x0 "$E/flash-current.bin" && echeck "$E/flash-current.bin" && cardlab image verify "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem erased > "$E/verify.json" && echo "$E" && echo POSTERASE-OK | tee "$E/posterase-ok.txt"
+GUESTAPP=bitpir && GUESTFW="$FWCACHE/bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin" && GUESTFWSHA=822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab &&
+mkdir -m 700 "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$E/mac.txt" && security_ok "$E/security.txt" && esp read-flash 0 ALL "$E/flash-current.bin" && esp verify-flash 0x0 "$E/flash-current.bin" && echeck "$E/flash-current.bin" && cardlab image verify "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem erased > "$E/verify.json" && cardlab image compare-unallocated "$R2/flash-current.bin" "$E/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$E/unallocated.json" && echo "$E" && echo POSTERASE-OK | tee "$E/posterase-ok.txt"
 ```
 
-- *Expect:* `Verification successful (digest matched)`, `ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged`, the folder path, `POSTERASE-OK`.
+- *Expect:* `Verification successful (digest matched)`, `ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged`, `compare-unallocated` ending with `passed` (the free tail now `0xFF`, nothing else outside the partitions changed), the folder path, `POSTERASE-OK`.
 - `POSTERASE-OK` also goes into `$E/posterase-ok.txt`, written only when every step before it passed. 8f requires that file in `E`, so it can't run on a read whose erase wasn't verified.
 - That proves the range is all `0xFF` and every other byte equals `R2`, for the very plan, guest app, firmware copy and kept stretches `egate` recorded; the resident still holds the (throwaway) identity, and the guest reads `erased`.
-- **`E` is now the device's exact state and replaces `R2` from here on.** Don't boot anything before 8f's write is verified.
+- **`E` is now the device's exact state and replaces `R2` from here on.** Don't boot anything before 8e3's deploy and 8f's write are verified.
 - **If `ECHECK-OK` is missing, don't boot.** Keep both reads. List the failing checks: `jq -r '.checks[] | select(.passed == false) | .name' "$R2/erase-check.json"`.
   - If the only failing check is `range_0_erased` (an interrupted or short erase), nothing outside the range changed. With a new approval, set `R2="$E"` (that post-erase read, which matches the flash) and repeat 8e2 from the agent's gate-only run. The plan is the same range (a partly erased guest still plans), and the retry is checked against exactly what the interrupted erase left.
   - If anything outside the range changed (`unchanged_before_range_0`, `unchanged_after_ranges`), stop. With approval, use the [emergency rollback](#emergency-rollback-write) to `P1`.
 
-**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e2; the agent's read-only `pgate` passes first. Its safety read is 8e2's post-erase read `E`, which matches the flash (`R2` no longer does). The block stops before `pgate` unless `E` holds `posterase-ok.txt`, the record that 8e2's erase was verified:
+**8e3. Deploy the selected resident MeshCore build into `meshco` (WRITE, needs its own approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e2's post-erase read `E`: download mode, Cap removed. 8d installed the stock release from SD, as the established layout creation does. This step replaces only its app slot, `meshco` (`ota_0`, 0x170000, size 0x170000), with **the exact build that passed the disposable session's S3** (owner finding R59.2). It runs before the real identity is transplanted, so the identity's first boot is on the deployed build.
+- **Which build.** The target is `0.5.0-lab.1+8f9fc03b`, whose `firmware.bin` is `e9763c66bdcf958db8ffe1a91d7275cff729db43d4ab09cd2547bcfc6376879c`. The fallback is `0.5.0-lab.1+12750f77` (`2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608`), deployed only if the owner selects it and it passed the equivalent S3 checklist; see [pinned artifacts](#pinned-artifacts).
+  - `BUILD` is that build's private folder, as an absolute path. `FWSHA` is the `firmware.bin` digest S3 validated.
+  - Both are literal in the block, and the unedited placeholders fail closed.
+  - The block refuses unless the folder's `SHA256SUMS` verifies and its provenance (`build-info.json`) is a recipe build with `"deployment_candidate": true` whose `firmware.bin` has exactly `FWSHA`.
+- **Ordering and binding.**
+  - After 8e2, so the erase was planned and verified on the layout exactly as Launcher created it.
+  - Before 8f, so the transplant's safety read already holds the deployed build.
+  - `fgate` makes every `rgate` check against `P1`, bound for `migration` (8a). Nothing is rebound.
+  - The block stops before `fgate` unless `E` holds `posterase-ok.txt`.
+- **Its own approval:** 8c's, 8e2's and 8f's don't cover it.
+- **No new installation mechanism:** nothing is installed from SD for this; Launcher's own install (8d) stays the stock procedure.
+
+The agent first runs the block up to and including `fgate`, dropping `fgate`'s trailing `&&` and the three lines after it: the checks and `fgate` on their own, which write nothing to the device (their evidence folder `W` stays as a record). Then the owner runs:
 
 ```sh
 umask 077 && RPHASE=migration &&
-B="$P1" && P="$E" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
-[ -s "$P/posterase-ok.txt" ] &&
+B="$P1" && IMG="$B/flash.bin" && P="$E" &&
+BUILD=SELECTED_BUILD_FOLDER && FW="$BUILD/firmware.bin" && FWSHA=SELECTED_FIRMWARE_SHA256 &&
+SLOT=meshco && SLOTSUB=ota_0 && SLOTOFF=0x170000 && SLOTSIZE=0x170000 &&
+[ -s "$P/posterase-ok.txt" ] && [ "${BUILD#/}" != "$BUILD" ] &&
+W="$BK/$(date +%Y%m%d-%H%M%S)-stage8e3-deploy" && mkdir -m 700 "$W" && echo "$BUILD" > "$W/build-folder.txt" &&
+cp "$BUILD/build-info.json" "$BUILD/SHA256SUMS" "$W/" &&
+(cd "$BUILD" && shasum -a 256 -c SHA256SUMS) > "$W/build-sha256sums-check.txt" 2>&1 &&
+jq -e --arg sha "$FWSHA" '.mode == "recipe" and .deployment_candidate == true and .artifacts["firmware.bin"].sha256 == $sha' "$BUILD/build-info.json" > /dev/null &&
+echo DEPLOYMENT-CANDIDATE-OK &&
+fgate &&
+esp write-flash --flash-mode keep --flash-freq keep --flash-size keep "$(cat "$P/slot-offset.txt")" "$P/slot-artifact.bin" > "$W/write-flash.log" 2>&1 &&
+echo WRITE-COMPLETED &&
+grep -hE "Flash will be erased|Wrote|Hash of data verified|Staying" "$W/write-flash.log"
+```
+
+- *Expect:*
+  - `DEPLOYMENT-CANDIDATE-OK`;
+  - `fgate: … bytes at 0x170000, erasing 0x170000-… in meshco`;
+  - `FGATE-OK meshco at 0x170000`;
+  - `WRITE-COMPLETED`, and esptool's lines, its erase range matching `fgate`'s.
+- **What `fgate` checks first:**
+  - every `rgate` check (this device, security off, `E` still matches the flash, `P1` bound and unchanged);
+  - `FW` copied read-only into `E` as `slot-artifact.bin`;
+  - on files, `cardlab slot plan` checks that `meshco` is exactly the stated `ota_0` partition, that the copy is one valid ESP32-S3 app image with digest `FWSHA`, and that the sectors the write erases lie inside `meshco`, clear of the bootloader, the table and every other partition;
+  - after the device checks, the plan, the copy and `E`'s read must be unchanged, and the plan is proven again.
+  
+  The write is the checked copy, never `$FW`.
+- **Never add `--diff-with` or `--trust-flash-content`. Don't reset or boot before the post-deploy check.**
+- **Evidence:** `fgate`'s records (`slot-plan.json` and its digest, `slot-artifact.bin`, `slot-offset.txt`) stay in `E` (its `P`). The build folder's path, a copy of its `build-info.json` and `SHA256SUMS`, the checksum result and the write log stay in `W`.
+- **Run `fgate` and this block on `E` only until the write has run, never afterwards**, not even the agent's gate-only run. A new run first sets aside the write's records (into `$E/gate-history/`) and then refuses at `verify-flash`. It writes nothing more, but `fcheck` can then no longer check the write (`holds no passed fgate run`); see [If something goes wrong](#if-something-goes-wrong).
+
+**Post-deploy verification (read-only, before any boot, without a reset):**
+
+```sh
+umask 077 && D="$BK/$(date +%Y%m%d-%H%M%S)-stage8e3-postdeploy" &&
+P="$E" && FW="$P/slot-artifact.bin" && FWSHA="$(jq -r .artifact.sha256 "$P/slot-plan.json")" && [ -n "$FWSHA" ] && [ "$FWSHA" != null ] &&
+SLOT=meshco && SLOTSUB=ota_0 && SLOTOFF=0x170000 && SLOTSIZE=0x170000 &&
+mkdir -m 700 "$D" && macrec "$D/mac.txt" && cmp -s "$P1/mac.txt" "$D/mac.txt" && security_ok "$D/security.txt" && esp read-flash 0 ALL "$D/flash-current.bin" && esp verify-flash 0x0 "$D/flash-current.bin" && fcheck "$D/flash-current.bin" && cardlab image verify "$D/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem erased > "$D/verify.json" && cardlab image compare-unallocated "$E/flash-current.bin" "$D/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$D/unallocated.json" && echo "$D" && echo DEPLOY-OK | tee "$D/deploy-ok.txt"
+```
+
+- *Expect:*
+  - `Verification successful (digest matched)`;
+  - `FCHECK-OK meshco holds the artifact; every other byte is unchanged`;
+  - `verify` and `compare-unallocated` ending with `passed`;
+  - the folder path;
+  - `DEPLOY-OK`.
+- That proves the slot holds exactly the checked copy, the rest of the erased sectors are `0xFF`, and every other byte equals `E`, including the erased free tail. `DEPLOY-OK` also goes into `$D/deploy-ok.txt`, written only when every step before it passed.
+- `FW` and `FWSHA` here are `fgate`'s own records in `E`: the checked copy, and the digest its plan proved equal to the block's literal `FWSHA`. Nothing is typed again, so a typo can't look like a bad flash.
+- **`D` is the checkpoint before the identity transplant, and replaces `E` from here on.** Don't boot anything before 8f's write is verified.
+  - There is no default smoke boot of the deployed build before the transplant (owner decision 2026-12-04). S3 has already booted that exact binary on disposable data, and 8g is its first boot on this device.
+- **If `FCHECK-OK` is missing, don't boot.** Keep `E` and `D`, and report.
+  - First read `$E/slot-check.log`. A `usage:` line there means the check itself couldn't run, not that the flash is wrong; report it before anything else.
+  - Otherwise list the failing checks: `jq -r '.checks[] | select(.passed == false) | .name' "$E/slot-check.json"`.
+  - With approval, use the [emergency rollback](#emergency-rollback-write) to `P1`; the migration then restarts from 8c. A retry of 8e3 on a partly written slot isn't documented here.
+
+**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e3; the agent's read-only `pgate` passes first. Its safety read is 8e3's post-deploy read `D`, which matches the flash (`E` no longer does). The block stops before `pgate` unless `E` holds `posterase-ok.txt` and `D` holds `deploy-ok.txt`, the records that 8e2's erase and 8e3's deploy were verified:
+
+```sh
+umask 077 && RPHASE=migration &&
+B="$P1" && P="$D" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
+[ -s "$E/posterase-ok.txt" ] && [ -s "$P/deploy-ok.txt" ] &&
 W="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-write" && mkdir -m 700 "$W" &&
 pgate &&
 [ "$(cat "$P/part-offset.txt")" = "0x2e0000" ] &&
@@ -740,56 +877,65 @@ grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 
 **Source binding:** in the migration, `SRC` must be `$B/flash.bin`: the checksum-verified `P1` read whose `mac.txt` matches the connected device, **and the rollback image that the recovery session binds for phase `migration`** ([8a](#real-migration)'s binding). `BK` comes from the session setup; `RPHASE` is set literally on the block's first line.
 - **Before the device is touched,** `pgate` makes `rgate`'s session check: the session is valid, for phase `migration`, and binds exactly `P1` (folder and image, by file identity) **as a standalone image**, this device, and `P1`'s SHA-256; and `SRCPART` is `spiffs`, the standalone layout's node-data partition. A missing session, another phase, `P0` (or any other backup of this device), a Launcher-layout binding, another source partition, or a `P1` changed since binding stops the block; nothing is written.
-- **During and after the device checks,** the connected device's MAC must equal the session's (not only the backup's `mac.txt`), and at the end the recorded session (`session-now.json`) must be unchanged, `P1` still the bound file with the bound SHA-256, and `E` and the volume unchanged since before them.
+- **During and after the device checks,** the connected device's MAC must equal the session's (not only the backup's `mac.txt`), and at the end the recorded session (`session-now.json`) must be unchanged, `P1` still the bound file with the bound SHA-256, and `D` and the volume unchanged since before them.
 - No other device's backup, no other file, and no unbound backup can be written. There is no option to skip the session; another source needs its own approved `rbind`.
 
-**Evidence:** `pgate`'s records stay in `E` (its `P`), the write log in `W`. The agent's gate-only run and this run are both kept: the second moves the first's records into `E/gate-history/` ([owner-operated gated writes](#owner-operated-gated-writes)).
+**Evidence:** `pgate`'s records stay in `D` (its `P`), the write log in `W`. The agent's gate-only run and this run are both kept: the second moves the first's records into `D/gate-history/` ([owner-operated gated writes](#owner-operated-gated-writes)).
 
 Then the post-write verification (read-only, before any boot). The guest hasn't stored anything yet, so there is no `--guest-filesystem` or `--guest-sha256`. Replace `XXXXXXXX` with the **real** prefix:
 
 ```sh
 umask 077 && V="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-postwrite" &&
-mkdir -m 700 "$V" && esp verify-flash 0x2e0000 "$VOL" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cardlab image verify "$V/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$V/verify.json" && cardlab spiffs verify "$VOL" --against "$P1/flash.bin" --partition spiffs --expect-size 0x70000 > "$V/spiffs-verify.json" && python3 -I -c 'import sys; a, b, v = (open(p, "rb").read() for p in sys.argv[1:4]); s, e = 0x2E0000, 0x350000; sys.exit(0 if a[:s] == b[:s] and a[e:] == b[e:] and b[s:e] == v else 1)' "$E/flash-current.bin" "$V/flash-current.bin" "$VOL" && echo POSTWRITE-OK
+mkdir -m 700 "$V" && esp verify-flash 0x2e0000 "$VOL" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cardlab image verify "$V/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$V/verify.json" && cardlab spiffs verify "$VOL" --against "$P1/flash.bin" --partition spiffs --expect-size 0x70000 > "$V/spiffs-verify.json" && python3 -I -c 'import sys; a, b, v = (open(p, "rb").read() for p in sys.argv[1:4]); s, e = 0x2E0000, 0x350000; sys.exit(0 if a[:s] == b[:s] and a[e:] == b[e:] and b[s:e] == v else 1)' "$D/flash-current.bin" "$V/flash-current.bin" "$VOL" && cardlab image compare-unallocated "$D/flash-current.bin" "$V/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$V/unallocated.json" && echo POSTWRITE-OK
 ```
 
-- *Expect:* two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, and `POSTWRITE-OK`: `mcdata` holds exactly the volume made from `P1`, its identity file is byte-identical to `P1`'s, and nothing outside it changed since `E`.
+- *Expect:* two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, `compare-unallocated` ending with `passed`, and `POSTWRITE-OK`: `mcdata` holds exactly the volume made from `P1`, its identity file is byte-identical to `P1`'s, and nothing outside it changed since `D` (the deployed build in `meshco` and the erased free tail included).
 - On any failure, don't boot; report the failing check names (`jq -r '.checks[] | select(.passed == false) | .name' "$V/verify.json"`). A `FAIL identity_matches_source: …` detail names only labels, counts and sizes.
 
 **8g. Check the identity without radio, then take a read.**
-- Power-cycle (Cap removed), press **Enter** at Launcher's start screen (otherwise it starts the selected app, Bit Pirate), then MeshCore's tile → **Launch**. *Expect:* the **real** My ID, the inbox, and no onboarding. Power off.
+- Power-cycle (Cap removed), press **Enter** at Launcher's start screen (otherwise it starts the selected app, Bit Pirate), then MeshCore's tile → **Launch**. *Expect:* the **real** My ID, the inbox, and no onboarding, on the deployed build: its Settings → Firmware screen shows that build's lab version (only the on-device version carries it; the phone app keeps showing the release's) [HW]. Power off.
 - Then, in download mode, a checkpoint read with roles:
 
   ```sh
   umask 077 && PORT=/dev/cu.usbmodemXXXX && R3="$BK/$(date +%Y%m%d-%H%M%S)-migrated" &&
-  mkdir -m 700 "$R3" && echo "$R3" && macrec "$R3/mac.txt" && cmp -s "$P1/mac.txt" "$R3/mac.txt" && security_ok "$R3/security.txt" && esp read-flash 0 ALL "$R3/flash-current.bin" && esp verify-flash 0x0 "$R3/flash-current.bin" && cardlab image verify "$R3/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$R3/verify.json" && echo CHECKPOINT-OK
+  mkdir -m 700 "$R3" && echo "$R3" && macrec "$R3/mac.txt" && cmp -s "$P1/mac.txt" "$R3/mac.txt" && security_ok "$R3/security.txt" && esp read-flash 0 ALL "$R3/flash-current.bin" && esp verify-flash 0x0 "$R3/flash-current.bin" && cardlab image verify "$R3/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$R3/verify.json" && cardlab image compare-unallocated "$V/flash-current.bin" "$R3/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$R3/unallocated.json" && echo CHECKPOINT-OK
   jq -r '.checks[] | select(.passed == false) | .name' "$R3/verify.json"
   ```
 
-- **Replace `XXXXXXXX`** with the real My ID prefix. *Expect:* `PASS identity_matches_source`, `CHECKPOINT-OK`, and no names from the last command. `R3` is the verified post-migration state and the baseline for 8h.
+- **Replace `XXXXXXXX`** with the real My ID prefix. *Expect:* `PASS identity_matches_source`, `compare-unallocated` (against 8f's post-write read `V`) ending with `passed`, `CHECKPOINT-OK`, and no names from the last command. `R3` is the verified post-migration state and the baseline for 8h.
 - **The full-image rollback image stays `P1`**, bound for `migration` (8a). `R3` could be an `rgate` image only once bound with its Launcher context (`--resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem …`) after a `SHA256SUMS` listing its image is recorded with it; this guide doesn't do that, so `P1` stays bound until the owner decides to rebind (8j).
 
 **8h. Save, switch and reload guest data (Cap removed).** The guest's first storage use beside the real identity, as in Stage 4 steps 4–8. Each read is a [checkpoint read](#checkpoint-read-read-only) with the real prefix and `--identity-source "$P1/flash.bin" --identity-source-partition spiffs`. Each `compare` passes the roles and the app launched last ([comparing reads](#checkpoint-read-read-only)); the labels are the ones the table listing shows (`meshco` and `bitpir` in the rehearsal). A wrong label fails closed.
 1. **Save:** power on, press Enter, Bit Pirate's tile → Launch, and **save a disposable profile** (no real Wi-Fi or other credentials). This formats its own LittleFS `spiffs`. Note the profile's name. Power off.
 2. **Saved-guest read:** add `--guest spiffs --guest-size 0x70000 --guest-filesystem littlefs`.
-   - *Expect:* `PASS identity_matches_source` and `CHECKPOINT-OK`. Record its guest digest (`jq -r .guest.sha256 "$C/verify.json"`) and keep its folder as `S` (`S="$C"`).
+   - *Expect:* `PASS identity_matches_source` and `CHECKPOINT-OK`. Record its guest digest (`jq -r .guest.sha256 "$C/verify.json"`): it is the **guest digest reference**, taken right after the last intentional guest storage operation (step 1's save; R59.4). Every later Stage 8 checkpoint passes it as `--guest-sha256`. Keep the folder as `S` (`S="$C"`).
    - Compare it with `R3`. Bit Pirate was launched last, and `R3`'s guest held no filesystem yet, so no `--guest-filesystem`:
 
      ```sh
-     umask 077 && cardlab image compare "$R3/flash-current.bin" "$S/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-boot-b bitpir > "$S/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:spiffs", "partition:otadata", "partition:nvs", "partition:coredump"] == []' "$S/compare.json" > /dev/null && echo COMPARE-OK
+     umask 077 && cardlab image compare "$R3/flash-current.bin" "$S/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --expect-boot-b bitpir > "$S/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:spiffs", "partition:otadata", "partition:nvs", "partition:coredump"] == []' "$S/compare.json" > /dev/null && echo COMPARE-OK && cardlab image compare-unallocated "$R3/flash-current.bin" "$S/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$S/unallocated.json" && echo UNALLOCATED-OK
      ```
 
-   - *Expect:* `PASS b_boots_expected_app`, `passed` and `COMPARE-OK`. Its `DIFF` lines may name only the guest's `spiffs`, `otadata`, NVS bookkeeping and, if Bit Pirate crashed, `coredump`; the `jq` allow-list enforces that. **If `partition:mcdata` appears or `COMPARE-OK` is missing, something besides the guest's data changed while only the guest ran: don't boot MeshCore; stop and report** (`jq -r '.checks[] | select(.passed == false) | .name' "$S/compare.json"`).
+   - *Expect:* `PASS b_boots_expected_app`, `passed`, `COMPARE-OK` and `UNALLOCATED-OK`. Step 1's save is the one place Stage 8 accepts a guest change, at its own checkpoint boundary. Its `DIFF` lines may name only the guest's `spiffs`, `otadata`, NVS bookkeeping and, if Bit Pirate crashed, `coredump`; the `jq` allow-list enforces that. **If `partition:mcdata` appears or `COMPARE-OK` is missing, something besides the guest's data changed while only the guest ran: don't boot MeshCore; stop and report** (`jq -r '.checks[] | select(.passed == false) | .name' "$S/compare.json"`).
 3. **Switch** MeshCore → Bit Pirate → MeshCore three times, as in Stage 4 step 6: in Bit Pirate, stop at its first screen. *Expect:* the real My ID every time, with no onboarding. Power off.
 4. **Post-switch read:** add `--guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --guest-sha256 GUESTDIGEST` (step 2's digest).
    - *Expect:* `PASS identity_matches_source` and `CHECKPOINT-OK`: the identity and the guest's saved bytes both survived the switches. If only `guest_unchanged` fails, follow Stage 5's rule. Keep its folder as `T` (`T="$C"`).
    - Compare it with `S`. MeshCore was launched last:
 
      ```sh
-     umask 077 && cardlab image compare "$S/flash-current.bin" "$T/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$T/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:otadata", "partition:nvs", "partition:coredump"] == []' "$T/compare.json" > /dev/null && echo COMPARE-OK
+     umask 077 && cardlab image compare "$S/flash-current.bin" "$T/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$T/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:otadata", "partition:nvs", "partition:coredump"] == []' "$T/compare.json" > /dev/null && echo COMPARE-OK && cardlab image compare-unallocated "$S/flash-current.bin" "$T/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$T/unallocated.json" && echo UNALLOCATED-OK
      ```
 
-   - *Expect:* `PASS b_boots_expected_app` and `COMPARE-OK`: `otadata` and NVS bookkeeping only (`coredump` only if Bit Pirate crashed). Without the radio MeshCore has nothing new to store; **if `mcdata` or the guest's `spiffs` differs, the allow-list fails: stop and report** (as in 6f).
+   - *Expect:* `PASS b_boots_expected_app`, `COMPARE-OK` and `UNALLOCATED-OK`: `otadata` and NVS bookkeeping only (`coredump` only if Bit Pirate crashed). Without the radio MeshCore has nothing new to store; **if `mcdata` or the guest's `spiffs` differs, the allow-list fails: stop and report** (as in 6f).
 5. **Reload:** boot Bit Pirate and load the saved profile. *Expect:* it is listed and loads [HW]: the app can still read what the bytes preserve. If it is missing or won't load, power off and report; don't save a new one. If Bit Pirate crashes (attempt 2 recorded a core dump here), note it. Power off.
+6. **Post-reload read:** add `--guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --guest-sha256 GUESTDIGEST` (step 2's digest). Keep its folder as `U` (`U="$C"`).
+   - *Expect:* `PASS identity_matches_source` and `CHECKPOINT-OK`. Loading a profile is not an intentional storage operation, so the guest must be byte-identical. **If `guest_unchanged` fails, stop and report it as a finding**, and keep both reads (R59.4).
+   - Compare it with `T`. Bit Pirate was launched last:
+
+     ```sh
+     umask 077 && cardlab image compare "$T/flash-current.bin" "$U/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b bitpir > "$U/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:otadata", "partition:nvs", "partition:coredump"] == []' "$U/compare.json" > /dev/null && echo COMPARE-OK && cardlab image compare-unallocated "$T/flash-current.bin" "$U/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$U/unallocated.json" && echo UNALLOCATED-OK
+     ```
+
+   - *Expect:* `PASS b_boots_expected_app`, `COMPARE-OK` and `UNALLOCATED-OK`: `otadata`, NVS bookkeeping and, if Bit Pirate crashed, `coredump`. `mcdata` and the guest are unchanged.
 
 **8i. Prove it on the mesh.**
 - **Prepare the radio:** unpowered, attach the Cap with an antenna; power on, press Enter, launch MeshCore; confirm 902–928 MHz.
@@ -800,27 +946,28 @@ mkdir -m 700 "$V" && esp verify-flash 0x2e0000 "$VOL" && esp read-flash 0 ALL "$
 
 ```sh
 umask 077 && PORT=/dev/cu.usbmodemXXXX && R4="$BK/$(date +%Y%m%d-%H%M%S)-migrated-final" &&
-mkdir -m 700 "$R4" && echo "$R4" && macrec "$R4/mac.txt" && cmp -s "$P1/mac.txt" "$R4/mac.txt" && security_ok "$R4/security.txt" && esp read-flash 0 ALL "$R4/flash-current.bin" && esp verify-flash 0x0 "$R4/flash-current.bin" && cardlab image verify "$R4/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$R4/verify.json" && (cd "$R4" && shasum -a 256 flash-current.bin verify.json > SHA256SUMS) && chmod 400 "$R4/flash-current.bin" && echo CHECKPOINT-OK
+mkdir -m 700 "$R4" && echo "$R4" && macrec "$R4/mac.txt" && cmp -s "$P1/mac.txt" "$R4/mac.txt" && security_ok "$R4/security.txt" && esp read-flash 0 ALL "$R4/flash-current.bin" && esp verify-flash 0x0 "$R4/flash-current.bin" && cardlab image verify "$R4/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --guest-sha256 GUESTDIGEST --expect-pubkey-prefix XXXXXXXX --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$R4/verify.json" && (cd "$R4" && shasum -a 256 flash-current.bin verify.json > SHA256SUMS) && chmod 400 "$R4/flash-current.bin" && echo CHECKPOINT-OK
 jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 ```
 
-- **Replace `XXXXXXXX`** with the real My ID prefix. *Expect:* `PASS identity_matches_source`, `CHECKPOINT-OK`, and no names from the last command.
-- Compare `jq -r .guest.sha256 "$R4/verify.json"` with 8h's digest and note the result: loading the profile may legitimately write (as in 6a).
-- **Compare it with 8h step 4's read (`T`).** MeshCore was launched last (8i):
+- **Replace `XXXXXXXX`** with the real My ID prefix, and **`GUESTDIGEST`** with 8h step 2's digest. *Expect:* `PASS identity_matches_source`, `PASS guest_unchanged`, `CHECKPOINT-OK`, and no names from the last command.
+- The guest must be byte-identical across 8i's radio and Bluetooth activity (R59.4). If `guest_unchanged` fails, stop and report it as a finding.
+- **Compare it with 8h step 6's read (`U`).** MeshCore was launched last (8i):
 
   ```sh
-  umask 077 && cardlab image compare "$T/flash-current.bin" "$R4/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$R4/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:coredump", "partition:spiffs"] == []' "$R4/compare.json" > /dev/null && echo COMPARE-OK
+  umask 077 && cardlab image compare "$U/flash-current.bin" "$R4/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$R4/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:coredump"] == []' "$R4/compare.json" > /dev/null && echo COMPARE-OK && cardlab image compare-unallocated "$U/flash-current.bin" "$R4/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$R4/unallocated.json" && echo UNALLOCATED-OK
   ```
 
-  - *Expect:* `PASS b_boots_expected_app` and `COMPARE-OK`: bootloader, table and apps unchanged, the identity identical, the guest's LittleFS kept.
-  - Then account for every `DIFF`: `mcdata` (the checklist's messages, contacts auto-added from adverts, and their `/bl/…` blobs), `otadata`, NVS (including the new bond), `coredump` if Bit Pirate crashed, and the guest's `spiffs` if the reload wrote. Anything else, or no `COMPARE-OK`: stop and report.
+  - *Expect:* `PASS b_boots_expected_app`, `COMPARE-OK` and `UNALLOCATED-OK`: bootloader, table and apps unchanged, the identity identical, the guest unchanged, the free tail still erased.
+  - Then account for every `DIFF`: `mcdata` (the checklist's messages, contacts auto-added from adverts, and their `/bl/…` blobs), `otadata`, NVS (including the new bond), and `coredump` if Bit Pirate crashed. The guest's `spiffs` is not in the allow-list. Anything else, or no `COMPARE-OK` or `UNALLOCATED-OK`: stop and report.
 - **`R4` is the verified record of the accepted migrated state.** `P1` stays bound as the full-image rollback image. `R4` holds a `SHA256SUMS` listing its image and a `mac.txt`, so the owner may later bind it instead, as its own approved decision: `rbind --phase PHASE --replaces migration --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs` with `B` set to `R4` and `IMG` to its `flash-current.bin`. The [emergency rollback](#emergency-rollback-write) block expects a `flash.bin` and refuses `R4`'s folder, so it needs a guide revision before such a binding is relied on.
 
 ## Acceptance
 
 - The real identity is intact after the migration (8g: My ID on screen, `R3` with the real prefix) and after the guest's save, three switches and reload (8h step 4's read; 8i on the mesh). Every checkpoint from 8f on passes `identity_matches_source`: the identity file is byte-identical to `P1`'s.
-- **The guest's data persists:** it saves a profile (8h step 1), its saved bytes are unchanged after three switches (8h step 4, `--guest-sha256`), and the app loads the profile again (8h step 5) [HW].
-- The reclaimed flash was erased before the guest's first storage use (once, or repeated after an interrupted erase), and verified: the range all `0xFF`, every other byte unchanged (8e2, `ECHECK-OK`).
+- **The deployed resident is the exact build that passed S3:** 8e3 wrote that build's checked copy, from a folder whose provenance says `"deployment_candidate": true`, and `fcheck` proved the slot holds exactly it (`FCHECK-OK`, `DEPLOY-OK`) before the identity transplant.
+- **The guest's data persists:** it saves a profile (8h step 1), and its saved bytes are unchanged after three switches (8h step 4), after the reload (8h step 6) and after 8i's radio and Bluetooth use (8j), all with `--guest-sha256`. The app loads the profile again (8h step 5) [HW].
+- The reclaimed flash was erased before the guest's first storage use (once, or repeated after an interrupted erase or a restart from 8c), and verified: the range all `0xFF`, every other byte unchanged (8e2, `ECHECK-OK`). Every later checkpoint's `compare-unallocated` passed with `--expect-erased 0x730000:0xd0000`: the free tail stayed erased, and nothing else outside the partitions changed.
 - The guest's first storage use left `mcdata` unchanged (8h step 2).
 - With MeshCore as a Launcher resident, the runbook's verification checklist passes on the mesh, and Bluetooth connects and synchronises with the Cap fitted (8i).
 - **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests, with every difference accounted for and its checksums recorded.
@@ -837,8 +984,14 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | `rgate` says the recovery session binds another source or phase, or is missing or invalid | Nothing was written: it stopped before its device checks. Compare the binding (`jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"`) with the block's `B`/`RB` and `RPHASE`, and fix the block. Rebind only with approval ([recovery session](#recovery-session)) |
 | `egate` prints no `EGATE-OK` | Nothing was erased. Read the reason it names (and `$R2/erase-plan.json`); don't change the range by hand |
 | `echeck` prints no `ECHECK-OK` | Don't boot. Keep both reads. If only `range_0_erased` fails, set `R2="$E"` and repeat 8e2 with a new approval. If anything outside the range changed, use the [emergency rollback](#emergency-rollback-write) to `P1`, with approval |
-| `echeck` says `$R2 holds no passed egate run` after the erase | `egate` was run on `R2` again after the erase and set its recorded range aside. Nothing more was erased. Don't move files back by hand; check the erase read-only instead: `cardlab region verify-erase "$P1/flash.bin" "$R2/flash-current.bin" "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-app bitpir --guest-artifact "$FW/bit-pirate-v1.8/bit_pirate_18_cardputer-adv.bin" --guest-artifact-sha256 822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` must end with `passed`. Then report before 8f (8f needs `posterase-ok.txt`, which this path doesn't write) |
-| 8f stops before `pgate` with no message | `E` holds no `posterase-ok.txt`: 8e2's post-erase verification didn't pass, or `E` isn't its folder. Nothing was written. Use the folder 8e2's post-erase block printed above `POSTERASE-OK` |
+| `echeck` says `$R2 holds no passed egate run` after the erase | `egate` was run on `R2` again after the erase and set its recorded range aside. Nothing more was erased. Don't move files back by hand; check the erase read-only instead: `cardlab region verify-erase "$P1/flash.bin" "$R2/flash-current.bin" "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-app bitpir --guest-artifact "$FWCACHE/bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin" --guest-artifact-sha256 822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` must end with `passed`. Then report before 8f (8f needs `posterase-ok.txt`, which this path doesn't write) |
+| 8f stops before `pgate` with no message | `E` holds no `posterase-ok.txt` or `D` no `deploy-ok.txt`: 8e2's post-erase or 8e3's post-deploy verification didn't pass, or the variable isn't that block's folder. Nothing was written. Use the folders those blocks printed above `POSTERASE-OK` and `DEPLOY-OK` |
+| 8e3 prints no `DEPLOYMENT-CANDIDATE-OK` | Nothing was written. `E` holds no `posterase-ok.txt`, or `BUILD` or `FWSHA` is unedited or wrong, the build folder's `SHA256SUMS` doesn't verify, or its `build-info.json` isn't a recipe build with `"deployment_candidate": true` and that `firmware.bin` digest. Write only the build S3 validated; don't edit its provenance |
+| 8e3 prints no `FGATE-OK` | Nothing was written. Read the reason it names (and `$E/slot-plan.json`): a wrong slot, an artifact that isn't the planned one, `E` no longer matching the flash, or a session refusal |
+| `fcheck` prints no `FCHECK-OK` | Don't boot. Keep `E` and `D`. A `usage:` line in `$E/slot-check.log` means the check couldn't run (report it); otherwise report the failing checks (`$E/slot-check.json`). With approval, the [emergency rollback](#emergency-rollback-write) to `P1`; the migration restarts from 8c |
+| `fcheck` says `$E holds no passed fgate run` after the write | `fgate` was run on `E` again after the write and set its records aside into `$E/gate-history/`. Nothing more was written. Don't move files back by hand and don't roll back by default. Check the write read-only instead, with the set-aside copy: `cardlab slot verify-write "$E/flash-current.bin" "$D/flash-current.bin" --label meshco --subtype ota_0 --offset 0x170000 --size 0x170000 --artifact "$E/gate-history/FOLDER/slot-artifact.bin" --artifact-sha256 FWSHA`, with `FOLDER` the history folder holding that run's `slot-offset.txt` and `FWSHA` the block's digest. It must end with `passed`. Then report; 8f needs `deploy-ok.txt`, which this path doesn't write, so how to continue is the owner's decision |
+| `compare-unallocated` doesn't pass | Something wrote outside every partition, or the erased free tail isn't `0xFF` any more. Nothing was written by the check. Stop, keep both reads and report |
+| A checkpoint fails `guest_unchanged` after the guest's save | The guest's bytes changed after its last intentional save (a reload, a switch, or MeshCore's radio or Bluetooth activity). Stop, keep both reads and report it as a finding; don't add `partition:spiffs` to an allow-list |
 | A gate prints `…; nothing was written` about `gate-history` | An earlier run's records couldn't be moved aside (for example a file named `gate-history` in the folder). Nothing was written; fix the folder and run the gate again |
 | MeshCore shows onboarding after a write | **Don't complete it.** Power off. With approval, the [emergency rollback](#emergency-rollback-write) to `P0` (`RPHASE=rehearsal`) or `P1` (`RPHASE=migration`) |
 | MeshCore shows onboarding after a guest was installed or used | **Don't complete it.** Power off and take a checkpoint read into a new directory, as evidence. The guest probably shares MeshCore's partition (rehearsal attempt 1). A rollback needs approval |
