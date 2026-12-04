@@ -314,6 +314,25 @@ def test_duplicate_entries_and_digests_are_rejected(
     assert "pinned by more than one entry" in err
 
 
+@pytest.mark.parametrize("asset", ["guest.bin", "other.bin"])
+def test_entries_sharing_an_sd_directory_on_fat_are_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], asset: str
+) -> None:
+    """R46.2: two distinct entries, but one directory on the case-insensitive FAT card.
+
+    With the same asset they are one file there; with different assets, one version directory.
+    """
+    upper = entry("guest", merged_blob(app=app_blob(0x222)), version="V1.0", sd=False)
+    upper["source"] |= {"asset": asset, "url": f"https://example.invalid/V1.0/{asset}"}
+    path = setup(tmp_path, [bit_pirate_like(), upper])
+    code, report, err = run(capsys, "fw", "list", "--manifest", str(path))
+    assert (code, report) == (2, {})
+    assert "guest@V1.0 and guest@v1.0 share one SD directory (/firmware/guest/v1.0/)" in err
+    code, _, err = run(capsys, "sd", "status", str(tmp_path), "--manifest", str(path))
+    assert code == 2
+    assert "share one SD directory" in err
+
+
 def test_unparseable_or_missing_manifest_is_a_usage_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

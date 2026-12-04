@@ -153,9 +153,14 @@ class Firmware:
         return f"{self.id}@{self.version}"
 
     @property
+    def sd_directory(self) -> str:
+        """Its directory in the SD card's firmware library, relative to the card's root."""
+        return f"firmware/{self.id}/{self.version}"
+
+    @property
     def sd_path(self) -> str:
         """Where the firmware library keeps it on the SD card, relative to the card's root."""
-        return f"firmware/{self.id}/{self.version}/{self.source.asset}"
+        return f"{self.sd_directory}/{self.source.asset}"
 
 
 @dataclass(frozen=True)
@@ -576,6 +581,18 @@ def load(path: Path) -> Manifest:
     digests = [f.source.sha256 for f in firmware if f.source.sha256]
     for digest in sorted({d for d in digests if digests.count(d) > 1}):
         problems.append(f"sha256 {digest[:12]}... is pinned by more than one entry")
+    # The SD card is FAT, where names differing only in case are one name: two entries (say
+    # versions v1.0 and V1.0) must not share a /firmware/<id>/<version>/ directory there.
+    directories: dict[str, set[str]] = {}
+    for f in firmware:
+        if f.id and f.version:
+            directories.setdefault(f.sd_directory.casefold(), set()).add(f.key)
+    for directory, sharing in sorted(directories.items()):
+        if len(sharing) > 1:
+            problems.append(
+                f"{' and '.join(sorted(sharing))} share one SD directory (/{directory}/) on the "
+                "case-insensitive FAT card"
+            )
     if layout is not None:
         for role, ident in (("launcher", layout.launcher), ("resident", layout.resident)):
             if ident and sum(1 for f in firmware if f.id == ident) != 1:

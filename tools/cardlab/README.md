@@ -215,6 +215,7 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 - `class`, `validation` or `conditions` on the launcher or the resident;
 - `sd = true` on a guest outside the daily-use library, or on Launcher;
 - duplicate `id@version` entries or digests;
+- two entries that would share a `/firmware/<id>/<version>/` directory on the case-insensitive FAT card, such as versions `v1.0` and `V1.0`;
 - an install data partition with `size = "use-remaining"` and subtype `fat` (Launcher sizes FAT partitions itself; only SPIFFS and LittleFS can take the remaining space);
 - a resident layout with overlaps or misalignment, or whose `resident_data` isn't one data/spiffs partition.
 
