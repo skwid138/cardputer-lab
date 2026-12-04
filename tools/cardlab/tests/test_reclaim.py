@@ -953,7 +953,10 @@ def test_incomplete_damaged_or_hidden_tables_block_the_plan(
     entries = default_8mb_entries() if side == "source" else launcher_entries()
     end = 0x8000 + (len(entries) + 1) * 32
     hidden[end : end + 32] = table_bytes([Entry(1, 0x82, 0x7A0000, 0x10000, "hide")])[:32]
-    assert f"{side}_partition_table_ends_after_md5" in failed(plan_with(bytes(hidden)))
+    report = plan_with(bytes(hidden))
+    assert f"{side}_partition_table_valid" in failed(report)
+    details = {c["name"]: c["detail"] for c in report["checks"]}
+    assert "after the MD5 entry" in details[f"{side}_partition_table_valid"]
 
 
 def test_the_boundary_guards_refuse_a_computed_range_that_touches_retained_data(

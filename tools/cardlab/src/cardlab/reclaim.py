@@ -21,7 +21,8 @@ screen, the device untouched since the pre-erase read); the checks below only su
 ``plan`` passes only when:
 
 - both images are complete 8 MiB reads with valid partition tables (MD5 valid, Launcher's
-  layout rules, nothing hidden after the MD5 entry);
+  layout rules, nothing hidden after the MD5 entry: ``PartitionTable.valid``, cardlab's one
+  strict table validation);
 - the source is a standalone layout: exactly one SPIFFS-subtype partition, and otherwise only
   app partitions and ``nvs``, ``otadata``, ``phy`` and ``coredump`` (anything else would be
   neither reclaimed nor verified, so it fails closed);
@@ -73,18 +74,10 @@ from typing import Any
 
 from cardlab import launcher, slot
 from cardlab.image import _classify_guest
-from cardlab.partitions import (
-    TABLE_MAX_LENGTH,
-    TABLE_OFFSET,
-    Partition,
-    PartitionTable,
-    PartitionTableError,
-    parse_partition_table,
-)
+from cardlab.partitions import Partition, PartitionTable, PartitionTableError, flash_table
 
 FLASH_SIZE = slot.FLASH_SIZE
 SECTOR = slot.SECTOR
-_ENTRY_SIZE = 32
 _APP, _DATA, _SPIFFS = 0x00, 0x01, 0x82
 # Data partitions a Launcher layout keeps besides the resident and the guest: nvs, otadata
 # (ota), phy and coredump. They hold retained data and are never reclaimed.
@@ -129,25 +122,15 @@ def _hex(value: int) -> str:
 
 
 def _table(image: bytes, side: str, checks: list[_Check]) -> PartitionTable | None:
-    """Parse one image's table and add its checks; None if it cannot be read at all."""
+    """Parse one image's table with cardlab's one strict validation (``PartitionTable.valid``:
+    MD5, Launcher's layout rules, nothing after the MD5 entry) and add its checks; None if it
+    cannot be read at all."""
     try:
-        table = parse_partition_table(
-            image[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH], flash_size=len(image)
-        )
+        table = flash_table(image)
     except PartitionTableError as error:
         checks.append(_Check(f"{side}_partition_table_readable", False, str(error)))
         return None
-    checks.append(
-        _Check(
-            f"{side}_partition_table_valid",
-            table.md5_valid is True and not table.problems,
-            "; ".join(table.problems),
-        )
-    )
-    # As in slot.plan: ESP-IDF reads on past the MD5 entry, cardlab's parser doesn't.
-    table_end = TABLE_OFFSET + (len(table.partitions) + 1) * _ENTRY_SIZE
-    rest = image[table_end : TABLE_OFFSET + TABLE_MAX_LENGTH]
-    checks.append(_Check(f"{side}_partition_table_ends_after_md5", rest == b"\xff" * len(rest)))
+    checks.append(_Check(f"{side}_partition_table_valid", table.valid, "; ".join(table.problems)))
     return table
 
 
@@ -162,7 +145,7 @@ def _partition(p: Partition) -> dict[str, Any]:
 
 
 def _unique(table: PartitionTable, label: str, role: str, checks: list[_Check]) -> Partition | None:
-    matches = [p for p in table.partitions if p.label == label]
+    matches = table.labelled(label)
     checks.append(_Check(f"{role}_unique", len(matches) == 1, f"{len(matches)} with label {label}"))
     return matches[0] if len(matches) == 1 else None
 
