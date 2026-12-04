@@ -2,8 +2,9 @@
 part of ``egate`` and ``echeck``.
 
 Everything here works on files: the source image (the verified standalone rollback image,
-``P1``), a verified pre-erase full read of the destination (Launcher) layout, and a post-erase
-read. Nothing talks to a device.
+``P1``), a verified pre-erase full read of the destination (Launcher) layout, the pinned
+firmware file Launcher installed as the guest app, and a post-erase read. Nothing talks to a
+device.
 
 **Reclaimed** bytes are bytes that the source layout kept in one of its data partitions
 (MeshCore's node data in ``spiffs``, the core dump) and that the destination layout gives to
@@ -11,42 +12,54 @@ the guest's new data partition or leaves unallocated. Launcher erases neither: i
 erase a new data partition it has nothing to copy into, nor free space. So they keep what the
 source left there; in the rehearsal, block headers of MeshCore's old SPIFFS volume.
 
+Every check reads the flash as it is now (observable state). None of them can show what
+happened to it in between: a sector erased and programmed again can look exactly like one
+that was never touched. **That the guest has not used its storage since its install is a
+prerequisite the controlled procedure establishes** (the guest powered off at its first
+screen, the device untouched since the pre-erase read); the checks below only support it.
+
 ``plan`` passes only when:
 
 - both images are complete 8 MiB reads with valid partition tables (MD5 valid, Launcher's
   layout rules, nothing hidden after the MD5 entry);
 - the source is a standalone layout: exactly one SPIFFS-subtype partition;
 - the destination holds exactly one resident (data/spiffs, the stated label and size, the
-  first and lowest-offset SPIFFS entry, as MeshCore mounts it) and one guest (data/spiffs,
-  the stated label and size, above the resident), and otherwise only app partitions and the
-  system data partitions ``nvs``, ``otadata``, ``phy`` and ``coredump``. Anything else is a
-  layout this plan was not made for (fails closed);
-- the guest holds no filesystem yet (``erased`` or ``unformatted``, by signature): an erase
-  after the guest's first storage use would destroy the guest's data;
+  first and lowest-offset SPIFFS entry, as MeshCore mounts it) and one guest data partition
+  (data/spiffs, the stated label and size, above the resident), and otherwise only app
+  partitions and the system data partitions ``nvs``, ``otadata``, ``phy`` and ``coredump``.
+  Anything else is a layout this plan was not made for (fails closed);
+- the guest data partition shows no filesystem signature (``erased`` or ``unformatted``),
+  which supports, but cannot prove, that the guest has not used it yet;
 - there is at least one reclaimed range, and every range is 4 KiB aligned and touches neither
   the bootloader and partition-table area nor any destination partition other than the guest
-  (``slot.conflicts``, the same rule as an app-slot write);
-- every sector in the ranges still holds the source's bytes, or the source's bytes partly or
-  wholly erased (every bit set in the source is still set: an erase only sets bits). So
-  nothing has been written there since the source was read, and the erase can only remove
-  bytes the source image keeps. Anything else, such as a guest that stored data in a way
-  the signatures miss, fails.
-
-Stretches of the source's SPIFFS partition that the destination gives to partitions other
-than the guest are never erased here (they are app slots or retained data). The report lists
-their block roles too (``retained_residual``), and the plan fails if any of them still holds
-the source volume's data, index or deleted pages: Launcher 3.0.0 erases only the sectors an
-install writes (``writeRawFlashBytes``, ``src/idf/idf_update.cpp`` at ``4b06de6``), so an app
-smaller than its slot would leave the old node data in the slot's tail. Blocks with nothing
-but SPIFFS headers are reported, not refused.
+  data partition (``slot.conflicts``, the same rule as an app-slot write);
+- every sector in the ranges is consistent with the source's bytes, partly or wholly erased:
+  every bit set in the source is still set (programming only clears bits, an erase only sets
+  them). Bytes written there in a way the signatures miss usually fail here. It is a check
+  of observable state, not of history: a sector erased and programmed again only with bits
+  the source had clear (or with the source's own bytes) passes;
+- **the source data the destination keeps is positively verified** (the supported model):
+  every stretch of a source data partition that a destination partition other than the
+  guest data partition keeps lies in the stated guest app partition, except the source's
+  own ``nvs``, ``otadata`` and ``phy`` partitions kept in place as the same partition; that
+  guest app partition starts with exactly the app Launcher 3.0.0 installs from the pinned
+  artifact (``launcher.install_plan``: the app of a merged image, or the measured app-only
+  image; the artifact checked as ``slot.plan`` checks one); and every byte of those kept
+  stretches past the app's end is 0xFF. Launcher erases the 4 KiB sectors an install
+  writes, and only those (``writeRawFlashBytes``, ``src/idf/idf_update.cpp`` at
+  ``4b06de6``), so the rest of the app's last sector is erased padding, and a slot tail
+  past it keeps whatever was there before: if that is source data, the plan refuses. This
+  replaces recognising residual filesystem fragments, which misses blocks whose SPIFFS
+  magic is damaged.
 
 ``verify_erase`` recomputes that plan and compares a post-erase read with the pre-erase read:
-every planned range is 0xFF, and every byte outside the ranges is unchanged.
+every planned range is 0xFF, and every byte outside the ranges equals the pre-erase read.
 
-Reports hold addresses, lengths, partition labels and block roles (erased, a block of the
-source's SPIFFS volume with its page counts, or other non-erased bytes), never contents.
-This removes stale data from reclaimed flash once. It is not isolation between firmware: any
-firmware can still read, erase or format any partition.
+Reports hold addresses, lengths, partition labels, digests and block roles in the ranges
+(erased, a block of the source's SPIFFS volume with its page counts, or other non-erased
+bytes), never contents. This removes stale data from reclaimed flash once. It does not
+detect arbitrary deleted data, and it is not isolation between firmware: any firmware can
+still read, erase or format any partition.
 """
 
 import hashlib
@@ -54,7 +67,7 @@ import struct
 from dataclasses import dataclass
 from typing import Any
 
-from cardlab import slot
+from cardlab import launcher, slot
 from cardlab.image import _classify_guest
 from cardlab.partitions import (
     TABLE_MAX_LENGTH,
@@ -72,6 +85,9 @@ _APP, _DATA, _SPIFFS = 0x00, 0x01, 0x82
 # Data partitions a Launcher layout keeps besides the resident and the guest: nvs, otadata
 # (ota), phy and coredump. They hold retained data and are never reclaimed.
 _SYSTEM_DATA_SUBTYPES = {0x00, 0x01, 0x02, 0x03}
+# Source data partitions the destination may keep in place as the very same partition (same
+# type, subtype, offset and size): otadata (ota), phy and nvs. Not the core dump.
+_KEPT_IN_PLACE_SUBTYPES = {0x00, 0x01, 0x02}
 _GUEST_STATES_BEFORE_USE = ("erased", "unformatted")
 # SPIFFS geometry as cardlab's reader uses it (spiffs.py): one lookup page per 4 KiB block,
 # u16 object ids (0xFFFF free, 0x0000 deleted, top bit set for index pages), and the block
@@ -89,6 +105,8 @@ class RegionRequest:
     resident_size: int
     guest: str
     guest_size: int
+    guest_app: str  # the guest's app partition, which keeps source data (bitpir)
+    guest_artifact_sha256: str  # the pinned firmware file Launcher installed into it
 
 
 @dataclass(frozen=True)
@@ -171,25 +189,64 @@ def _pieces(
     return sorted(pieces, key=lambda piece: piece["start"])
 
 
-def _retained_stretches(
-    volume: Partition, guest: Partition, destination: PartitionTable
-) -> list[tuple[int, int, str]]:
-    """The stretches of the source's SPIFFS partition that destination partitions other than
-    the guest keep (and that are therefore never erased here)."""
+def _retained(
+    source: PartitionTable, guest: Partition, destination: PartitionTable
+) -> list[tuple[int, int, str, str]]:
+    """Each stretch of a source data partition that a destination partition other than the
+    guest data partition keeps (and that is therefore never erased here), in address order:
+    (start, end, source label, destination label). The source's own nvs, otadata and phy
+    partitions kept in place as the very same partition are left out."""
     stretches = []
-    for p in sorted(destination.partitions, key=lambda p: p.offset):
-        low, high = max(p.offset, volume.offset), min(p.end, volume.end)
-        if p is not guest and low < high:
-            stretches.append((low, high, p.label))
-    return stretches
+    for p in source.partitions:
+        if p.type != _DATA:
+            continue
+        for q in destination.partitions:
+            low, high = max(p.offset, q.offset), min(p.end, q.end)
+            if q is guest or low >= high:
+                continue
+            same = (q.type, q.subtype, q.offset, q.size) == (p.type, p.subtype, p.offset, p.size)
+            if same and p.subtype in _KEPT_IN_PLACE_SUBTYPES:
+                continue
+            stretches.append((low, high, p.label, q.label))
+    return sorted(stretches)
 
 
-def _written_since_source(
+def _guest_artifact(
+    artifact: bytes, expected_sha256: str
+) -> tuple[list[_Check], dict[str, Any], bytes | None]:
+    """The pinned guest artifact and the app Launcher 3.0.0 writes from it
+    (``launcher.install_plan``), checked as ``slot.plan`` checks an artifact."""
+    digest = hashlib.sha256(artifact).hexdigest()
+    summary: dict[str, Any] = {"bytes": len(artifact), "sha256": digest}
+    checks = [_Check("guest_artifact_sha256_matches", digest == expected_sha256.lower())]
+    try:
+        install = launcher.install_plan(artifact)
+    except launcher.LauncherError as error:
+        return [*checks, _Check("guest_artifact_installable", False, str(error))], summary, None
+    app = artifact[install.app_offset : install.app_offset + install.app_size]
+    summary |= {
+        "format": install.format,
+        "app_offset": _hex(install.app_offset),
+        "app_size": _hex(len(app)),
+    }
+    checks.append(_Check("guest_artifact_installable", True))
+    # slot's ESP-image checks on the app itself; the digest that matters is the file's (above).
+    image_checks, _ = slot._artifact_checks(app, hashlib.sha256(app).hexdigest())
+    checks += [
+        _Check(f"guest_{c.name}", c.passed, c.detail)
+        for c in image_checks
+        if c.name != "artifact_sha256_matches"
+    ]
+    return checks, summary, app
+
+
+def _inconsistent_with_source(
     source: bytes, preerase: bytes, ranges: list[tuple[int, int]]
 ) -> list[int]:
-    """Sectors in RANGES whose pre-erase bytes are not the source's bytes, partly or wholly
-    erased. Flash writes only clear bits and an erase only sets them, so a sector where every
-    bit set in the source is still set holds nothing written since the source was read."""
+    """Sectors in RANGES whose pre-erase bytes clear a bit that the source had set, so they
+    are not the source's bytes, partly or wholly erased (programming only clears bits, an
+    erase only sets them). Observable state only: a sector erased and programmed again with
+    bits the source had clear, or with the source's own bytes, is not found."""
     written = []
     for start, end in ranges:
         for address in range(start, end, SECTOR):
@@ -257,18 +314,68 @@ def _roles(image: bytes, start: int, end: int, volume: Partition) -> list[dict[s
     return runs
 
 
-def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, Any]:
+def _retained_checks(
+    source: PartitionTable,
+    guest: Partition,
+    guest_app: Partition,
+    destination: PartitionTable,
+    preerase: bytes,
+    app: bytes | None,
+    report: dict[str, Any],
+) -> list[_Check]:
+    """Positive verification of the source data the destination keeps: it lies in the guest
+    app partition, which holds exactly the artifact's app, and is 0xFF past the app's end."""
+    retained = _retained(source, guest, destination)
+    report["guest_app"] = _partition(guest_app)
+    report["retained"] = [
+        {"offset": _hex(s), "length": _hex(e - s), "source": src, "destination": dst}
+        for s, e, src, dst in retained
+    ]
+    elsewhere = [f"{dst} at {_hex(s)}" for s, _, _, dst in retained if dst != guest_app.label]
+    # Launcher refuses an image whose sectors would not fit the partition (launcherRawUpdateBegin).
+    fits = app is not None and len(app) > 0 and -(-len(app) // SECTOR) * SECTOR <= guest_app.size
+    size = len(app) if app is not None and fits else 0
+    held = preerase[guest_app.offset : guest_app.offset + size]
+    # Without an app that fits, nothing is verified as the artifact: every kept byte must be 0xFF.
+    app_end = guest_app.offset + size
+    not_erased = ""
+    for start, end, _, dst in retained:
+        low = max(start, app_end)
+        if dst == guest_app.label and low < end and not not_erased:
+            not_erased = _first_difference(preerase[low:end], b"\xff" * (end - low), low)
+    return [
+        _Check("guest_app_is_app", guest_app.type == _APP, guest_app.type_name),
+        _Check("guest_artifact_fits_guest_app", fits, _hex(len(app)) if app is not None else ""),
+        _Check("retained_source_data_only_in_guest_app", not elsewhere, ", ".join(elsewhere)),
+        _Check(
+            "guest_app_holds_artifact",
+            fits and held == app,
+            _first_difference(held, app, guest_app.offset) if fits and app is not None else "",
+        ),
+        _Check("retained_source_data_erased_past_artifact", not not_erased, not_erased),
+    ]
+
+
+def plan(
+    source: bytes, preerase: bytes, guest_artifact: bytes, request: RegionRequest
+) -> dict[str, Any]:
     """Compute and check the reclaimed ranges before an erase; see the module docstring."""
     checks = [
         _Check("source_size_8mib", len(source) == FLASH_SIZE, f"{len(source)} bytes"),
         _Check("preerase_size_8mib", len(preerase) == FLASH_SIZE, f"{len(preerase)} bytes"),
     ]
+    artifact_checks, artifact_summary, app = _guest_artifact(
+        guest_artifact, request.guest_artifact_sha256
+    )
+    checks += artifact_checks
     report: dict[str, Any] = {
         "version": 1,
         "source": {"bytes": len(source), "sha256": hashlib.sha256(source).hexdigest()},
         "preerase": {"bytes": len(preerase), "sha256": hashlib.sha256(preerase).hexdigest()},
+        "guest_artifact": artifact_summary,
         "resident": None,
         "guest": None,
+        "guest_app": None,
     }
     if len(source) != FLASH_SIZE or len(preerase) != FLASH_SIZE:
         return _finish(report, checks)  # every address below assumes complete reads
@@ -289,7 +396,8 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
     )
     resident = _unique(destination, request.resident, "resident", checks)
     guest = _unique(destination, request.guest, "guest", checks)
-    if resident is None or guest is None or len(volumes) != 1:
+    guest_app = _unique(destination, request.guest_app, "guest_app", checks)
+    if resident is None or guest is None or guest_app is None or len(volumes) != 1:
         return _finish(report, checks)
     report["resident"] = _partition(resident)
     filesystem = _classify_guest(preerase[guest.offset : guest.end])
@@ -328,7 +436,7 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
         _Check("guest_size", guest.size == request.guest_size, _hex(guest.size)),
         _Check("guest_above_resident", guest.offset > resident.offset, _hex(guest.offset)),
         _Check(
-            "guest_holds_no_filesystem",
+            "guest_has_no_filesystem_signature",
             filesystem in _GUEST_STATES_BEFORE_USE,
             filesystem,
         ),
@@ -349,13 +457,13 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
     touched = sorted(
         {name for s, e in ranges for name in slot.conflicts(s, e, guest, destination.partitions)}
     )
-    written = _written_since_source(source, preerase, ranges)
+    written = _inconsistent_with_source(source, preerase, ranges)
     checks += [
         _Check("reclaimed_ranges_found", bool(ranges)),
         _Check(
-            "reclaimed_bytes_unchanged_since_source",
+            "reclaimed_bytes_consistent_with_source",
             not written,
-            f"{len(written)} sectors written since the source, first at {_hex(written[0])}"
+            f"{len(written)} sectors clear bits the source had set, first at {_hex(written[0])}"
             if written
             else "",
         ),
@@ -366,29 +474,7 @@ def plan(source: bytes, preerase: bytes, request: RegionRequest) -> dict[str, An
         {"offset": _hex(s), "length": _hex(e - s), "blocks": _roles(preerase, s, e, volumes[0])}
         for s, e in ranges
     ]
-    report["retained_residual"] = [
-        {
-            "offset": _hex(s),
-            "length": _hex(e - s),
-            "destination": label,
-            "blocks": _roles(preerase, s, e, volumes[0]),
-        }
-        for s, e, label in _retained_stretches(volumes[0], guest, destination)
-    ]
-    node_pages = [
-        f"{stretch['destination']} at {run['offset']}"
-        for stretch in report["retained_residual"]
-        for run in stretch["blocks"]
-        if run["role"] == "source-spiffs"
-        and run["pages"]["free"] < run["blocks"] * (_PAGES_PER_BLOCK - 1)
-    ]
-    checks.append(
-        _Check(
-            "retained_partitions_hold_no_source_node_pages",
-            not node_pages,
-            ", ".join(node_pages),
-        )
-    )
+    checks += _retained_checks(source_table, guest, guest_app, destination, preerase, app, report)
     report = _finish(report, checks)
     if report["passed"]:
         report["erase"] = {
@@ -416,16 +502,30 @@ def _first_difference(a: bytes, b: bytes, base: int) -> str:
 
 
 def verify_erase(
-    source: bytes, preerase: bytes, posterase: bytes, request: RegionRequest
+    source: bytes,
+    preerase: bytes,
+    posterase: bytes,
+    guest_artifact: bytes,
+    request: RegionRequest,
 ) -> dict[str, Any]:
     """Check a post-erase read against the pre-erase read; see the module docstring."""
-    planned = plan(source, preerase, request)
+    planned = plan(source, preerase, guest_artifact, request)
     checks = [_Check(c["name"], c["passed"], c["detail"]) for c in planned["checks"]]
     checks.append(_Check("plan_passed", planned["passed"]))
     checks.append(
         _Check("posterase_size_8mib", len(posterase) == FLASH_SIZE, f"{len(posterase)} bytes")
     )
-    keys = ("version", "source", "preerase", "resident", "guest", "reclaimed")
+    keys = (
+        "version",
+        "source",
+        "preerase",
+        "guest_artifact",
+        "resident",
+        "guest",
+        "guest_app",
+        "reclaimed",
+        "retained",
+    )
     report = {key: planned[key] for key in keys if key in planned}
     report["posterase"] = {
         "bytes": len(posterase),

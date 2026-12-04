@@ -363,9 +363,13 @@ def _parser() -> argparse.ArgumentParser:
         "PREERASE (a Launcher layout) gives to the guest's new data partition or leaves "
         "unallocated. Passes only when both tables are valid, PREERASE holds exactly the "
         "stated resident and guest and otherwise only apps and nvs/otadata/phy/coredump, the "
-        "guest holds no filesystem yet, and every range is 4 KiB aligned and clear of the "
-        "bootloader, the table and every partition but the guest. Reports addresses, "
-        "lengths, labels and block roles, never contents.",
+        "guest shows no filesystem signature, every range is 4 KiB aligned, clear of the "
+        "bootloader, the table and every partition but the guest, and consistent with "
+        "SOURCE's bytes or their erasure, and the source data PREERASE keeps lies in the "
+        "guest app, which holds exactly the app Launcher installs from the pinned artifact, "
+        "and is 0xFF past it. The checks read the flash as it is: that the guest has not "
+        "used its storage is the procedure's to establish. Reports addresses, lengths, "
+        "labels and block roles, never contents.",
     )
     region_plan.add_argument("source", type=Path, help="the standalone source image (P1)")
     region_plan.add_argument("preerase", type=Path, help="full read taken just before the erase")
@@ -385,6 +389,18 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--resident-size", type=_size, required=True, help="e.g. 0x70000")
         command.add_argument("--guest", type=_label, required=True, help="e.g. spiffs")
         command.add_argument("--guest-size", type=_size, required=True, help="e.g. 0x70000")
+        command.add_argument(
+            "--guest-app", type=_label, required=True, help="the guest's app partition, e.g. bitpir"
+        )
+        command.add_argument(
+            "--guest-artifact",
+            type=Path,
+            required=True,
+            help="the pinned firmware file Launcher installed into it",
+        )
+        command.add_argument(
+            "--guest-artifact-sha256", type=_sha256, required=True, metavar="DIGEST"
+        )
     return parser
 
 
@@ -572,19 +588,27 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 return slot.plan(_read(args.prewrite), artifact, request)
             return slot.verify_write(_read(args.prewrite), _read(args.postwrite), artifact, request)
         case ("region", "plan" | "verify-erase"):
-            if args.guest == args.resident:
-                raise _UsageError("--guest and --resident must be different partitions")
+            if len({args.guest, args.resident, args.guest_app}) != 3:
+                raise _UsageError(
+                    "--guest, --resident and --guest-app must be different partitions"
+                )
             if _same_file(args.source, args.preerase):
                 raise _UsageError("SOURCE and PREERASE must be different reads")
             regions = reclaim.RegionRequest(
-                args.resident, args.resident_size, args.guest, args.guest_size
+                args.resident,
+                args.resident_size,
+                args.guest,
+                args.guest_size,
+                args.guest_app,
+                args.guest_artifact_sha256,
             )
+            artifact = _read(args.guest_artifact)
             if args.command == "plan":
-                return reclaim.plan(_read(args.source), _read(args.preerase), regions)
+                return reclaim.plan(_read(args.source), _read(args.preerase), artifact, regions)
             if _same_file(args.preerase, args.posterase):
                 raise _UsageError("POSTERASE must be a new read, not PREERASE")
             return reclaim.verify_erase(
-                _read(args.source), _read(args.preerase), _read(args.posterase), regions
+                _read(args.source), _read(args.preerase), _read(args.posterase), artifact, regions
             )
     raise _UsageError(f"unknown command {args.group} {args.command}")
 
