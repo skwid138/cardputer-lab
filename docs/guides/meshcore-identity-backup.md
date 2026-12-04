@@ -102,13 +102,14 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
   - `rgate` is the **restore gate**. Every restore write below runs `rgate` first in its `&&` chain, so nothing is written unless all of these hold:
     - the backup has a MAC record;
     - the safety read is a complete 8 MiB image;
-    - **the recovery session is valid and binds exactly this phase (`RPHASE`), backup folder (`B`), image (`IMG`, unchanged since binding) and device.** Checked before the device is touched;
-    - the connected device's MAC, read again just before the write, equals the backup's;
+    - **the recovery session is valid and binds exactly this phase (`RPHASE`), backup folder (`B`), image (`IMG`, unchanged since binding) and device.** Checked before the device is touched, and checked again after the device checks (below): the recorded session (`$P/session-now.json`) unchanged, and the image still the bound file, with the bound SHA-256. The write reopens `IMG` by path, so this keeps a change during the minutes of device checks from reaching it;
+    - the connected device's MAC, read again just before the write, equals the backup's and the session's;
     - secure boot and flash encryption are disabled;
-    - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's);
+    - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's), and is the same file after the device checks as before them. `rgate` then records its SHA-256 in `$P/safety-read.sha256`, which R2 requires;
     - the backup still passes `cardlab image verify` with the session's layout. A standalone image must also have exactly one SPIFFS partition, named `spiffs`.
   - The session guards against operator mistakes, such as selecting an older backup while a newer one is authoritative, a binding left from an earlier phase, or the wrong layout. **It is not an authorization mechanism or a security boundary:** anyone who can run these helpers can rebind.
-  - **`RPHASE` is set literally on the first line of every block that runs `rgate` or `fgate`** (for example `RPHASE=restore && rgate && …`). Never leave it from an earlier block or read it from the session: the phase check would then check nothing.
+  - **`RPHASE` is set literally on the first line of every block that runs `rgate` or `fgate`, or `pgate` with a backup as its source** (for example `RPHASE=restore && rgate && …`). Never leave it from an earlier block or read it from the session: the phase check would then check nothing.
+  - `fgate` (one app slot) makes every `rgate` check. `pgate` (the migration's partition write) makes the same session check when its source is a backup's `flash.bin`, so the migration writes only the identity in the bound image ([migration guide](m5launcher-migration.md), 8f).
   - `r2check` and `r2extract` add the SPIFFS-only restore's own preconditions (see R2).
   - `fgate` and `fcheck` ([#48](https://github.com/skwid138/cardputer-lab/issues/48)) gate a write of **one application slot**: one app image into one app partition, for example a MeshCore build into the Launcher layout's `meshco` slot (`ota_0` at 0x170000). Neither guide uses them yet; the migration installs firmware through Launcher from SD.
     - `fgate` needs `rgate`'s variables (`$P/flash-current.bin` is the fresh pre-write read; `RPHASE` literal) plus `FW` and its pinned `FWSHA`, and the exact target `SLOT`, `SLOTSUB`, `SLOTOFF` and `SLOTSIZE`. It makes every `rgate` check, copies `FW` read-only to `$P/slot-artifact.bin`, and has `cardlab slot plan` check on the files that the target, the artifact and the sectors the write erases are as stated (inside the slot, clear of the bootloader, the table and every other partition).
@@ -321,7 +322,7 @@ cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
   - a different device;
   - a backup without a MAC record;
   - secure boot or flash encryption enabled (another firmware may have turned it on, and esptool would write plaintext that cannot boot);
-  - an incomplete safety read, or one that no longer matches the device;
+  - an incomplete safety read, one that no longer matches the device, or one that changed during the checks;
   - a backup that no longer verifies with the session's layout.
   
   Look for `GATE-OK` above `compare`'s summary; without it, the last `rgate:` line (or the helper's message just before `compare`'s output) names the reason. The writes below would then do nothing.
@@ -329,9 +330,9 @@ cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
   - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
   - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
 - **Each gate run's records stay separate.**
-  - `rgate`, `r2check` and `pgate` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, reports and `part-offset.txt`. Those names always hold the latest run.
+  - `rgate`, `r2check`, `pgate`, `fgate` and `fcheck` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, the recorded session (`session-now.json`), the safety read's digest (`safety-read.sha256`), reports, plans with their recorded digest, and `part-offset.txt` or `slot-offset.txt`. Those names always hold the latest run.
   - Before a run writes anything, the files an earlier run left are moved into a new folder, `$P/gate-history/<UTC time>-before-<gate>/`. A `-N` suffix is added when two runs land in the same second. That includes the `backup-verify.json` and `compare.json` written above. Re-running a gate therefore never overwrites earlier evidence.
-  - If those files can't be moved, the gate stops before it touches the device. `pgate` then also deletes an earlier `part-offset.txt`, so no stale offset is left for a write.
+  - If those files can't be moved, the gate stops before it touches the device. `pgate` and `fgate` then also delete an earlier offset (and `fgate` its plan digest), and `rgate` an earlier safety-read digest, so no stale offset or digest is left for a write. An offset is written last, only by a run in which every check passed. `r2extract` likewise leaves `backup-spiffs.bin` only when its own checks passed.
 
 **R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds.
 
@@ -340,12 +341,13 @@ umask 077 && RPHASE=restore && rgate && esp write-flash --flash-mode keep --flas
 ```
 
 **R2: SPIFFS only.** Use this only when the device still has the backup's partition table and the same firmware build, and only the data needs to go back. Before writing:
-- `rgate` proves the safety read matches the device right now.
+- `rgate` proves the safety read matches the device right now, and records its SHA-256.
 - `r2check` **recomputes** the comparison against that safety read, so an old report can't authorise the write. It requires:
+  - the safety read to be the one `rgate` verified (the recorded SHA-256), checked before and after the comparison;
   - identical bootloader, table and app, and the same boot slot;
   - a complete read;
   - the backup's table to have `spiffs` at `0x670000`, size `0x180000`.
-- `r2extract` cuts exactly 1,572,864 bytes.
+- `r2extract` cuts exactly 1,572,864 bytes, and keeps the cut only if the safety read is still the one `rgate` verified.
 
 ```sh
 umask 077 && RPHASE=restore && rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"

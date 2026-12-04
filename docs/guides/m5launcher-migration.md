@@ -120,7 +120,7 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 - **Bindings in this guide:**
   - rehearsal: `P0`, phase `rehearsal`, standalone ([Stage 1](#stage-1-install-launcher-write));
   - real migration: `P1`, phase `migration`, standalone ([8a](#real-migration)). From then on `rgate` refuses `P0`.
-- **`RPHASE` is set literally on the first line of every `rgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; `pgate` doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
+- **`RPHASE` is set literally on the first line of every `rgate` block, and of 8f's `pgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; the migration's `pgate` checks the session too, the rehearsal's in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
 - **Rebinding** to any other image (an older backup while a newer one is authoritative, or a Launcher-layout read) is `rbind … --replaces CURRENT_PHASE`, **its own approval**. `rbind` archives the replaced binding in `$BK/recovery-session-history/`. No gate option skips the session.
 - The session prevents operator mistakes (the wrong folder, a binding left from an earlier phase, the wrong layout). It is not an authorization mechanism: anyone who can run the helpers can rebind.
 
@@ -186,7 +186,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
 Every host **WRITE** is run by the owner as one chained command, after the agent has run the same gates read-only. Rehearsal attempt 2 used this for Stages 6 and 7.
 
 1. **The agent checks first, read-only:** the gate on its own (`pgate`, or `rgate` with its safety read), the target offset, the image or volume checksums and permissions, and for `rgate` the [recovery session](#recovery-session)'s binding.
-2. **The owner runs one pasted block,** with every step joined by `&&`: `umask 077` and, for `rgate`, a literal `RPHASE` on the first line, then the session variables, a new evidence folder, **the gate again**, any extra target check, the write with its log saved to that folder, then a short summary (`grep` of "Wrote", "Hash of data verified", "Staying in bootloader"). A failed gate or check writes nothing.
+2. **The owner runs one pasted block,** with every step joined by `&&`: `umask 077` and, for `rgate` and the migration's `pgate`, a literal `RPHASE` on the first line, then the session variables, a new evidence folder, **the gate again**, any extra target check, the write with its log saved to that folder, then a short summary (`grep` of "Wrote", "Hash of data verified", "Staying in bootloader"). A failed gate or check writes nothing.
 3. **The device stays in download mode:** `esp` passes `--after no-reset`.
 4. **The agent verifies read-only** before anything boots (each stage lists what), then gives the boot instructions.
 
@@ -194,7 +194,7 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
 - That keeps the gap between check and write to seconds, but it isn't atomic. Each `esp` call opens its own connection, so a reset, a port change or a power loss in that gap would go unnoticed until the post-write verification. That is one reason every write is verified read-only before anything boots.
 - If any line is missing from the summary, stop and report. **Never retry a write or start a restore automatically.**
 - **Each gate run's records stay separate** ([#42](https://github.com/skwid138/cardputer-lab/issues/42)). A gate writes its records under fixed names in its folder (`$P`; for `pgate`, the rollback read's folder). Running it again there, as the owner's block does after the agent's gate-only run, first moves the earlier run's records into `$P/gate-history/UTC_TIME-before-GATE/` (with `-N` for runs in the same second), so both runs stay on record. If they can't be moved, the gate prints `…; nothing was written` and stops before it touches the device.
-- Pasted blocks contain no comments and quote every variable (zsh-safe: the owner's zsh runs with `interactivecomments` and `shwordsplit` off). The guide's blocks use session variables (`R6`, `X`, `F`, `P0`, `P1`, `LAUNCHER`, `PORT`; the write blocks inherit `PORT`, and an unset `PORT` stops `esp`); the block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, and the emergency rollback's `RB`, are literal in the guide itself.
+- Pasted blocks contain no comments and quote every variable (zsh-safe: the owner's zsh runs with `interactivecomments` and `shwordsplit` off). The guide's blocks use session variables (`BK`, `R2`, `R6`, `X`, `F`, `P0`, `P1`, `LAUNCHER`, `PORT`; the write blocks inherit `PORT`, and an unset `PORT` stops `esp`); the block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, and the emergency rollback's `RB`, are literal in the guide itself.
 - **Single app-slot writes** (`fgate`, `fcheck`; [#48](https://github.com/skwid138/cardputer-lab/issues/48)) are not part of this flow: every firmware here is installed by Launcher from SD. The [runbook's helper list](meshcore-identity-backup.md#session-setup-every-session-including-restores) describes them.
 
 ## Stage 0: prerequisites
@@ -273,15 +273,18 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 umask 077 && RPHASE=rehearsal &&
 B="$P0" && IMG="$B/flash.bin" &&
 P="$BK/$(date +%Y%m%d-%H%M%S)-stage1" && mkdir -m 700 "$P" && echo "$P" &&
+cp "$LAUNCHER" "$P/launcher.bin" && chmod 400 "$P/launcher.bin" &&
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
 esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
-echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHER" | shasum -a 256 -c &&
 rgate &&
-esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$LAUNCHER" > "$P/write-flash.log" 2>&1 &&
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
+esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$P/launcher.bin" > "$P/write-flash.log" 2>&1 &&
 echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
 
-- *Expect:* the folder path, `…: OK`, `rgate: rollback image …, bound for phase rehearsal (standalone layout)`, `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- *Expect:* the folder path, `…/launcher.bin: OK`, `rgate: rollback image …, bound for phase rehearsal (standalone layout)`, `GATE-OK`, `…/launcher.bin: OK` again, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- **The write is a read-only copy, checked after `rgate`.** `$LAUNCHER` is copied into `$P` (0400, in the 0700 folder) before anything else. The copy's digest is checked at once, so a wrong file stops before the device is touched, and again after `rgate`'s minutes of device checks. The copy is what esptool writes. So a change to `$LAUNCHER` after the copy can't reach the write, and the bytes checked are the bytes written (as `fgate` writes its checked copy).
 - **What `rgate` proves first:**
   - the recovery session binds `P0`, unchanged since binding, for phase `rehearsal` and this backup's device (checked before the device is touched);
   - it's this device;
@@ -455,11 +458,11 @@ grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 - *Expect:* `PGATE-OK mcdata at 0x2e0000`, `WRITE-COMPLETED`, "Wrote 458752 bytes … at 0x002e0000", "Hash of data verified.", "Staying in bootloader." The write prints nothing while it runs; don't interrupt it.
 - **What `pgate` proves first:**
   - it's this device, and security is off;
-  - `R6` still matches the flash (it is the rollback point);
+  - `R6` still matches the flash (it is the rollback point), and `R6` and the volume are unchanged from before the device checks to the end of the gate (the write reopens `VOL` by path, and `part-offset.txt` is written only after every check);
   - the table is valid for 8 MiB flash, using Launcher's rules: aligned, in bounds, clear of the bootloader and table area, no overlaps;
   - `mcdata` is the first **and** lowest-offset SPIFFS partition, exactly `PARTSIZE`;
   - the volume is exactly `PARTSIZE` and holds exactly `mcdata`'s files.
-- **Source binding:** in the rehearsal, `SRC` must be `$P/flash-current.bin`, the device's own current contents. So the identity written back is the one already on it.
+- **Source binding:** in the rehearsal, `SRC` must be `$P/flash-current.bin`, the device's own current contents, and `SRCPART` must equal `PART`. So the identity written back is the one already in that partition. This mode needs no recovery session (`BK`, `RPHASE`): the source is the device itself.
 - **Evidence:** `pgate`'s records stay in `R6` (its `P`), the write log in `W`. The agent's gate-only run and this run are both kept: the second moves the first's records into `R6/gate-history/` ([owner-operated gated writes](#owner-operated-gated-writes)).
 
 **6d. Post-write verification (read-only, before any boot).** Replace `GUESTDIGEST` with 6a's guest digest:
@@ -614,17 +617,19 @@ echo PACK-OK
 umask 077 && RPHASE=migration &&
 B="$P1" && IMG="$B/flash.bin" &&
 P="$BK/$(date +%Y%m%d-%H%M%S)-stage8c" && mkdir -m 700 "$P" && echo "$P" &&
+cp "$LAUNCHER" "$P/launcher.bin" && chmod 400 "$P/launcher.bin" &&
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
 esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
 cmp -s "$P1/flash.bin" "$P/flash-current.bin" &&
 echo SAFETY-READ-EQUALS-P1 &&
-echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $LAUNCHER" | shasum -a 256 -c &&
 rgate &&
-esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$LAUNCHER" > "$P/write-flash.log" 2>&1 &&
+echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
+esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$P/launcher.bin" > "$P/write-flash.log" 2>&1 &&
 echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
 
-- *Expect:* the folder path, `SAFETY-READ-EQUALS-P1`, `…: OK`, `rgate: rollback image …, bound for phase migration (standalone layout)`, `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- *Expect:* the folder path, `…/launcher.bin: OK`, `SAFETY-READ-EQUALS-P1`, `rgate: rollback image …, bound for phase migration (standalone layout)`, `GATE-OK`, `…/launcher.bin: OK` again (the digest of `$LAUNCHER`'s read-only copy in `$P`, checked at once and after `rgate`; the copy is what is written, as in 1b), `WRITE-COMPLETED`, and esptool's verified-write lines.
 - No `SAFETY-READ-EQUALS-P1` means the safety read failed or the device changed since `P1`: nothing was written. Take a new `P1` (8a), bind it, and repack (8b).
 - No `GATE-OK` after a session message (another source or phase, or none): nothing was written. `P1` isn't bound for `migration`; check the binding, and rebind only with approval.
 
@@ -650,7 +655,7 @@ mkdir -m 700 "$R2" && esp read-flash 0 ALL "$R2/flash-current.bin" && esp verify
 **8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e; the agent's read-only `pgate` passes first:
 
 ```sh
-umask 077 &&
+umask 077 && RPHASE=migration &&
 B="$P1" && P="$R2" && SRC="$P1/flash.bin" && SRCPART=spiffs && PART=mcdata && PARTSIZE=0x70000 && VOL="$X/mcdata.spiffs.bin" &&
 W="$BK/$(date +%Y%m%d-%H%M%S)-stage8f-write" && mkdir -m 700 "$W" &&
 pgate &&
@@ -660,7 +665,10 @@ echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$W/write-flash.log"
 ```
 
-**Source binding:** in the migration, `SRC` must be `$B/flash.bin`. That is the checksum-verified `P1` read whose `mac.txt` matches the connected device. No other device's backup, and no other file, can be written.
+**Source binding:** in the migration, `SRC` must be `$B/flash.bin`: the checksum-verified `P1` read whose `mac.txt` matches the connected device, **and the rollback image that the recovery session binds for phase `migration`** ([8a](#real-migration)'s binding). `BK` comes from the session setup; `RPHASE` is set literally on the block's first line.
+- **Before the device is touched,** `pgate` makes `rgate`'s session check: the session is valid, for phase `migration`, and binds exactly `P1` (folder and image, by file identity) **as a standalone image**, this device, and `P1`'s SHA-256; and `SRCPART` is `spiffs`, the standalone layout's node-data partition. A missing session, another phase, `P0` (or any other backup of this device), a Launcher-layout binding, another source partition, or a `P1` changed since binding stops the block; nothing is written.
+- **During and after the device checks,** the connected device's MAC must equal the session's (not only the backup's `mac.txt`), and at the end the recorded session (`session-now.json`) must be unchanged, `P1` still the bound file with the bound SHA-256, and `R2` and the volume unchanged since before them.
+- No other device's backup, no other file, and no unbound backup can be written. There is no option to skip the session; another source needs its own approved `rbind`.
 
 **Evidence:** `pgate`'s records stay in `R2` (its `P`), the write log in `W`. The agent's gate-only run and this run are both kept: the second moves the first's records into `R2/gate-history/` ([owner-operated gated writes](#owner-operated-gated-writes)).
 

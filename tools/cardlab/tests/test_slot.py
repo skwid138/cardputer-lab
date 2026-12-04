@@ -1,9 +1,11 @@
 """``slot plan`` and ``slot verify-write``: fgate's host-side checks for one app-slot write (#48).
 
 The pre-write image is the rehearsal device's Launcher layout (synthetic bytes): Launcher
-(test) at 0x10000, MeshCore's slot app0 (ota_0) at 0x170000, mcdata, Bit Pirate's slot
-bitpir (ota_1) at 0x350000 and the guest's spiffs. Artifacts are synthetic ESP32-S3 app
-images built to exact lengths, so the 4 KiB rounding of the erase range can be pinned.
+(test) at 0x10000, MeshCore's slot (ota_0) at 0x170000, mcdata, Bit Pirate's slot bitpir
+(ota_1) at 0x350000 and the guest's spiffs. The shared fixture labels MeshCore's slot
+``app0``; on the device it is ``meshco``, and ``app0`` is Launcher's own test partition.
+Artifacts are synthetic ESP32-S3 app images built to exact lengths, so the 4 KiB rounding of
+the erase range can be pinned.
 """
 
 import hashlib
