@@ -154,7 +154,7 @@ def test_duplicate_live_index_pages_are_reported() -> None:
 
 def test_one_block_with_wrong_magic_is_only_a_warning() -> None:
     # SPIFFS tolerates exactly one such block (an erase interrupted during GC) and
-    # repairs it at mount; two or more make the mount fail (spiffs_nucleus.c).
+    # erases it at mount; two or more make the mount fail (spiffs_nucleus.c).
     builder = SpiffsBuilder(SIZE)
     builder.add_file("/prefs", b"x")
     builder.set_magic(3, 0x1234)
