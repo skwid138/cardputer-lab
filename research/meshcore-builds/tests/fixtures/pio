@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Test stand-in for PlatformIO Core, installed by mc-test-build.bats into a fake LAB_CACHE.
+# It prints the lines of a real `pio run` log that mc-test-build.sh checks (PLATFORM, PACKAGES,
+# Dependency Graph, RAM, Flash) and writes small build outputs. firmware.bin is a structurally
+# valid ESP32-S3 app image from make-app-image.py (cardlab's test builders), holding the
+# FW_VERSION value it was given in PLATFORMIO_BUILD_FLAGS, as the real firmware's splash does.
+#
+# mc-test-build.sh runs pio with an allowlisted environment, so settings come from stub.env next
+# to this file (written by the tests): STUB_FIXTURES (this directory), CARDLAB_TESTS
+# (tools/cardlab/tests), CARDLAB_PYTHON, and the knobs. Knobs: STUB_PIO_VERSION, STUB_PLATFORM_VERSION,
+# STUB_TOOLCHAIN_VERSION change reported versions; STUB_NO_PACKAGES omits the PACKAGES lines,
+# STUB_DROP_PACKAGE one of them, and STUB_LATE_PACKAGE prints a package line after the block;
+# STUB_PIO_FAIL fails the build; STUB_IGNORE_VERSION embeds an unrelated version instead of the
+# stamped one; STUB_ENV_MARKER records the environment `pio run` sees; STUB_DURING_BUILD is a shell command run in
+# the tree mid-build and STUB_ON_VERSION one run on `pio --version`; STUB_PIO_MARKER records the
+# flags; make-app-image.py lists the image defects.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=/dev/null
+if [ -f "$here/stub.env" ]; then . "$here/stub.env"; fi
+
+if [ "${1-}" = "--version" ]; then
+  # The pin check asks for the version before the build: a hook here runs between snapshot and unpack.
+  if [ -n "${STUB_ON_VERSION-}" ]; then bash -c "$STUB_ON_VERSION" || exit 1; fi
+  echo "PlatformIO Core, version ${STUB_PIO_VERSION:-6.2.0.post1}"
+  exit 0
+fi
+[ "${1-}" = "run" ] || {
+  echo "stub pio: unsupported arguments: $*" >&2
+  exit 2
+}
+if [ -n "${STUB_ENV_MARKER-}" ]; then env >"$STUB_ENV_MARKER"; fi
+env_name=cardputer_adv_lora1262
+if [ "${2-}" = "-e" ] && [ -n "${3-}" ]; then env_name="$3"; fi
+flags="${PLATFORMIO_BUILD_FLAGS-}"
+if [ -n "${STUB_PIO_MARKER-}" ]; then printf '%s\n' "$flags" >"$STUB_PIO_MARKER"; fi
+
+package() {
+  if [ -z "${STUB_NO_PACKAGES-}" ] && [ "${STUB_DROP_PACKAGE-}" != "$1" ]; then echo " - $1 @ $2"; fi
+}
+echo "Processing $env_name (platform: platformio/espressif32@6.11.0; board: m5stack-stamps3; framework: arduino)"
+echo "PLATFORM: Espressif 32 (${STUB_PLATFORM_VERSION:-6.11.0}) > M5Stack StampS3"
+echo "PACKAGES: "
+package framework-arduinoespressif32 "3.20017.241212+sha.dcc1105b "
+package tool-esptoolpy "1.40501.0 (4.5.1) "
+package toolchain-riscv32-esp "8.4.0+2021r2-patch5 "
+package toolchain-xtensa-esp32s3 "${STUB_TOOLCHAIN_VERSION:-8.4.0+2021r2-patch5}"
+echo "LDF: Library Dependency Finder -> https://bit.ly/configure-pio-ldf"
+echo "Dependency Graph"
+echo "|-- MeshCore @ 1.10.0+sha.81dbae5"
+echo "|-- RadioLib @ 7.7.1"
+echo "Building in release mode"
+if [ -n "${STUB_LATE_PACKAGE-}" ]; then echo " - $STUB_LATE_PACKAGE"; fi
+if [ -n "${STUB_DURING_BUILD-}" ]; then bash -c "$STUB_DURING_BUILD" || exit 1; fi
+if [ -n "${STUB_PIO_FAIL-}" ]; then
+  echo "*** [stub] compilation failed"
+  exit 1
+fi
+
+# The tree's own FW_VERSION, overridden by a later -D in the flags (GCC keeps the last definition).
+version=$(sed -n "s/.*-D FW_VERSION='\"\([^\"]*\)\"'.*/\1/p" platformio.ini | head -1)
+stock_version="$version"
+stamped=$(printf '%s\n' "$flags" | sed -n "s/.*-D FW_VERSION='\"\([^\"]*\)\"'.*/\1/p")
+if [ -n "$stamped" ]; then version="$stamped"; fi
+if [ -n "${STUB_IGNORE_VERSION-}" ]; then version=9.9.9-unrelated; fi
+# Like the real build's DWARF and __FILE__ strings, the image holds the build path unless a
+# -ffile-prefix-map maps it away.
+path_note="path:$PWD"
+case " $flags " in *" -ffile-prefix-map=$PWD=."*) path_note="path:." ;; esac
+app_version=$(sed -n "s/.*-D FIRMWARE_VERSION='\"\([^\"]*\)\"'.*/\1/p" platformio.ini | head -1)
+
+out=".pio/build/$env_name"
+mkdir -p "$out" || exit 1
+if [ -n "${CARDLAB_PYTHON-}" ]; then
+  py=("$CARDLAB_PYTHON")
+else
+  py=(uv run --offline --no-project --python 3.12 python)
+fi
+"${py[@]}" -I -B "${STUB_FIXTURES:?}/make-app-image.py" "${CARDLAB_TESTS:?}" "$out/firmware.bin" \
+  "$version" "$stock_version" "$app_version" "${SOURCE_DATE_EPOCH-} $path_note" || exit 1
+printf 'stub elf %s\n' "$version" >"$out/firmware.elf"
+printf 'stub map\n' >"$out/firmware.map"
+printf 'stub bootloader\n' >"$out/bootloader.bin"
+printf 'stub partitions\n' >"$out/partitions.bin"
+echo "RAM:   [====      ]  35.3% (used 115724 bytes from 327680 bytes)"
+echo "Flash: [====      ]  42.4% (used 1416941 bytes from 3342336 bytes)"
+echo "========================= [SUCCESS] Took 0.01 seconds ========================="
