@@ -5,7 +5,7 @@ import json
 import os
 import stat
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -18,6 +18,7 @@ from firmware_builders import (
     SPIFFS_DATA,
     app_blob,
     entry,
+    malformed_app,
     manifest,
     merged_blob,
     write_manifest,
@@ -28,7 +29,12 @@ GUEST = merged_blob()
 OTHER = merged_blob(app=app_blob(0x333))
 INCOMPATIBLE = merged_blob(app=app_blob(0x444))
 UNASSESSED = merged_blob(app=app_blob(0x555))
-PRIVATE_NAMES = ["wd-20261201-101010.csv", "my-private-notes.txt", "SPIFFS.spiffs.0.bin"]
+PRIVATE_NAMES = [
+    "wd-20261201-101010.csv",
+    "my-private-notes.txt",
+    "SPIFFS.spiffs.0.bin",
+    "my-private-tool.bin",
+]
 
 
 def run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, dict[str, Any], str]:
@@ -176,7 +182,33 @@ def test_status_flags_appledouble_files_everywhere(
     assert report["preserved"]["appledouble"] == 2
     # Only library paths are named; the rest is counted.
     assert report["appledouble_in_library"] == ["/firmware/guest/v1.0/._guest.bin"]
-    assert "dot_clean -m" in err
+    assert "remove exactly those by hand" in err
+
+
+def test_appledouble_cleanup_advice_is_targeted_and_needs_approval(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R46.4 (B7): the named library files only, by hand, with the owner's approval; never a
+    card-wide cleanup that reaches Launcher's backups or MeshCore's data."""
+    root = card(tmp_path)
+    put(root, "firmware/guest/v1.0/._guest.bin", b"\x00\x05\x16\x07")
+    put(root, "meshcore/._wd-20261201-101010.csv", b"\x00\x05\x16\x07")
+    put(root, "bkp/._backupData.json", b"\x00\x05\x16\x07")
+    before = snapshot(root)
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    assert report["appledouble_in_library"] == ["/firmware/guest/v1.0/._guest.bin"]
+    assert report["preserved"]["appledouble"] == 3
+    assert "dot_clean -m" not in err
+    assert (
+        "NOTE 1 AppleDouble (._*) file(s) under /firmware (appledouble_in_library): with the "
+        "owner's approval, remove exactly those by hand" in err
+    )
+    assert (
+        "2 more outside /firmware, beside application data (counted, not named): review them "
+        "with the owner before any change, and never clean up the whole card" in err
+    )
+    assert snapshot(root) == before
 
 
 def test_status_keeps_other_versions_and_catalogued_entries(
@@ -234,7 +266,9 @@ def test_status_matches_paths_case_insensitively_like_fat(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = card(tmp_path, library=False)
-    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    # One spelling of /firmware: firmware/ beside FIRMWARE/ would be an ambiguous directory
+    # on a case-sensitive filesystem (R46.1), which this test is not about.
+    put(root, "FIRMWARE/meshcore/v1.0/meshcore.bin", RESIDENT)
     put(root, "FIRMWARE/Guest/V1.0/GUEST.BIN", GUEST)
     code, report, err = sd(capsys, repo, "status", str(root))
     guest = next(e for e in report["library"] if e["id"] == "guest")
@@ -261,6 +295,105 @@ def test_names_differing_only_in_case_are_ambiguous(
     assert next(e for e in report["library"] if e["id"] == "guest")["state"] == "ambiguous"
     code, report, _ = sd(capsys, repo, "plan", str(root))
     assert next(a for a in report["actions"] if a["id"] == "guest")["action"] == "conflict"
+
+
+def add_case_twin(root: Path, twin: str, monkeypatch: pytest.MonkeyPatch, listing: str) -> None:
+    """Put ``twin`` beside the library, in directories that differ from it only in case.
+
+    ``real`` needs a case-sensitive filesystem (CI's ext4). ``simulated`` lists the twin's
+    directories and file as a case-sensitive directory would, on any filesystem; the twin file
+    is never opened (it is no library path), so it needn't exist.
+    """
+    if listing == "real":
+        if not _case_sensitive(root):
+            pytest.skip("needs a case-sensitive filesystem (CI's ext4)")
+        put(root, twin, b"beside the library")
+        return
+    parts = PurePosixPath(twin).parts
+    extra = [sdcard.Item("/".join(parts[:i]), "dir", 0) for i in range(1, len(parts))]
+    extra.append(sdcard.Item(twin, "file", 18))
+    real_walk = sdcard._walk
+
+    def walk(directory: Path) -> list[sdcard.Item]:
+        items = real_walk(directory)
+        found = {i.path for i in items}
+        return sorted([*items, *(i for i in extra if i.path not in found)], key=lambda i: i.path)
+
+    monkeypatch.setattr(sdcard, "_walk", walk)
+
+
+@pytest.mark.parametrize("listing", ["real", "simulated"])
+@pytest.mark.parametrize(
+    ("twin", "ambiguous"),
+    [
+        ("FIRMWARE/notes.txt", "/firmware"),
+        ("firmware/Guest/v1.0/notes.txt", "/firmware/guest"),
+        ("firmware/guest/V1.0/notes.txt", "/firmware/guest/v1.0"),
+    ],
+)
+def test_ancestors_differing_only_in_case_are_ambiguous(
+    tmp_path: Path,
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    twin: str,
+    ambiguous: str,
+    listing: str,
+) -> None:
+    """R46.1: the library file's own name is unique, but a directory above it isn't on FAT."""
+    root = card(tmp_path)
+    add_case_twin(root, twin, monkeypatch, listing)
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    guest = next(e for e in report["library"] if e["id"] == "guest")
+    assert guest["state"] == "ambiguous"
+    # Catalogued entries that aren't on the card stay unlisted, ambiguous directory or not.
+    assert {e["id"] for e in report["library"]} == {"meshcore", "guest"}
+    assert "FAIL library_files_verified: " in err
+    code, report, _ = sd(capsys, repo, "plan", str(root))
+    action = next(a for a in report["actions"] if a["id"] == "guest")
+    assert action["action"] == "conflict"
+    assert (
+        f"{ambiguous} differs only in case or trailing dots from another name" in action["reason"]
+    )
+
+
+def test_a_trailing_dot_twin_is_ambiguous_too(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding: FAT drops trailing dots and spaces (FatFs create_name), so v1.0. and
+    v1.0 would be one directory on the card."""
+    root = card(tmp_path)
+    put(root, "firmware/guest/v1.0./notes.txt", b"beside the library")
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    assert next(e for e in report["library"] if e["id"] == "guest")["state"] == "ambiguous"
+    code, report, _ = sd(capsys, repo, "plan", str(root))
+    action = next(a for a in report["actions"] if a["id"] == "guest")
+    assert action["action"] == "conflict"
+
+
+@pytest.mark.parametrize("listing", ["real", "simulated"])
+def test_plan_never_copies_into_a_directory_that_differs_only_in_case(
+    tmp_path: Path,
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    listing: str,
+) -> None:
+    """R46.1: the file is missing, but which of two case twins it would land in is not known."""
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    put(root, "firmware/guest/readme.txt", b"an unmanaged file")
+    add_case_twin(root, "firmware/GUEST/other.txt", monkeypatch, listing)
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    guest = next(e for e in report["library"] if e["id"] == "guest")
+    assert guest["state"] == "ambiguous"  # not merely missing: where it belongs is unclear
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "conflict"}
+    assert report["bytes_to_copy"] == 0
 
 
 # --- plan ----------
@@ -300,6 +433,74 @@ def test_plan_blocks_when_the_artifact_is_not_cached_or_wrong(
     assert "cached artifact mismatch" in reasons["meshcore"]
     assert "run cardlab fw fetch guest@v1.0" in reasons["guest"]
     assert checks(report)["artifacts_available"] is False
+
+
+def test_plan_never_copies_a_malformed_artifact_even_when_its_digest_is_pinned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.1: the cache holds the pinned bytes, but the app image fails its checksum."""
+    broken = merged_blob(app=malformed_app("checksum"))
+    guest = entry("guest", broken, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
+    repo = write_manifest(tmp_path / "repo", manifest([guest], resident_blob=RESIDENT))
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    cache = cache_with(repo, ("guest", broken))
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "blocked"}
+    reason = next(a["reason"] for a in report["actions"] if a["id"] == "guest")
+    assert reason == (
+        "cached artifact invalid (app checksum is invalid); review its pin in the manifest"
+    )
+    assert checks(report)["artifacts_available"] is False
+
+
+WRONG_CHIP = merged_blob(app=app_blob(chip_id=0))  # an ESP32 build, otherwise sound
+
+
+def test_plan_never_proposes_an_artifact_built_for_another_chip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.1: sound, correctly pinned and admitted by class, but its app is for the ESP32."""
+    guest = entry("guest", WRONG_CHIP, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
+    repo = write_manifest(tmp_path / "repo", manifest([guest], resident_blob=RESIDENT))
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    cache = cache_with(repo, ("guest", WRONG_CHIP))
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "blocked"}
+    reason = "its app is built for esp32 (chip id 0), not the Cardputer's ESP32-S3 (chip id 9)"
+    assert next(a["reason"] for a in report["actions"] if a["id"] == "guest") == reason
+    assert checks(report)["selection_allowed"] is False
+    assert checks(report)["artifacts_available"] is True
+    assert report["bytes_to_copy"] == 0
+    assert f"BLOCKED /firmware/guest/v1.0/guest.bin: {reason}" in err
+    # Already on the card (copied by hand, say): still never kept as part of the library.
+    put(root, "firmware/guest/v1.0/guest.bin", WRONG_CHIP)
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert (code, actions(report)) == (1, {"meshcore": "skip", "guest": "blocked"})
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    state, blockers = readiness(report)
+    assert state == "not-ready"
+    assert "built for another chip: /firmware/guest/v1.0/guest.bin" in blockers
+
+
+def test_plan_never_copies_from_a_symlinked_cache_directory(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.3: the pinned file, but reached through a symlink below the cache root."""
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    put(tmp_path / "outside", "v1.0/guest.bin", GUEST)
+    cache = cache_with(repo)
+    cache.mkdir(parents=True)
+    (cache / "guest").symlink_to(tmp_path / "outside")
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "blocked"}
+    reason = next(a["reason"] for a in report["actions"] if a["id"] == "guest")
+    assert reason.startswith("cached artifact mismatch (guest in the cache is a symlink")
 
 
 def test_plan_never_overwrites_or_writes_through_anything(
@@ -433,6 +634,82 @@ def test_plan_surfaces_the_conditions_of_guests_it_keeps_or_copies(
     assert actions(report) == {"meshcore": "skip", "guest": "skip"}
     assert report["conditions"] == [{"firmware": "guest@v1.0", "condition": condition}]
     assert f"CONDITION guest@v1.0: {condition}" in err
+
+
+def readiness(report: dict[str, Any]) -> tuple[str, list[str]]:
+    verdict = report["daily_use_readiness"]
+    return verdict["state"], verdict["blockers"]
+
+
+def test_a_passing_plan_is_not_daily_use_readiness(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R46.3: the additive copies can be made, but the card also holds firmware nobody has
+    assessed for daily use. Both are reported, separately; nothing is planned away."""
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    put(root, "firmware/incompatible/v1.0/incompatible.bin", INCOMPATIBLE)
+    put(root, "firmware/guest/v0.9/guest.bin", b"an older version")
+    put(root, "firmware/guest/v1.0/notes.txt", b"an unknown file")
+    put(root, "firmware/guest/v1.0/._notes.txt", b"\x00\x05\x16\x07")
+    put(root, "my-private-tool.bin", b"\xe9 an unknown binary")  # plus the fixture's /downloads
+    before = snapshot(root)
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 0, err  # the copy plan itself is fine
+    assert actions(report) == {"meshcore": "skip", "guest": "copy"}
+    state, blockers = readiness(report)
+    assert state == "not-ready"
+    assert blockers == [
+        "incompatible or unassessed firmware: /firmware/incompatible/v1.0/incompatible.bin",
+        "versions the manifest doesn't list (unassessed): /firmware/guest/v0.9/guest.bin",
+        "unknown files under /firmware: /firmware/guest/v1.0/notes.txt",
+        "1 AppleDouble (._*) file(s)",
+        "2 .bin file(s) outside /firmware (counted, not named; unassessed, and Launcher may "
+        "offer them)",
+    ]
+    assert report["bin_files_outside_library"] == 2
+    assert "READINESS not-ready: incompatible or unassessed firmware" in err
+    assert "passed means only that the additive copies can be made" in err
+    # Reported, not removed: the plan still proposes only the copy.
+    assert {a["action"] for a in report["actions"]} == {"skip", "copy"}
+    assert snapshot(root) == before
+
+
+def test_readiness_is_never_more_than_a_call_for_owner_review(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R46.3: with nothing found against it, the card still needs the owner's review."""
+    root = card(tmp_path)
+    (root / "downloads" / "fw.bin").unlink()
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 0, err
+    assert readiness(report) == ("needs-owner-review", [])
+    assert "owner reviews" in report["daily_use_readiness"]["basis"]
+    assert "READINESS needs-owner-review" in err
+
+
+def test_readiness_counts_library_files_a_plan_does_not_fix(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Status counts a missing library file against readiness; a plan that copies it doesn't,
+    but a conflict it can't resolve still counts."""
+    root = card(tmp_path, library=False)
+    (root / "downloads" / "fw.bin").unlink()
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", b"modified by hand")
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    missing = "/firmware/guest/v1.0/guest.bin"
+    modified = "/firmware/meshcore/v1.0/meshcore.bin"
+    assert readiness(report) == (
+        "not-ready",
+        [f"library files not verified: {modified}, {missing}"],
+    )
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1  # the conflict fails the plan
+    assert actions(report) == {"meshcore": "conflict", "guest": "copy"}
+    assert readiness(report) == ("not-ready", [f"library files not verified: {modified}"])
 
 
 def test_plan_never_proposes_a_removal(
