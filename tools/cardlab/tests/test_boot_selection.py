@@ -10,6 +10,7 @@ several factory apps) or the bootloader would boot nothing, ``verify``'s report 
 """
 
 import dataclasses
+import json
 from pathlib import Path
 from typing import Any
 
@@ -402,9 +403,10 @@ def test_rgate_refuses_a_rollback_image_whose_boot_app_is_for_another_chip(
     # The Launcher layout with no otadata selection boots MeshCore's app0 (ota_0).
     mixed = launcher_read(tmp_path, "mixed.bin")
     assert session_verify(tmp_path, mixed, "launcher", **LAUNCHER) == 0  # guard
-    assert session_verify(
-        tmp_path, with_app(mixed, 0x170000, other_chip_app()), "launcher", **LAUNCHER
-    )
+    mixed = with_app(mixed, 0x170000, other_chip_app())
+    assert session_verify(tmp_path, mixed, "launcher", **LAUNCHER)
+    gate_report = json.loads((tmp_path / "report.json").read_text())
+    assert failed_checks(gate_report) == {"boot_app_chip_esp32s3"}
 
 
 def test_expect_boot_b_still_needs_the_selected_app_built_for_the_esp32s3(
@@ -418,3 +420,16 @@ def test_expect_boot_b_still_needs_the_selected_app_built_for_the_esp32s3(
     assert code == 1
     assert failed_conditions(report) == {"b_passes_verify"}
     assert report["b"]["failed_checks"] == ["boot_app_chip_esp32s3"]
+
+
+def test_a_boot_app_whose_hash_flag_was_changed_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The bootloader reads any nonzero flag as "hash appended", checks a digest that no longer
+    # matches the header, and refuses the app (review finding F2).
+    app = bytearray(app_image())
+    app[23] = 3
+    code, report, _ = verify(capsys, with_app(image(tmp_path, ota=(1, None)), 0x10000, bytes(app)))
+    assert code == 1
+    assert failed_checks(report) == {"boot_app_valid"}
+    assert report["boot_app"]["sha256_valid"] is False
