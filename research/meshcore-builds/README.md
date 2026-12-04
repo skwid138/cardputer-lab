@@ -68,33 +68,52 @@ A recipe is one JSON file in [`recipes/`](recipes/). It describes one build comp
   3. the tracked resolution is applied, and it may touch only those files;
   4. the result must be `source.tree`; it is written with `git archive --mtime=@<epoch>`.
 
-  This reproduces `e34760b` and the retained source tar exactly. Needs git ≥ 2.40 (`merge-tree --merge-base`).
+  This reproduces `e34760b` and the retained source tar exactly. It needs git ≥ 2.45: `merge-tree` accepts trees, not only commits, from 2.45 on (git 2.45.0 release notes). The script checks the version first.
+  - git runs without the caller's configuration: no global or system config, none of the `git -c` values inherited through `GIT_CONFIG_PARAMETERS`, no `GIT_DIR`-style overrides, and an explicit `tar.umask`. A user's config can change neither the tree id nor the archive.
 - **Essential package pins (R61.5).** Every recipe must pin:
   - `framework-arduinoespressif32`, `toolchain-xtensa-esp32s3` and `tool-esptoolpy`, which PlatformIO lists under `PACKAGES:` in its build log;
   - `tool-scons`, which runs the build and is not listed. Its version is checked only through its `package.json` in the cache.
 
   All pins are checked against the cache before the build. After it, the log must report every pinned package except `tool-scons`, each at its pinned version, and nothing unpinned.
-- **What the digest does not cover.** The script itself and cardlab (each build's provenance records their SHA-256s), the resolution file (pinned through the tree id it must produce), the host, and the PlatformIO core path.
+- **What the digest does not cover.**
+  - The script, `synthetic-prewrite.py`, the manifest and cardlab. Each build hashes them at its start, requires them unchanged at its end, and records the hashes under `tooling`.
+  - The resolution file, which is pinned through the tree id it must produce.
+  - The host and the PlatformIO core path.
 
 ### Checks on a recipe build
 
-A recipe build is a deployment candidate. A failure stops the build. A failure after the build leaves only the log in `--out`, because images are checked in the build directory before they are copied.
+A recipe build that passes every check is a deployment candidate (`"deployment_candidate": true`), but only with `--repo`, which verifies the recipe's commits. Without `--repo` the build still runs and records `false`, with a warning.
+
+A failure stops the build. A failure after the build leaves no images in `--out`, and never a `SHA256SUMS`: images are checked in the build directory before they are copied.
 
 1. **Input snapshots (R61.1).** The recipe and source tar are copied first and hashed at once. Everything after reads only the copies, in `--work/inputs`:
    - validation, pins, unpacking and the build;
    - the recorded digests;
    - the copies kept with the artifacts.
 
-   After the build, the copies must still have their starting digests. The source tree, minus `.pio`, must still be the verified tree. If an original path changed during the build, the script warns and records `origin_unchanged: false`; the build is still the snapshot's.
-2. **Source:** the tar is the recipe's git tree, with no `.git` entries. With `--repo`, the base and patch commits have the recipe's trees, each patch descends from the base, and neither contains the other.
+   After the build, these must still be unchanged:
+   - the copies (their starting digests);
+   - the source tree, minus `.pio` (the verified tree);
+   - the seeded library copy (its starting digest). The one exception is `integrity.dat`, which PlatformIO writes there; it is recorded as `written_by_platformio`;
+   - the tooling: the script, `synthetic-prewrite.py`, the manifest and cardlab's source.
+
+   If an original path changed during the build, the script warns and records `origin_unchanged: false`; the build is still the snapshot's.
+2. **Source:** the tar is the recipe's git tree, with no `.git` entries. It contains only regular files and directories, so no symlink can lead to content the tree id doesn't cover; the MeshCore tree has none. With `--repo`, the base and patch commits have the recipe's trees, each patch descends from the base, and neither contains the other.
 3. **Pins:** PlatformIO Core, the platform, every pinned package's `package.json`, and the seeded libraries' entry types and manifest digest. The seeded copy the build consumes must have the same digest.
-4. **Build log:** the pinned platform and every pinned package except `tool-scons`, as above.
-5. **Image and slot (R61.2, R61.4):** cardlab's `slot plan`, the check `fgate` (#48) runs before a real write. The script runs it against a synthetic 8 MiB image that holds only the manifest layout's partition table (`synthetic-prewrite.py`).
+4. **Environment:** every `pio` call gets an allowlisted environment and nothing else the caller exported:
+   - `PATH`, `HOME`, `TMPDIR` and the locale variables;
+   - the dead proxy and `SOURCE_DATE_EPOCH`;
+   - `PLATFORMIO_CORE_DIR` and `PLATFORMIO_BUILD_FLAGS`.
+
+   So no `PLATFORMIO_*`, `PYTHON*`, `CPATH`-style compiler search path or `NO_PROXY` reaches it. The names are recorded as `build_environment`. `@TREE@` and `@FW@` resolve to physical paths, the ones the compiler sees.
+5. **Build log:** the pinned platform and every pinned package except `tool-scons`, read from the `PACKAGES:` block only.
+6. **Image and slot (R61.2, R61.4):** cardlab's `slot plan`, the check `fgate` (#48) runs before a real write. The script runs it against a synthetic 8 MiB image that holds only the manifest layout's partition table (`synthetic-prewrite.py`).
    - **Structure:** one ESP32-S3 app image (segment structure, checksum, chip id, appended SHA-256, app description) ending exactly at the end of the file, with no trailing bytes.
    - **Slot fit:** it fits the `meshco` slot, and its erase range (whole 4 KiB sectors) stays inside the slot and clear of every other partition.
 
    No ESP image parsing is done in shell.
-6. **Stamp:** the image contains `MeshCore Cardputer v<lab version>`, no longer the stock splash, and still the app-reported `cardputer-v0.5.0`.
+7. **Stamp:** the image contains `MeshCore Cardputer v<lab version>`, no longer the stock splash, and still the app-reported `cardputer-v0.5.0`.
+8. **Binding:** after the copy, `firmware.bin`'s SHA-256 must equal the one cardlab checked (`slot-plan.json`). Every output must still have its post-copy digest when the provenance and `SHA256SUMS` are written.
 
 ### Seeded libraries (R61.6)
 
@@ -255,18 +274,32 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
   - `SHA256SUMS` over all of them.
 - `--repo` and `--integrate` only read the clone (`cat-file`, `rev-parse`, `merge-base`, and objects through alternates).
 - **The app description cardlab reports is the framework's** (`arduino-lib-builder`, `esp-idf: v4.4.7 38eeba213a`), not the lab version [V]. The lab version is in the splash string.
-- **Tests:** `bats research/meshcore-builds/tests` (50 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`). CI doesn't run them. They cover:
+- **Tests:** `bats research/meshcore-builds/tests` (61 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`, and git ≥ 2.45). CI doesn't run them. They cover:
   - argument and recipe validation, digest properties, and input checks against a fixture repository;
   - integration from a fixture repository, clean and with a tracked resolution. They check the clone is untouched and every refusal: unlisted conflicts, listed non-conflicts, a missing resolution, one touching other files, one giving another tree, and one for a recipe without conflicts;
   - recipe builds against a fake cache. Its `pio` ([`tests/fixtures/pio`](tests/fixtures/pio)) writes a structurally valid ESP32-S3 app made with cardlab's own test builders ([`tests/fixtures/make-app-image.py`](tests/fixtures/make-app-image.py)), and the log lines the script checks;
   - every build refusal: wrong tree, `.git` in the tar, pin mismatches, symlinks and FIFOs in the seed, a log with an unpinned, missing or no package, a bad checksum, bad hash, malformed segment, trailing bytes, wrong chip, missing app description, an otherwise valid oversized image, a missing stamp, a leftover stock splash, a missing app version, and a failed build;
   - input snapshots: an original replaced after the snapshot, originals changed during the build, a snapshot changed during the build, and a source file changed during the build;
+  - the rest of the build's integrity:
+    - the seed changing after the pin check, and the seeded copy changing during the build;
+    - the script, the layout helper or the manifest changing during the build;
+    - an image changed after cardlab checked it, or after it was copied;
+    - a package line outside the `PACKAGES:` block;
+    - a symlink in the source tree;
+    - the `pio` environment allowlist;
+    - a hostile git configuration (a `tar.umask`, autocrlf, and an attributes file with a clean filter);
+    - git older than 2.45;
+    - deployment-candidate status without `--repo`;
+  - reproducibility: the stub, like the compiler, keeps the build path unless a prefix map maps it. So the second-directory comparison can see a path leak, and the test shows it does without the map;
   - legacy mode's labelling and snapshot.
 - **Targeted mutation checks (2026-12-03):** each guarded condition was broken in turn in a scratch copy.
-  - **First pass (28 guards):** tree, `.git`, pins, log, stamp, app version, version base, stamp order, recipe validation, input checks and digest. Each now fails a test; 6 gaps were closed with stub knobs and tests.
-  - **R61 pass (25 guards):** snapshots, origin flags, tree after the build, seed entries, log coverage, cardlab verdict, essential pins, every integration rule and the legacy label. Two gaps were closed with tests: the unpack must use the snapshot, and the unlisted-conflict message. Two equivalent mutants remain, both defence in depth that the full suite cannot reach:
-    - the digest check on the seeded copy (the copy always equals the seed checked just before);
-    - `synthetic-prewrite.py`'s read-back comparison (the encoder always reproduces the layout).
+  - **First pass (28 guards):** tree, `.git`, pins, log, stamp, app version, version base, stamp order, recipe validation, input checks and digest. 6 gaps were closed with stub knobs and tests.
+    - **Correction:** the independent review later showed the stamp-presence guard still survived. The test's knob also tripped the stock-splash check, and the test matched only "version". The knob now embeds an unrelated version, the test matches the guard's own message, and the mutant is killed.
+  - **R61 pass (25 guards):** snapshots, origin flags, tree after the build, seed entries, log coverage, cardlab verdict, essential pins, every integration rule and the legacy label. Two gaps were closed: the unpack must use the snapshot, and the unlisted-conflict message.
+  - **Review-fix pass (15 guards):** tooling hashes, the seeded copy before and after the build, the plan binding, the output re-hash, the environment allowlist, the `PACKAGES:` block, the source tree's entry types, physical paths, the `--repo` rule for candidates, the git scrubbing, the git version check, and the stamp. A test fails for each, after one more test was added (an image changed after cardlab checked it).
+  - **Equivalent mutants (defence in depth, documented):**
+    - `synthetic-prewrite.py`'s read-back comparison: the encoder always reproduces the layout;
+    - the explicit `tar.umask`: once the config scrubbing is in place, no configuration source is left that could set it.
 
 ## Provenance
 
@@ -297,6 +330,6 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
 - **The fallback's digests are path-dependent** (no prefix map). It has only 2,496 B of slot headroom, and its erase range is the whole slot.
 - **The slot check uses a synthetic table, not a device read.** It establishes that the image fits the manifest's Launcher layout. `fgate` must still plan against the real pre-write read (#48).
 - **Packages are pinned by version metadata, not content**, and the seed digest does not cover file modes or timestamps (see "Seeded libraries").
-- **Snapshots guard the inputs, not the cache.** The cached packages and libraries are checked before the build, not after it.
+- **Cached packages are checked before the build, by version.** The seeded library copy is checked before and after it. A package changed during a build would not be detected.
 
 Privacy review before committing: no keys, MACs, device data, flash-image digests, private folder names or absolute paths.

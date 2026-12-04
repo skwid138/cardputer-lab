@@ -73,7 +73,7 @@ _Avoid_: build script (the script executes a recipe), integration branch
 The SHA-256 of a build recipe's canonical form; its first 8 hex digits identify the build in its lab version.
 
 **Deployment candidate**:
-A lab build from a **Build recipe** that passed every build-time check, including cardlab's slot plan for its target slot; only such a build is written to the device for validation or use.
+A lab build from a **Build recipe** whose commits were verified and that passed every build-time check, including cardlab's slot plan for its target slot; only such a build is written to the device for validation or use.
 _Avoid_: release; a legacy build (experimental evidence, never a deployment candidate)
 
 **Lab version**:
