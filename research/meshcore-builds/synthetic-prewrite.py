@@ -8,9 +8,10 @@ ESP32-S3 app image (segments, checksum, appended SHA-256, app description, no tr
 and a write whose erased sectors stay inside the target slot and clear of every other partition.
 
 The image is not a device read. Apart from the table at 0x8000 every byte is 0xFF. The table
-is encoded here (ESP-IDF partition entries plus the MD5 entry). cardlab's own parser then reads
-it back, and it must reproduce the manifest's layout exactly, with a valid MD5 and no layout
-problems, or nothing is written. Prints a JSON summary of the layout and the LABEL slot.
+is encoded here (ESP-IDF partition entries plus the MD5 entry). cardlab reads it back with the
+same calls slot plan uses (flash_table, PartitionTable.valid, PartitionTable.labelled), and it
+must reproduce the manifest's layout exactly, valid by cardlab's strict verdict, with exactly
+one LABEL partition, or nothing is written. Prints a JSON summary of the layout and the slot.
 """
 
 import hashlib
@@ -29,7 +30,7 @@ def main(argv: list[str]) -> int:
     cardlab_src, manifest_path, label, output = argv
     sys.path.insert(0, cardlab_src)
     from cardlab.manifest import load
-    from cardlab.partitions import TABLE_MAX_LENGTH, TABLE_OFFSET, parse_partition_table
+    from cardlab.partitions import TABLE_MAX_LENGTH, TABLE_OFFSET, flash_table
 
     layout = load(Path(manifest_path)).layout
     entries = b"".join(
@@ -45,21 +46,17 @@ def main(argv: list[str]) -> int:
     image = bytearray(b"\xff" * layout.flash_size)
     image[TABLE_OFFSET : TABLE_OFFSET + len(table)] = table
 
-    parsed = parse_partition_table(
-        bytes(image[TABLE_OFFSET : TABLE_OFFSET + TABLE_MAX_LENGTH]), flash_size=len(image)
-    )
+    parsed = flash_table(bytes(image))
 
     def fields(p: object) -> tuple[object, ...]:
         return tuple(getattr(p, f) for f in ("label", "type", "subtype", "offset", "size", "flags"))
 
-    if (
-        parsed.md5_valid is not True
-        or parsed.problems
-        or [fields(p) for p in parsed.partitions] != [fields(p) for p in layout.partitions]
-    ):
+    if not parsed.valid or [fields(p) for p in parsed.partitions] != [
+        fields(p) for p in layout.partitions
+    ]:
         print("error: cardlab does not read back the manifest layout", file=sys.stderr)
         return 1
-    targets = [p for p in layout.partitions if p.label == label]
+    targets = parsed.labelled(label)
     if len(targets) != 1:
         print(f"error: the layout has {len(targets)} partitions labelled {label}", file=sys.stderr)
         return 1
