@@ -13,6 +13,7 @@ from cardlab.cli import main
 
 from builders import Entry
 from firmware_builders import (
+    GUEST_TABLE,
     LITTLEFS_BY_LABEL,
     MANIFEST_SOURCE,
     RESIDENT_LAYOUT,
@@ -21,6 +22,7 @@ from firmware_builders import (
     app_blob,
     entry,
     http_server,
+    malformed_app,
     manifest,
     merged_blob,
     sha256,
@@ -39,13 +41,13 @@ def checks(report: dict[str, Any]) -> dict[str, bool]:
     return {c["name"]: c["passed"] for c in report["checks"]}
 
 
-def bit_pirate_like(**kwargs: Any) -> dict[str, Any]:
+def bit_pirate_like(blob: bytes | None = None, **kwargs: Any) -> dict[str, Any]:
     defaults: dict[str, Any] = {
         "app_slot": 0x3E0000,
         "data": SPIFFS_DATA,
         "mounts": LITTLEFS_BY_LABEL,
     }
-    return entry("guest", merged_blob(), **(defaults | kwargs))
+    return entry("guest", blob or merged_blob(), **(defaults | kwargs))
 
 
 def setup(tmp_path: Path, guests: list[dict[str, Any]], **kwargs: Any) -> Path:
@@ -217,6 +219,9 @@ PASSED_HERE = {
         (f"{GUEST}.source.commit", "abc123", "commit is malformed"),
         (f"{GUEST}.id", "../evil", "id is malformed"),
         (f"{GUEST}.version", "..", "version is malformed"),
+        # FAT drops a trailing dot, so v1.0. would be v1.0 on the card.
+        (f"{GUEST}.version", "v1.0.", "version is malformed"),
+        (f"{GUEST}.id", "guest.", "id is malformed"),
         (f"{GUEST}.source.asset", "evil/x.bin", "asset is malformed"),
         (f"{GUEST}.format", "elf", "format must be one of"),
         (f"{GUEST}.assessment", _DELETE, "assessment is missing"),
@@ -286,6 +291,22 @@ def test_malformed_manifest_is_a_usage_error(
     assert message in err
 
 
+def test_fat_use_remaining_is_rejected_on_load_not_at_placement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.5: Launcher sizes FAT itself and never gives one the remaining space."""
+    fat = [{"label": "vfs", "subtype": "fat", "size": "use-remaining"}]
+    path = setup(tmp_path, [bit_pirate_like(data=fat)])
+    code, report, err = check(capsys, path, "guest")
+    assert (code, report) == (2, {})
+    assert "data[0].size use-remaining applies only to spiffs and littlefs" in err
+    assert "internal error" not in err
+    # The same declaration for SPIFFS or LittleFS is valid.
+    path = setup(tmp_path, [bit_pirate_like(data=[fat[0] | {"subtype": "littlefs"}])])
+    code, _, err = check(capsys, path, "guest")
+    assert code == 0, err
+
+
 def test_duplicate_entries_and_digests_are_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -295,6 +316,25 @@ def test_duplicate_entries_and_digests_are_rejected(
     assert code == 2
     assert "guest@v1.0 is listed more than once" in err
     assert "pinned by more than one entry" in err
+
+
+@pytest.mark.parametrize("asset", ["guest.bin", "other.bin"])
+def test_entries_sharing_an_sd_directory_on_fat_are_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], asset: str
+) -> None:
+    """R46.2: two distinct entries, but one directory on the case-insensitive FAT card.
+
+    With the same asset they are one file there; with different assets, one version directory.
+    """
+    upper = entry("guest", merged_blob(app=app_blob(0x222)), version="V1.0", sd=False)
+    upper["source"] |= {"asset": asset, "url": f"https://example.invalid/V1.0/{asset}"}
+    path = setup(tmp_path, [bit_pirate_like(), upper])
+    code, report, err = run(capsys, "fw", "list", "--manifest", str(path))
+    assert (code, report) == (2, {})
+    assert "guest@V1.0 and guest@v1.0 share one SD directory (/firmware/guest/v1.0/)" in err
+    code, _, err = run(capsys, "sd", "status", str(tmp_path), "--manifest", str(path))
+    assert code == 2
+    assert "share one SD directory" in err
 
 
 def test_unparseable_or_missing_manifest_is_a_usage_error(
@@ -346,6 +386,55 @@ def test_list_fails_on_a_mismatched_cached_artifact(
     assert "FAIL cache_has_no_mismatched_artifacts: guest@v1.0" in err
 
 
+def cache_file(tmp_path: Path, blob: bytes, ident: str = "guest") -> Path:
+    cached = tmp_path / "cache" / ident / "v1.0" / f"{ident}.bin"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(blob)
+    return cached
+
+
+@pytest.mark.parametrize(
+    ("part", "problem"),
+    [("checksum", "app checksum is invalid"), ("sha256", "app's appended SHA-256 is invalid")],
+)
+def test_a_malformed_artifact_is_never_verified_even_when_its_digest_is_pinned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], part: str, problem: str
+) -> None:
+    """R45.1: the pinned size and SHA-256 match, but the app image itself is broken."""
+    blob = merged_blob(app=malformed_app(part))
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "invalid"
+    assert checks(report) == {
+        "cache_has_no_mismatched_artifacts": True,
+        "cache_has_no_invalid_artifacts": False,
+    }
+    assert f"FAIL cache_has_no_invalid_artifacts: guest@v1.0 ({problem})" in err
+    code, report, _ = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    failed = {name for name, passed in checks(report).items() if not passed}
+    assert failed == {"guest@v1.0_artifact_verified"}
+    assert report["firmware"][1]["artifact"] == "invalid"
+
+
+def test_an_app_without_an_appended_hash_can_be_verified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The SHA-256 is checked only when the image says one is appended."""
+    blob = merged_blob(app=app_blob(hash_appended=False))
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 0, err
+    assert report["firmware"][2]["cache"]["state"] == "verified"
+
+
 # --- inspect ----------
 
 
@@ -368,6 +457,154 @@ def test_inspect_merged_image(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert install["data"] == [
         {"label": "spiffs", "subtype": "spiffs", "size": "0x70000", "payload_copied": False}
     ]
+
+
+MD5_DIGEST = 0x8000 + 32 * len(GUEST_TABLE) + 16  # the stored MD5 after GUEST_TABLE's entries
+
+
+def broken_table(kind: str) -> bytes:
+    """A merged image whose embedded table is structurally invalid; its app is sound."""
+    if kind == "md5":
+        blob = bytearray(merged_blob())
+        blob[MD5_DIGEST] ^= 0xFF
+        return bytes(blob)
+    if kind == "overlap":  # a valid MD5 over entries where spiffs overlaps the factory app
+        overlapping = [*GUEST_TABLE[:3], Entry(1, 0x82, 0x400000, 0x3E0000, "spiffs")]
+        return merged_blob(overlapping)
+    raise ValueError(kind)
+
+
+@pytest.mark.parametrize(
+    ("kind", "problem"),
+    [
+        ("md5", "partition table MD5 does not match its entries"),
+        ("overlap", "partition 'spiffs' overlaps 'factory'"),
+    ],
+)
+def test_inspect_fails_an_invalid_embedded_table_but_still_reports_the_install(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str, problem: str
+) -> None:
+    """R45.2: whether the input is sound and what Launcher would attempt stay separate."""
+    image = tmp_path / "guest.bin"
+    image.write_bytes(broken_table(kind))
+    code, report, err = run(capsys, "fw", "inspect", str(image))
+    assert code == 1
+    item = report["files"][0]
+    result = {c["name"]: c["passed"] for c in item["checks"]}
+    assert result == {
+        "recognised": True,
+        "partition_table_valid": False,
+        "launcher_installable": True,
+        "app_image_valid": True,
+        "chip_esp32s3": True,
+    }
+    assert item["partition_table"]["valid"] is False
+    assert problem in item["partition_table"]["problems"]
+    assert item["launcher_install"]["app_slot"] == "0x10000"  # still reported
+    assert f"FAIL guest.bin partition_table_valid {problem}" in err
+
+
+def test_a_pinned_artifact_with_an_invalid_embedded_table_is_never_verified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.2: the table is part of the cached artifact's validation verdict too."""
+    blob = broken_table("md5")
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "invalid"
+    assert (
+        "FAIL cache_has_no_invalid_artifacts: guest@v1.0 (embedded partition table is not "
+        "valid: partition table MD5 does not match its entries)" in err
+    )
+
+
+def overrunning_app() -> bytes:
+    """A merged image whose app is sound but longer than its 64 KiB partition: its last bytes
+    lie in the next partition, beyond what Launcher would install."""
+    table = [
+        Entry(1, 0x02, 0x9000, 0x6000, "nvs"),
+        Entry(0, 0x00, 0x10000, 0x10000, "factory"),
+        Entry(1, 0x82, 0x20000, 0x70000, "spiffs"),
+    ]
+    return merged_blob(table, app=app_blob(0x10400))
+
+
+def test_inspect_fails_an_app_that_runs_past_its_partition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.2: the app parses and its checksum holds, but only by reading past its partition."""
+    image = tmp_path / "guest.bin"
+    image.write_bytes(overrunning_app())
+    code, report, err = run(capsys, "fw", "inspect", str(image))
+    assert code == 1
+    item = report["files"][0]
+    failed = {c["name"] for c in item["checks"] if not c["passed"]}
+    assert failed == {"app_image_valid"}
+    assert item["app"]["checksum_valid"] is True
+    assert item["partition_table"]["valid"] is True
+    assert item["launcher_install"]["app_size"] == "0x10000"  # still reported
+    assert "runs past its 0x10000-byte partition" in err
+    assert "runs past the 0x10000 bytes Launcher would install" in err
+
+
+def test_a_pinned_artifact_whose_app_runs_past_its_partition_is_never_verified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.2: the same bound applies to a cached artifact's validation verdict."""
+    blob = overrunning_app()
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "invalid"
+    assert "runs past its 0x10000-byte partition" in err
+
+
+def test_an_app_that_exactly_fills_its_partition_is_sound(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.2, boundary: an app ending exactly at its partition's end is legitimate."""
+    table = [
+        Entry(1, 0x02, 0x9000, 0x6000, "nvs"),
+        Entry(0, 0x00, 0x10000, 0x10000, "factory"),
+        Entry(1, 0x82, 0x20000, 0x70000, "spiffs"),
+    ]
+    app = app_blob(0xFEB0)
+    assert len(app) == 0x10000  # header, segment, padding, checksum and hash: exactly 64 KiB
+    blob = merged_blob(table, app=app)
+    image = tmp_path / "guest.bin"
+    image.write_bytes(blob)
+    code, report, err = run(capsys, "fw", "inspect", str(image))
+    assert code == 0, err
+    assert report["files"][0]["launcher_install"]["app_size"] == "0x10000"
+    path = setup(tmp_path, [bit_pirate_like(blob, app_slot=0x10000)])
+    cache_file(tmp_path, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert (code, report["firmware"][2]["cache"]["state"]) == (0, "verified"), err
+
+
+def test_fetch_still_caches_a_pinned_artifact_built_for_another_chip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.1, control: a fetch verifies and keeps what was pinned, for research; the chip is an
+    admission question, which fw check and sd plan answer (no)."""
+    blob = merged_blob(app=app_blob(chip_id=0))
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob, klass="unassessed", sd=False)
+        code, report, err = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (0, "downloaded"), err
+    code, report, err = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    assert checks(report)["guest@v1.0_install_matches_artifact"] is False
+    assert "chip esp32" in err
 
 
 def test_inspect_names_a_known_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -907,6 +1144,22 @@ def test_fetch_fails_closed_on_digest_mismatch(
     assert leftovers(tmp_path) == []  # nothing kept, not even a partial file
 
 
+def test_fetch_never_caches_a_malformed_download_even_when_its_digest_is_pinned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R45.1: the right bytes, by the pin, but a broken app image: a definite no, nothing kept."""
+    blob = merged_blob(app=malformed_app("checksum"))
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code, report, err = fetch(capsys, path, "guest")
+    assert code == 1
+    artifact = report["artifacts"][0]
+    assert artifact["state"] == "invalid"
+    assert "app checksum is invalid" in artifact["detail"]
+    assert "INVALID cache/guest/v1.0/guest.bin" in err
+    assert leftovers(tmp_path) == []
+
+
 def test_fetch_treats_short_or_broken_transfers_as_retryable(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1019,6 +1272,44 @@ def test_fetch_never_overwrites_a_mismatched_cached_file(
     assert cached.read_bytes() == b"someone else's file"
 
 
+@pytest.mark.parametrize(
+    ("appears", "state", "code"),
+    [
+        (b"someone else's file", "mismatch", 1),
+        (None, "verified", 0),  # another fetch published the pinned file first
+    ],
+)
+def test_fetch_never_overwrites_a_file_that_appears_during_the_download(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    appears: bytes | None,
+    state: str,
+    code: int,
+) -> None:
+    """R45.4: the destination was free when checked, but is taken before publication."""
+    from cardlab import firmware
+
+    blob = merged_blob()
+    cached = tmp_path / "cache" / "guest" / "v1.0" / "guest.bin"
+    content = appears if appears is not None else blob
+
+    class Racing(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            if not cached.exists():
+                cached.write_bytes(content)  # arrives after the check, before publication
+            return super().read(size)
+
+    monkeypatch.setattr(firmware, "_open", lambda request, timeout: Racing(blob))
+    path = fetch_setup(tmp_path, "https://example.invalid", blob)
+    code_, report, err = fetch(capsys, path, "guest")
+    artifact = report["artifacts"][0]
+    assert (code_, artifact["state"]) == (code, state), err
+    assert "appeared during the download" in artifact["detail"]
+    assert cached.read_bytes() == content
+    assert leftovers(tmp_path) == ["guest/v1.0/guest.bin"]
+
+
 def test_a_symlink_in_the_cache_is_never_trusted(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1032,6 +1323,169 @@ def test_a_symlink_in_the_cache_is_never_trusted(
     code, report, _ = fetch(capsys, path, "guest")
     assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
     assert cached.is_symlink()
+
+
+def test_a_directory_at_the_artifact_path_is_a_mismatch_not_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding: a non-regular file where the artifact belongs is reported, not raised."""
+    blob = merged_blob()
+    path = fetch_setup(tmp_path, "http://127.0.0.1:9", blob)
+    (tmp_path / "cache" / "guest" / "v1.0" / "guest.bin").mkdir(parents=True)
+    code, report, err = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch"), err
+    assert "not a regular file" in report["artifacts"][0]["detail"]
+    code, report, _ = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert (code, report["firmware"][2]["cache"]["state"]) == (1, "mismatch")
+
+
+@pytest.mark.parametrize(
+    ("error", "state", "code"),
+    [
+        (PermissionError(1, "Operation not permitted"), "publish-failed", 1),
+        (FileExistsError(17, "File exists"), "verified", 0),  # see the R45.4 tests
+    ],
+)
+def test_a_cache_without_hard_links_is_a_definite_failure_not_a_retry(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError,
+    state: str,
+    code: int,
+) -> None:
+    """Review finding: publication needs link(); where the filesystem refuses it, retrying
+    can never help, so it exits 1 and says why, leaving nothing behind."""
+    import os
+
+    blob = merged_blob()
+    real_link = os.link
+
+    def link(src: str, dst: str, **kwargs: Any) -> None:
+        if isinstance(error, FileExistsError):
+            real_link(src, dst, **kwargs)  # the pinned file got there first
+        raise error
+
+    monkeypatch.setattr(os, "link", link)
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code_, report, err = fetch(capsys, path, "guest")
+    assert (code_, report["artifacts"][0]["state"]) == (code, state), err
+    if state == "publish-failed":
+        assert "hard link" in report["artifacts"][0]["detail"]
+        assert leftovers(tmp_path) == []
+
+
+def outside_cache(tmp_path: Path, component: str, blob: bytes | None) -> Path:
+    """Make ``component`` of cache/guest/v1.0 a symlink to a directory outside the cache.
+
+    With ``blob``, the outside directory holds the pinned file where the link leads.
+    """
+    outside = tmp_path / "outside"
+    target = outside / "v1.0" if component == "guest" else outside
+    target.mkdir(parents=True)
+    if blob is not None:
+        (target / "guest.bin").write_bytes(blob)
+    link = tmp_path / "cache" / ("guest" if component == "guest" else "guest/v1.0")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    return outside
+
+
+def files_under(directory: Path) -> list[str]:
+    return sorted(str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("component", ["guest", "version"])
+def test_a_symlinked_cache_directory_is_never_read_through(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], component: str
+) -> None:
+    """R45.3: the pinned file, but reached through a symlinked directory below the cache."""
+    blob = merged_blob()
+    path = setup(tmp_path, [bit_pirate_like(app_slot=0x10000)])
+    outside_cache(tmp_path, component, blob)
+    code, report, err = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert code == 1
+    assert report["firmware"][2]["cache"]["state"] == "mismatch"
+    assert "FAIL cache_has_no_mismatched_artifacts: guest@v1.0" in err
+    code, report, _ = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    assert checks(report)["guest@v1.0_artifact_verified"] is False
+
+
+def test_a_file_where_a_cache_directory_must_be_is_a_mismatch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blob = merged_blob()
+    path = fetch_setup(tmp_path, "http://127.0.0.1:9", blob)
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "guest").write_bytes(b"not a directory")
+    code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
+    assert (tmp_path / "cache" / "guest").read_bytes() == b"not a directory"
+
+
+@pytest.mark.parametrize("component", ["guest", "version"])
+def test_fetch_never_writes_through_a_symlinked_cache_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], component: str
+) -> None:
+    """R45.3: a download never lands outside the cache through a symlinked directory."""
+    blob = merged_blob()
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        outside = outside_cache(tmp_path, component, None)
+        code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
+    assert "not a directory" in report["artifacts"][0]["detail"]
+    assert files_under(outside) == []
+
+
+def test_fetch_refuses_a_symlinked_cache_directory_that_appears_after_the_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R45.3, fault injection: the cache looked empty when checked, then a directory below it
+    became a symlink before the download wrote anything. The write path refuses it too."""
+    from cardlab import firmware
+
+    blob = merged_blob()
+    real_read = firmware.read_cached
+    checked: list[str] = []
+
+    def stale_check(cache: Path, entry: Any) -> tuple[str, bytes | None, str]:
+        if not checked:
+            checked.append(entry.key)
+            outside_cache(tmp_path, "guest", None)  # the layout changes after this check
+            return "missing", None, ""
+        return real_read(cache, entry)
+
+    monkeypatch.setattr(firmware, "read_cached", stale_check)
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
+    assert "nothing was written through it" in report["artifacts"][0]["detail"]
+    assert files_under(tmp_path / "outside") == []
+
+
+def test_the_cache_root_itself_may_be_a_symlink(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pointing --cache (or .cache) at another disk is a deliberate choice of location."""
+    blob = merged_blob()
+    real = tmp_path / "elsewhere"
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        real.mkdir()
+        (tmp_path / "cache").symlink_to(real)
+        code, report, err = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (0, "downloaded"), err
+    assert files_under(real) == ["guest/v1.0/guest.bin"]
+    code, report, _ = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (0, "verified")
 
 
 @pytest.mark.parametrize("klass", ["incompatible", "unassessed"])

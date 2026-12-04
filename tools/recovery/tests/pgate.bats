@@ -430,6 +430,21 @@ JSON
   grep -q 'esp write-flash 0x190000' "$CALLS"
 }
 
+@test "pgate: a partly written offset is removed when writing it fails" {
+  printf() { # the offset's own write: part of it lands, then it fails (e.g. a full disk)
+    if [ "${1-}" = '%s\n' ] && [ "${2-}" = 0x190000 ]; then
+      builtin printf '0x1'
+      return 1
+    fi
+    builtin printf "$@"
+  }
+  run write
+  unset -f printf
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/part-offset.txt" ]
+}
+
 @test "pgate rehearsal: another partition of the device's own read as the source blocks the write" {
   SRCPART=spiffs
   run write
