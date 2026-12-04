@@ -591,6 +591,22 @@ def test_an_app_that_exactly_fills_its_partition_is_sound(
     assert (code, report["firmware"][2]["cache"]["state"]) == (0, "verified"), err
 
 
+def test_fetch_still_caches_a_pinned_artifact_built_for_another_chip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.1, control: a fetch verifies and keeps what was pinned, for research; the chip is an
+    admission question, which fw check and sd plan answer (no)."""
+    blob = merged_blob(app=app_blob(chip_id=0))
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob, klass="unassessed", sd=False)
+        code, report, err = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (0, "downloaded"), err
+    code, report, err = check(capsys, path, "guest", "--require-artifacts")
+    assert code == 1
+    assert checks(report)["guest@v1.0_install_matches_artifact"] is False
+    assert "chip esp32" in err
+
+
 def test_inspect_names_a_known_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     blob = merged_blob()
     path = setup(tmp_path, [bit_pirate_like()])

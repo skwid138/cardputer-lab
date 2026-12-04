@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 
 from cardlab import launcher
 from cardlab.app_image import AppImageError, parse_esp_image
+from cardlab.image import ESP32S3_CHIP_ID
 from cardlab.manifest import LOOPBACK_HOSTS, Firmware, Manifest, Mount
 from cardlab.partitions import TABLE_OFFSET, Partition, PartitionTableError, parse_partition_table
 
@@ -164,6 +165,24 @@ def app_problems(blob: bytes, plan: launcher.InstallPlan) -> list[str]:
             "install"
         )
     return problems
+
+
+def target_problem(blob: bytes) -> str | None:
+    """Why the app is not for the Cardputer's ESP32-S3, the way image verify's
+    boot_app_chip_esp32s3 judges a boot app: None when it is, or when there is no app to read.
+    """
+    try:
+        offset = launcher.install_plan(blob).app_offset
+        chip = parse_esp_image(blob[offset:]).chip_id
+    except (launcher.LauncherError, AppImageError):
+        return None  # not a sound image at all: integrity_problems says why
+    if chip == ESP32S3_CHIP_ID:
+        return None
+    name = CHIPS.get(chip, "an unknown chip")
+    return (
+        f"its app is built for {name} (chip id {chip}), not the Cardputer's ESP32-S3 "
+        f"(chip id {ESP32S3_CHIP_ID})"
+    )
 
 
 def _accept(firmware: Firmware, blob: bytes) -> tuple[str, str]:

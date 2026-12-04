@@ -455,6 +455,37 @@ def test_plan_never_copies_a_malformed_artifact_even_when_its_digest_is_pinned(
     assert checks(report)["artifacts_available"] is False
 
 
+WRONG_CHIP = merged_blob(app=app_blob(chip_id=0))  # an ESP32 build, otherwise sound
+
+
+def test_plan_never_proposes_an_artifact_built_for_another_chip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R64.1: sound, correctly pinned and admitted by class, but its app is for the ESP32."""
+    guest = entry("guest", WRONG_CHIP, app_slot=0x10000, data=SPIFFS_DATA, mounts=LITTLEFS_BY_LABEL)
+    repo = write_manifest(tmp_path / "repo", manifest([guest], resident_blob=RESIDENT))
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    cache = cache_with(repo, ("guest", WRONG_CHIP))
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1
+    assert actions(report) == {"meshcore": "skip", "guest": "blocked"}
+    reason = "its app is built for esp32 (chip id 0), not the Cardputer's ESP32-S3 (chip id 9)"
+    assert next(a["reason"] for a in report["actions"] if a["id"] == "guest") == reason
+    assert checks(report)["selection_allowed"] is False
+    assert checks(report)["artifacts_available"] is True
+    assert report["bytes_to_copy"] == 0
+    assert f"BLOCKED /firmware/guest/v1.0/guest.bin: {reason}" in err
+    # Already on the card (copied by hand, say): still never kept as part of the library.
+    put(root, "firmware/guest/v1.0/guest.bin", WRONG_CHIP)
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert (code, actions(report)) == (1, {"meshcore": "skip", "guest": "blocked"})
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    state, blockers = readiness(report)
+    assert state == "not-ready"
+    assert "built for another chip: /firmware/guest/v1.0/guest.bin" in blockers
+
+
 def test_plan_never_copies_from_a_symlinked_cache_directory(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

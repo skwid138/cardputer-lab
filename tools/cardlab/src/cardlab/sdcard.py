@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from cardlab.firmware import daily_use_library, display_path, rating, read_cached
+from cardlab.firmware import daily_use_library, display_path, rating, read_cached, target_problem
 from cardlab.manifest import Firmware, Manifest
 
 LIBRARY = "firmware"
@@ -43,7 +43,6 @@ _SYSTEM_FILES = (".metadata_never_index", ".ds_store")
 _LAUNCHER_DIRS = ("bkp", "downloads")
 _LAUNCHER_FILES = ("launcher_error.log",)
 _MESHCORE_DIRS = ("meshcore",)
-_CHUNK = 1 << 16
 
 
 @dataclass(frozen=True)
@@ -91,14 +90,6 @@ def category(path: str) -> str:
     return "library" if top == LIBRARY and len(parts) > 1 else "unmanaged"
 
 
-def _digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def fat_key(path: str) -> str:
     """The name FAT gives ``path``: without case, and without trailing dots or spaces in any
     component (FatFs create_name drops them, ESP-IDF v4.4.7 ff.c)."""
@@ -133,19 +124,24 @@ class Inventory:
         return None
 
 
-def _library_state(inventory: Inventory, firmware: Firmware) -> tuple[str, Item | None]:
-    """verified, modified, missing, not-a-file or ambiguous, for one entry's library path."""
+def _library_state(
+    inventory: Inventory, firmware: Firmware
+) -> tuple[str, Item | None, bytes | None]:
+    """verified, modified, missing, not-a-file or ambiguous, for one entry's library path,
+    with the file's bytes when verified."""
     item = inventory.find(firmware.sd_path)
     if inventory.ambiguous_at(firmware.sd_path) is not None:
-        return "ambiguous", item
+        return "ambiguous", item, None
     if item is None:
-        return "missing", None
+        return "missing", None, None
     if item.kind != "file":
-        return "not-a-file", item
+        return "not-a-file", item, None
     if item.size != firmware.source.size:
-        return "modified", item
-    same = _digest(inventory.root / item.path) == firmware.source.sha256
-    return ("verified" if same else "modified"), item
+        return "modified", item, None
+    blob = (inventory.root / item.path).read_bytes()  # the pinned size, checked above
+    if hashlib.sha256(blob).hexdigest() != firmware.source.sha256:
+        return "modified", item, None
+    return "verified", item, blob
 
 
 def _blocking_ancestor(inventory: Inventory, path: str) -> Item | None:
@@ -162,7 +158,7 @@ def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any
     inventory = Inventory(root, _walk(root))
     library: list[dict[str, Any]] = []
     for firmware in manifest.firmware:
-        state, item = _library_state(inventory, firmware)
+        state, item, blob = _library_state(inventory, firmware)
         if item is None and not firmware.sd:
             continue  # catalogued only, not wanted on the card, and not there
         library.append(
@@ -176,6 +172,8 @@ def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any
                 "state": state,
                 "case_differs": item is not None and item.path != firmware.sd_path,
                 "_firmware": firmware,
+                # The pinned bytes, but for which chip: only the verified file can say.
+                "_chip": target_problem(blob) if blob is not None else None,
             }
         )
     return inventory, library
@@ -246,7 +244,9 @@ READINESS_BASIS = (
 )
 
 
-def _readiness(summary: dict[str, Any], unverified: list[str]) -> dict[str, Any]:
+def _readiness(
+    summary: dict[str, Any], unverified: list[str], wrong_chip: list[str]
+) -> dict[str, Any]:
     """Whether the card's contents stand against daily use, apart from any copy plan.
 
     Never "ready": cardlab can only find reasons against, and the owner reviews the rest.
@@ -256,6 +256,8 @@ def _readiness(summary: dict[str, Any], unverified: list[str]) -> dict[str, Any]
         blockers.append("library files not verified: " + ", ".join(unverified))
     if outside := summary["outside_daily_use_library"]:
         blockers.append("incompatible or unassessed firmware: " + ", ".join(outside))
+    if wrong_chip:
+        blockers.append("built for another chip: " + ", ".join(wrong_chip))
     others = summary["other_versions_in_library"]
     if others:
         blockers.append("versions the manifest doesn't list (unassessed): " + ", ".join(others))
@@ -341,12 +343,13 @@ def status(root: Path, manifest: Manifest) -> dict[str, Any]:
         ),
     ]
     unverified = [e["path"] for e in library if e["state"] != "verified"]
+    wrong_chip = [e["path"] for e in library if e["_chip"]]
     return {
         "version": 1,
         "root": str(root),
         "library": [_public(e) for e in library],
         **summary,
-        "daily_use_readiness": _readiness(summary, unverified),
+        "daily_use_readiness": _readiness(summary, unverified, wrong_chip),
         "checks": checks,
         "notes": [
             *_notes(inventory, summary),
@@ -372,9 +375,9 @@ def _refusal(manifest: Manifest, firmware: Firmware) -> str | None:
     return None
 
 
-def _cache_refusal(cache: Path, firmware: Firmware) -> str | None:
+def _cache_refusal(cached: tuple[str, bytes | None, str], firmware: Firmware) -> str | None:
     """Why the cached artifact can't be copied: None when it is verified."""
-    state, _, problem = read_cached(cache, firmware)
+    state, _, problem = cached
     if state == "verified":
         return None
     if state == "invalid":
@@ -429,7 +432,14 @@ def plan(
             "class": firmware.assessment.compatibility_class if firmware.assessment else None,
             "daily_use_library": daily_use_library(manifest, firmware),
         }
-        refusal = _refusal(manifest, firmware)
+        # Which chip the pinned bytes are for, from the verified copy on the card, or else the
+        # verified cache: an app for another chip never goes into the daily-use library.
+        cached = read_cached(cache, firmware)
+        if entry is not None and entry["state"] == "verified":
+            target = entry["_chip"]
+        else:
+            target = target_problem(cached[1]) if cached[1] is not None else None
+        refusal = _refusal(manifest, firmware) or target
         if refusal is None and firmware.assessment is not None:
             # A guest on the card is only usable while its conditions hold.
             conditions.extend(
@@ -458,8 +468,8 @@ def plan(
                 "action": "conflict",
                 "reason": f"/{blocker.path} is a {blocker.kind}, not a directory",
             }
-        elif (cached := _cache_refusal(cache, firmware)) is not None:
-            action |= {"action": "blocked", "reason": cached}
+        elif (unavailable := _cache_refusal(cached, firmware)) is not None:
+            action |= {"action": "blocked", "reason": unavailable}
         else:
             source = cache / firmware.id / firmware.version / firmware.source.asset
             action |= {
@@ -485,6 +495,7 @@ def plan(
         for e in library
         if e["state"] != "verified" and e["path"].casefold() not in copied
     ]
+    wrong_chip = [e["path"] for e in library if e["_chip"]]
     conflicts = [a["path"] for a in actions if a["action"] == "conflict"]
     blocked = [a["path"] for a in actions if a["action"] == "blocked" and a["path"] not in refused]
     checks = [
@@ -502,7 +513,7 @@ def plan(
         "bytes_needed_estimate": needed,
         "free_bytes": free,
         **summary,
-        "daily_use_readiness": _readiness(summary, unverified),
+        "daily_use_readiness": _readiness(summary, unverified, wrong_chip),
         "conditions": conditions,
         "checks": checks,
         "notes": [
