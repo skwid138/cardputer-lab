@@ -99,30 +99,36 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def fat_key(path: str) -> str:
+    """The name FAT gives ``path``: without case, and without trailing dots or spaces in any
+    component (FatFs create_name drops them, ESP-IDF v4.4.7 ff.c)."""
+    return "/".join(part.rstrip(". ") for part in path.split("/")).casefold()
+
+
 @dataclass
 class Inventory:
     root: Path
     items: list[Item]
 
     def __post_init__(self) -> None:
-        self.by_key = {i.path.casefold(): i for i in self.items}
-        keys = [i.path.casefold() for i in self.items]
-        # On a case-sensitive staging directory two names can differ only in case; on the FAT
-        # card they would be one file, so which one is meant is ambiguous.
+        self.by_key = {fat_key(i.path): i for i in self.items}
+        keys = [fat_key(i.path) for i in self.items]
+        # On a staging directory two names can differ only in case or trailing dots; on the
+        # FAT card they would be one, so which one is meant is ambiguous.
         self.ambiguous = {k for k in keys if keys.count(k) > 1}
 
     def find(self, path: str) -> Item | None:
-        return self.by_key.get(path.casefold())
+        return self.by_key.get(fat_key(path))
 
     def ambiguous_at(self, path: str) -> str | None:
         """The first of ``path``'s directories, or ``path`` itself, that names two entries.
 
-        Two directories that differ only in case would be one directory on the FAT card, so
+        Two directories that differ only in case (or trailing dots) are one on the FAT card, so
         what lies below them is ambiguous too, even where the file names themselves are unique.
         """
         pure = PurePosixPath(path)
         for candidate in (*reversed(pure.parents[:-1]), pure):
-            if str(candidate).casefold() in self.ambiguous:
+            if fat_key(str(candidate)) in self.ambiguous:
                 return str(candidate)
         return None
 
@@ -438,8 +444,9 @@ def plan(
         elif (twin := inventory.ambiguous_at(firmware.sd_path)) is not None:
             action |= {
                 "action": "conflict",
-                "reason": f"ambiguous: /{twin} differs only in case from another name, and FAT "
-                "would make them one; never written into; resolve it by hand",
+                "reason": f"ambiguous: /{twin} differs only in case or trailing dots from "
+                "another name, and FAT would make them one; never written into; resolve it by "
+                "hand",
             }
         elif state in ("modified", "not-a-file"):
             action |= {

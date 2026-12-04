@@ -181,6 +181,7 @@ uv run cardlab fw check bruce --resident-label spiffs
   - Every download, whatever its class, goes to a temporary file and is kept only if its size and SHA-256 match.
     - Wrong bytes, or more than the pinned size, are deleted and fail (exit 1).
     - The pinned bytes that aren't a sound image are deleted too, as `invalid` (exit 1): fetching again brings the same bytes.
+    - A cache on a filesystem without hard links (FAT, exFAT, some network shares) can't publish: `publish-failed` (exit 1), nothing kept.
     - A network or HTTP error, a short transfer, a dropped connection or a local write error deletes the partial file and exits 5 (worth retrying).
   - Redirects are followed, but never from https to plain http (except to a loopback host).
   - A cached file is verified, never overwritten; a mismatched or invalid one is left for you to inspect. That holds for a file that appears while the download runs, too: a verified download is published with a hard link, which never replaces an existing name, and the file that got there first is judged like any cached file. The cache must therefore be on a filesystem with hard links. `--dry-run` downloads nothing.
@@ -206,7 +207,7 @@ Manifest rules, enforced on every load (an invalid manifest exits 2, listing eve
 - unknown or missing fields, malformed digests, commits, sizes or dates;
 - an `upstream_digest` that disagrees with the pinned `sha256`;
 - a URL that isn't https (http only to a loopback host), or doesn't end in the asset name;
-- ids, versions and assets that aren't plain path components (no `/`, no `..`);
+- ids, versions and assets that aren't plain path components (no `/`, no `..`), and ids or versions ending in a dot, which FAT would drop;
 - a missing `mounts` key (write `mounts = []` for a firmware that mounts nothing);
 - a guest without a `class` or `validation`, or with a value outside the lists above;
 - `conditions` missing on a `compatible-with-conditions` guest, or present on any other class;
@@ -246,7 +247,7 @@ uv run cardlab sd plan /path/to/staging bit-pirate
 ```
 
 - **`sd status DIR`** reports each library file as `verified`, `modified`, `missing`, `not-a-file` or `ambiguous`.
-  - `ambiguous`: two names that differ only in case, which a FAT card would treat as one: the file's own name, or any directory above it (`/firmware`, `/firmware/<id>`, `/firmware/<id>/<version>`). Only a case-sensitive staging directory can hold both.
+  - `ambiguous`: two names that differ only in case or in trailing dots or spaces, which a FAT card would treat as one: the file's own name, or any directory above it (`/firmware`, `/firmware/<id>`, `/firmware/<id>/<version>`). Only a staging directory can hold both.
   - Only library files are opened, to hash them.
   - `missing` counts only entries with `sd = true`. Entries with `sd = false` are reported when present.
   - Each entry carries its `class` and `daily_use_library` (`null` for the launcher and the resident).

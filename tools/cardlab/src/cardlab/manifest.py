@@ -32,8 +32,9 @@ from cardlab.partitions import Partition, layout_problems, subtype_code, type_co
 SCHEMA = 1
 MANIFEST_RELATIVE = Path("manifests") / "firmware.toml"
 
-_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
-_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,47}")
+# No trailing dot: FAT drops it (FatFs create_name), so v1.0. would be v1.0 on the SD card.
+_ID = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,46}[a-z0-9_-])?")
+_VERSION = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._+-]{0,46}[A-Za-z0-9_+-])?")
 _ASSET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\.bin")
 _LABEL = re.compile(r"[A-Za-z0-9_.-]{1,15}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")

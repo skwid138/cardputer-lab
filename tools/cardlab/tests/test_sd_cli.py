@@ -353,7 +353,24 @@ def test_ancestors_differing_only_in_case_are_ambiguous(
     code, report, _ = sd(capsys, repo, "plan", str(root))
     action = next(a for a in report["actions"] if a["id"] == "guest")
     assert action["action"] == "conflict"
-    assert f"{ambiguous} differs only in case from another name" in action["reason"]
+    assert (
+        f"{ambiguous} differs only in case or trailing dots from another name" in action["reason"]
+    )
+
+
+def test_a_trailing_dot_twin_is_ambiguous_too(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding: FAT drops trailing dots and spaces (FatFs create_name), so v1.0. and
+    v1.0 would be one directory on the card."""
+    root = card(tmp_path)
+    put(root, "firmware/guest/v1.0./notes.txt", b"beside the library")
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    assert next(e for e in report["library"] if e["id"] == "guest")["state"] == "ambiguous"
+    code, report, _ = sd(capsys, repo, "plan", str(root))
+    action = next(a for a in report["actions"] if a["id"] == "guest")
+    assert action["action"] == "conflict"
 
 
 @pytest.mark.parametrize("listing", ["real", "simulated"])

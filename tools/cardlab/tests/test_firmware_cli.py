@@ -219,6 +219,9 @@ PASSED_HERE = {
         (f"{GUEST}.source.commit", "abc123", "commit is malformed"),
         (f"{GUEST}.id", "../evil", "id is malformed"),
         (f"{GUEST}.version", "..", "version is malformed"),
+        # FAT drops a trailing dot, so v1.0. would be v1.0 on the card.
+        (f"{GUEST}.version", "v1.0.", "version is malformed"),
+        (f"{GUEST}.id", "guest.", "id is malformed"),
         (f"{GUEST}.source.asset", "evil/x.bin", "asset is malformed"),
         (f"{GUEST}.format", "elf", "format must be one of"),
         (f"{GUEST}.assessment", _DELETE, "assessment is missing"),
@@ -1235,6 +1238,59 @@ def test_a_symlink_in_the_cache_is_never_trusted(
     code, report, _ = fetch(capsys, path, "guest")
     assert (code, report["artifacts"][0]["state"]) == (1, "mismatch")
     assert cached.is_symlink()
+
+
+def test_a_directory_at_the_artifact_path_is_a_mismatch_not_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding: a non-regular file where the artifact belongs is reported, not raised."""
+    blob = merged_blob()
+    path = fetch_setup(tmp_path, "http://127.0.0.1:9", blob)
+    (tmp_path / "cache" / "guest" / "v1.0" / "guest.bin").mkdir(parents=True)
+    code, report, err = fetch(capsys, path, "guest")
+    assert (code, report["artifacts"][0]["state"]) == (1, "mismatch"), err
+    assert "not a regular file" in report["artifacts"][0]["detail"]
+    code, report, _ = run(
+        capsys, "fw", "list", "--manifest", str(path), "--cache", str(tmp_path / "cache")
+    )
+    assert (code, report["firmware"][2]["cache"]["state"]) == (1, "mismatch")
+
+
+@pytest.mark.parametrize(
+    ("error", "state", "code"),
+    [
+        (PermissionError(1, "Operation not permitted"), "publish-failed", 1),
+        (FileExistsError(17, "File exists"), "verified", 0),  # see the R45.4 tests
+    ],
+)
+def test_a_cache_without_hard_links_is_a_definite_failure_not_a_retry(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError,
+    state: str,
+    code: int,
+) -> None:
+    """Review finding: publication needs link(); where the filesystem refuses it, retrying
+    can never help, so it exits 1 and says why, leaving nothing behind."""
+    import os
+
+    blob = merged_blob()
+    real_link = os.link
+
+    def link(src: str, dst: str, **kwargs: Any) -> None:
+        if isinstance(error, FileExistsError):
+            real_link(src, dst, **kwargs)  # the pinned file got there first
+        raise error
+
+    monkeypatch.setattr(os, "link", link)
+    with http_server({"/dl/guest.bin": blob}) as base:
+        path = fetch_setup(tmp_path, base, blob)
+        code_, report, err = fetch(capsys, path, "guest")
+    assert (code_, report["artifacts"][0]["state"]) == (code, state), err
+    if state == "publish-failed":
+        assert "hard link" in report["artifacts"][0]["detail"]
+        assert leftovers(tmp_path) == []
 
 
 def outside_cache(tmp_path: Path, component: str, blob: bytes | None) -> Path:

@@ -240,12 +240,15 @@ def read_cached(cache: Path, firmware: Firmware) -> tuple[str, bytes | None, str
             except FileNotFoundError:
                 return "missing", None, ""
             except OSError as error:
-                if error.errno != errno.ELOOP:
-                    raise
-                return "mismatch", None, "the cached file is a symlink"
+                if error.errno == errno.ELOOP:
+                    return "mismatch", None, "the cached file is a symlink"
+                # A socket or device, say: anything that won't open as a file is not the file.
+                return "mismatch", None, f"the cached file can't be read ({error.strerror})"
+            # Checked on the descriptor, before any file object: Python refuses a directory.
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.close(descriptor)
+                return "mismatch", None, "the cached file is not a regular file"
             with os.fdopen(descriptor, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    return "mismatch", None, "the cached file is not a regular file"
                 blob = handle.read(firmware.source.size + 1)  # one byte more shows a longer file
     except CacheLayoutError as error:
         return "mismatch", None, f"{error}; nothing is read through it"
@@ -767,13 +770,15 @@ def _download(firmware: Firmware, cache: Path, opener: Opener) -> tuple[str, str
     Returns (state, detail): downloaded, digest-mismatch (the wrong bytes, or more than the
     pinned size: a definite no), invalid (the pinned bytes, but not a sound image: a definite
     no), mismatch (a symlink or file where a cache directory must be: nothing is written),
-    taken (a file appeared at the artifact's path during the download: left untouched) or
+    taken (a file appeared at the artifact's path during the download: left untouched),
+    publish-failed (the cache's filesystem has no hard links: a definite no) or
     download-failed (network, HTTP, a short transfer or a local write error: worth retrying).
     Nothing but a verified file is ever published, and nothing is ever overwritten.
     """
     try:
         with _artifact_directory(cache, firmware, create=True) as directory:
-            assert directory is not None  # created
+            if directory is None:  # created, then gone before it could be opened
+                return "download-failed", "the cache directory vanished while it was created"
             return _download_into(directory, firmware, opener)
     except CacheLayoutError as error:
         return "mismatch", f"{error}; nothing was written through it"
@@ -813,7 +818,14 @@ def _download_into(directory: int, firmware: Firmware, opener: Opener) -> tuple[
             os.link(temporary, asset, src_dir_fd=directory, dst_dir_fd=directory)
         except FileExistsError:
             return "taken", ""
-        os.fsync(directory)
+        except OSError as error:
+            # FAT, exFAT and some network shares have no hard links: retrying can't help.
+            return "publish-failed", (
+                f"the cache can't publish with a hard link ({error.strerror}); put the cache on "
+                "a filesystem with hard links"
+            )
+        with contextlib.suppress(OSError):
+            os.fsync(directory)  # the file is published either way; this only adds durability
         return "downloaded", ""
     except urllib.error.URLError as error:
         return "download-failed", str(error.reason)
@@ -931,6 +943,6 @@ def fetch(
     if states <= good:
         return report, EXIT_OK
     # A wrong or broken file is a definite "no"; a network failure is worth retrying.
-    if states & {"mismatch", "digest-mismatch", "invalid"}:
+    if states & {"mismatch", "digest-mismatch", "invalid", "publish-failed"}:
         return report, EXIT_FAILED
     return report, EXIT_UPSTREAM
