@@ -49,9 +49,27 @@ GUEST_TABLE = [
 ]
 
 
-def app_blob(payload: int = 0x800, chip_id: int = 9) -> bytes:
+def app_blob(payload: int = 0x800, chip_id: int = 9, *, hash_appended: bool = True) -> bytes:
     segment = app_description(version="v9.9.9", project="fake_guest") + b"\x11" * payload
-    return esp_image(ImageSpec(segments=[(0x3C000020, segment)], chip_id=chip_id))
+    spec = ImageSpec(segments=[(0x3C000020, segment)], chip_id=chip_id, hash_appended=hash_appended)
+    return esp_image(spec)
+
+
+def malformed_app(part: str, payload: int = 0x800) -> bytes:
+    """A deliberately malformed app: only its checksum, or only its appended SHA-256, is wrong.
+
+    A wrong checksum gets a recomputed SHA-256, so that the hash still matches and the checksum
+    is the one thing broken.
+    """
+    body = bytearray(app_blob(payload))
+    if part == "checksum":
+        body[-33] ^= 0xFF  # the checksum byte ends the block before the 32-byte hash
+        body[-32:] = hashlib.sha256(body[:-32]).digest()
+    elif part == "sha256":
+        body[-1] ^= 0xFF
+    else:
+        raise ValueError(part)
+    return bytes(body)
 
 
 def merged_blob(

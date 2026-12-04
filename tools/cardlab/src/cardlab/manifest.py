@@ -32,8 +32,9 @@ from cardlab.partitions import Partition, layout_problems, subtype_code, type_co
 SCHEMA = 1
 MANIFEST_RELATIVE = Path("manifests") / "firmware.toml"
 
-_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
-_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,47}")
+# No trailing dot: FAT drops it (FatFs create_name), so v1.0. would be v1.0 on the SD card.
+_ID = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,46}[a-z0-9_-])?")
+_VERSION = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._+-]{0,46}[A-Za-z0-9_+-])?")
 _ASSET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\.bin")
 _LABEL = re.compile(r"[A-Za-z0-9_.-]{1,15}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -153,9 +154,14 @@ class Firmware:
         return f"{self.id}@{self.version}"
 
     @property
+    def sd_directory(self) -> str:
+        """Its directory in the SD card's firmware library, relative to the card's root."""
+        return f"firmware/{self.id}/{self.version}"
+
+    @property
     def sd_path(self) -> str:
         """Where the firmware library keeps it on the SD card, relative to the card's root."""
-        return f"firmware/{self.id}/{self.version}/{self.source.asset}"
+        return f"{self.sd_directory}/{self.source.asset}"
 
 
 @dataclass(frozen=True)
@@ -359,6 +365,12 @@ def _install(r: _Reader) -> Install:
         elif raw is not None:
             d.problems.append(
                 f"{d.where}.size must be a positive integer or {launcher.USE_REMAINING}"
+            )
+        if size == launcher.USE_REMAINING and fs == "fat":
+            # Launcher sizes FAT itself (sys/system from the image, else its default) and
+            # never gives a FAT partition the remaining space; placement can't model it.
+            d.problems.append(
+                f"{d.where}.size {launcher.USE_REMAINING} applies only to spiffs and littlefs"
             )
         d.done()
         if fs:
@@ -570,6 +582,18 @@ def load(path: Path) -> Manifest:
     digests = [f.source.sha256 for f in firmware if f.source.sha256]
     for digest in sorted({d for d in digests if digests.count(d) > 1}):
         problems.append(f"sha256 {digest[:12]}... is pinned by more than one entry")
+    # The SD card is FAT, where names differing only in case are one name: two entries (say
+    # versions v1.0 and V1.0) must not share a /firmware/<id>/<version>/ directory there.
+    directories: dict[str, set[str]] = {}
+    for f in firmware:
+        if f.id and f.version:
+            directories.setdefault(f.sd_directory.casefold(), set()).add(f.key)
+    for directory, sharing in sorted(directories.items()):
+        if len(sharing) > 1:
+            problems.append(
+                f"{' and '.join(sorted(sharing))} share one SD directory (/{directory}/) on the "
+                "case-insensitive FAT card"
+            )
     if layout is not None:
         for role, ident in (("launcher", layout.launcher), ("resident", layout.resident)):
             if ident and sum(1 for f in firmware if f.id == ident) != 1:

@@ -16,6 +16,8 @@ The plan only ever adds entries selected for the card (sd = true, or named) that
 the resident and guests in the daily-use library (class compatible or compatible-with-conditions).
 It never proposes an incompatible or unassessed guest, and never proposes removing anything:
 other firmware versions, unmanaged files, backups and application data are reported and kept.
+A plan that can be made is not a card fit for daily use: daily-use readiness is a separate
+verdict, never more than "needs owner review", which the owner reviews before real migration.
 """
 
 import hashlib
@@ -25,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from cardlab.firmware import cache_state, daily_use_library, display_path, rating
+from cardlab.firmware import daily_use_library, display_path, rating, read_cached, target_problem
 from cardlab.manifest import Firmware, Manifest
 
 LIBRARY = "firmware"
@@ -41,7 +43,6 @@ _SYSTEM_FILES = (".metadata_never_index", ".ds_store")
 _LAUNCHER_DIRS = ("bkp", "downloads")
 _LAUNCHER_FILES = ("launcher_error.log",)
 _MESHCORE_DIRS = ("meshcore",)
-_CHUNK = 1 << 16
 
 
 @dataclass(frozen=True)
@@ -89,12 +90,10 @@ def category(path: str) -> str:
     return "library" if top == LIBRARY and len(parts) > 1 else "unmanaged"
 
 
-def _digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
+def fat_key(path: str) -> str:
+    """The name FAT gives ``path``: without case, and without trailing dots or spaces in any
+    component (FatFs create_name drops them, ESP-IDF v4.4.7 ff.c)."""
+    return "/".join(part.rstrip(". ") for part in path.split("/")).casefold()
 
 
 @dataclass
@@ -103,29 +102,46 @@ class Inventory:
     items: list[Item]
 
     def __post_init__(self) -> None:
-        self.by_key = {i.path.casefold(): i for i in self.items}
-        keys = [i.path.casefold() for i in self.items]
-        # On a case-sensitive staging directory two names can differ only in case; on the FAT
-        # card they would be one file, so which one is meant is ambiguous.
+        self.by_key = {fat_key(i.path): i for i in self.items}
+        keys = [fat_key(i.path) for i in self.items]
+        # On a staging directory two names can differ only in case or trailing dots; on the
+        # FAT card they would be one, so which one is meant is ambiguous.
         self.ambiguous = {k for k in keys if keys.count(k) > 1}
 
     def find(self, path: str) -> Item | None:
-        return self.by_key.get(path.casefold())
+        return self.by_key.get(fat_key(path))
+
+    def ambiguous_at(self, path: str) -> str | None:
+        """The first of ``path``'s directories, or ``path`` itself, that names two entries.
+
+        Two directories that differ only in case (or trailing dots) are one on the FAT card, so
+        what lies below them is ambiguous too, even where the file names themselves are unique.
+        """
+        pure = PurePosixPath(path)
+        for candidate in (*reversed(pure.parents[:-1]), pure):
+            if fat_key(str(candidate)) in self.ambiguous:
+                return str(candidate)
+        return None
 
 
-def _library_state(inventory: Inventory, firmware: Firmware) -> tuple[str, Item | None]:
-    """verified, modified, missing, not-a-file or ambiguous, for one entry's library path."""
+def _library_state(
+    inventory: Inventory, firmware: Firmware
+) -> tuple[str, Item | None, bytes | None]:
+    """verified, modified, missing, not-a-file or ambiguous, for one entry's library path,
+    with the file's bytes when verified."""
     item = inventory.find(firmware.sd_path)
+    if inventory.ambiguous_at(firmware.sd_path) is not None:
+        return "ambiguous", item, None
     if item is None:
-        return "missing", None
-    if firmware.sd_path.casefold() in inventory.ambiguous:
-        return "ambiguous", item
+        return "missing", None, None
     if item.kind != "file":
-        return "not-a-file", item
+        return "not-a-file", item, None
     if item.size != firmware.source.size:
-        return "modified", item
-    same = _digest(inventory.root / item.path) == firmware.source.sha256
-    return ("verified" if same else "modified"), item
+        return "modified", item, None
+    blob = (inventory.root / item.path).read_bytes()  # the pinned size, checked above
+    if hashlib.sha256(blob).hexdigest() != firmware.source.sha256:
+        return "modified", item, None
+    return "verified", item, blob
 
 
 def _blocking_ancestor(inventory: Inventory, path: str) -> Item | None:
@@ -142,9 +158,9 @@ def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any
     inventory = Inventory(root, _walk(root))
     library: list[dict[str, Any]] = []
     for firmware in manifest.firmware:
-        state, item = _library_state(inventory, firmware)
-        if state == "missing" and not firmware.sd:
-            continue  # catalogued only; not wanted on the card
+        state, item, blob = _library_state(inventory, firmware)
+        if item is None and not firmware.sd:
+            continue  # catalogued only, not wanted on the card, and not there
         library.append(
             {
                 "path": "/" + (item.path if item else firmware.sd_path),
@@ -156,6 +172,8 @@ def _scan(root: Path, manifest: Manifest) -> tuple[Inventory, list[dict[str, Any
                 "state": state,
                 "case_differs": item is not None and item.path != firmware.sd_path,
                 "_firmware": firmware,
+                # The pinned bytes, but for which chip: only the verified file can say.
+                "_chip": target_problem(blob) if blob is not None else None,
             }
         )
     return inventory, library
@@ -172,10 +190,13 @@ def _summary(
     unmanaged_library: list[str] = []
     other_versions: list[str] = []
     appledouble_library: list[str] = []
+    binaries = 0
     for item in inventory.items:
         if item.kind == "dir":
             continue
         kind = category(item.path)
+        if item.kind == "file" and _unassessed_binary(item.path, kind):
+            binaries += 1
         in_library = item.path.casefold().startswith(LIBRARY + "/")
         if kind == "library":
             if "/" + item.path.casefold() not in managed:
@@ -197,6 +218,63 @@ def _summary(
         "other_versions_in_library": other_versions,
         "outside_daily_use_library": outside,
         "appledouble_in_library": appledouble_library,
+        "bin_files_outside_library": binaries,
+    }
+
+
+def _unassessed_binary(path: str, kind: str) -> bool:
+    """A .bin file outside /firmware that Launcher may offer: in an unknown place or /downloads.
+
+    Launcher's /downloads holds firmware it fetched; its /bkp holds partition backups and
+    MeshCore's /meshcore holds app data, not firmware. Counted only: names outside /firmware
+    can be private.
+    """
+    lowered = path.casefold()
+    if not lowered.endswith(".bin"):
+        return False
+    return kind == "unmanaged" or (kind == "launcher" and lowered.startswith("downloads/"))
+
+
+READINESS_BASIS = (
+    "a read-only reading of /firmware against the manifest, and a count of .bin files "
+    "elsewhere; FAT32/MBR, Spotlight, other files and the firmware's behaviour on the device "
+    "are not checked. not-ready names what stands against daily use; needs-owner-review means "
+    "cardlab found nothing, and the owner reviews daily-use readiness before any real "
+    "migration. Nothing is deleted: any removal is a separate, owner-approved step"
+)
+
+
+def _readiness(
+    summary: dict[str, Any], unverified: list[str], wrong_chip: list[str]
+) -> dict[str, Any]:
+    """Whether the card's contents stand against daily use, apart from any copy plan.
+
+    Never "ready": cardlab can only find reasons against, and the owner reviews the rest.
+    """
+    blockers = []
+    if unverified:
+        blockers.append("library files not verified: " + ", ".join(unverified))
+    if outside := summary["outside_daily_use_library"]:
+        blockers.append("incompatible or unassessed firmware: " + ", ".join(outside))
+    if wrong_chip:
+        blockers.append("built for another chip: " + ", ".join(wrong_chip))
+    others = summary["other_versions_in_library"]
+    if others:
+        blockers.append("versions the manifest doesn't list (unassessed): " + ", ".join(others))
+    unknown = [p for p in summary["unmanaged_in_library"] if p not in others]
+    if unknown:
+        blockers.append("unknown files under /firmware: " + ", ".join(unknown))
+    if appledouble := summary["preserved"]["appledouble"]:
+        blockers.append(f"{appledouble} AppleDouble (._*) file(s)")
+    if binaries := summary["bin_files_outside_library"]:
+        blockers.append(
+            f"{binaries} .bin file(s) outside /firmware (counted, not named; unassessed, and "
+            "Launcher may offer them)"
+        )
+    return {
+        "state": "not-ready" if blockers else "needs-owner-review",
+        "blockers": blockers,
+        "basis": READINESS_BASIS,
     }
 
 
@@ -212,17 +290,30 @@ def _notes(inventory: Inventory, summary: dict[str, Any]) -> list[str]:
     ]
     if inventory.find(".metadata_never_index") is None:
         notes.append("no /.metadata_never_index: Spotlight may index the card (guide Stage 0)")
-    if preserved["appledouble"]:
+    # Targeted manual cleanup only (owner decision B7): name the library's own files, and
+    # never suggest a card-wide sweep that reaches Launcher's backups or application data.
+    named = summary["appledouble_in_library"]
+    elsewhere = preserved["appledouble"] - len(named)
+    if named:
         notes.append(
-            f"{preserved['appledouble']} AppleDouble (._*) files: remove them with dot_clean -m "
-            "on the card; cardlab never deletes"
+            f"{len(named)} AppleDouble (._*) file(s) under /firmware (appledouble_in_library): "
+            "with the owner's approval, remove exactly those by hand (Launcher would list "
+            "._*.bin as installers); cardlab never deletes"
         )
+    if elsewhere:
+        what = f"{elsewhere} more" if named else f"{elsewhere} AppleDouble (._*) file(s)"
+        notes.append(
+            f"{what} outside /firmware, beside application data (counted, not named): review "
+            "them with the owner before any change, and never clean up the whole card"
+        )
+
     if summary["outside_daily_use_library"]:
         notes.append(
             "on the card but outside the daily-use library (incompatible or unassessed): "
             + ", ".join(summary["outside_daily_use_library"])
-            + "; Launcher can install it from the card, so move it off by hand if it should "
-            "not be offered beside the real identity (cardlab never deletes)"
+            + "; Launcher can install it from the card, so if it should not be offered beside "
+            "the real identity, move exactly those files off by hand, with the owner's approval "
+            "(cardlab never deletes)"
         )
     if summary["other_versions_in_library"]:
         notes.append(
@@ -251,13 +342,20 @@ def status(root: Path, manifest: Manifest) -> dict[str, Any]:
             "no_appledouble_files", not appledouble, f"{appledouble} found" if appledouble else ""
         ),
     ]
+    unverified = [e["path"] for e in library if e["state"] != "verified"]
+    wrong_chip = [e["path"] for e in library if e["_chip"]]
     return {
         "version": 1,
         "root": str(root),
         "library": [_public(e) for e in library],
         **summary,
+        "daily_use_readiness": _readiness(summary, unverified, wrong_chip),
         "checks": checks,
-        "notes": _notes(inventory, summary),
+        "notes": [
+            *_notes(inventory, summary),
+            "passed means only that the library files are verified and complete; whether the "
+            "card's contents suit daily use is daily_use_readiness",
+        ],
         "passed": all(c["passed"] for c in checks),
     }
 
@@ -275,6 +373,21 @@ def _refusal(manifest: Manifest, firmware: Firmware) -> str | None:
     if not firmware.sd:
         return "sd = false in the manifest; review it and set sd = true to plan it"
     return None
+
+
+def _cache_refusal(cached: tuple[str, bytes | None, str], firmware: Firmware) -> str | None:
+    """Why the cached artifact can't be copied: None when it is verified."""
+    state, _, problem = cached
+    if state == "verified":
+        return None
+    if state == "invalid":
+        # Fetching again brings the same bytes: the pin itself needs review.
+        return f"cached artifact invalid ({problem}); review its pin in the manifest"
+    if problem:
+        # A symlink, or something else where the cache needs a directory or file: fetch
+        # refuses it too, so it needs a look by hand.
+        return f"cached artifact {state} ({problem}); inspect the cache by hand"
+    return f"cached artifact {state}; run cardlab fw fetch {firmware.key}"
 
 
 def free_space(root: Path) -> tuple[int, int]:
@@ -319,7 +432,14 @@ def plan(
             "class": firmware.assessment.compatibility_class if firmware.assessment else None,
             "daily_use_library": daily_use_library(manifest, firmware),
         }
-        refusal = _refusal(manifest, firmware)
+        # Which chip the pinned bytes are for, from the verified copy on the card, or else the
+        # verified cache: an app for another chip never goes into the daily-use library.
+        cached = read_cached(cache, firmware)
+        if entry is not None and entry["state"] == "verified":
+            target = entry["_chip"]
+        else:
+            target = target_problem(cached[1]) if cached[1] is not None else None
+        refusal = _refusal(manifest, firmware) or target
         if refusal is None and firmware.assessment is not None:
             # A guest on the card is only usable while its conditions hold.
             conditions.extend(
@@ -331,7 +451,14 @@ def plan(
             refused.append(path)
         elif state == "verified":
             action |= {"action": "skip", "reason": "verified against the pinned SHA-256"}
-        elif state in ("modified", "not-a-file", "ambiguous"):
+        elif (twin := inventory.ambiguous_at(firmware.sd_path)) is not None:
+            action |= {
+                "action": "conflict",
+                "reason": f"ambiguous: /{twin} differs only in case or trailing dots from "
+                "another name, and FAT would make them one; never written into; resolve it by "
+                "hand",
+            }
+        elif state in ("modified", "not-a-file"):
             action |= {
                 "action": "conflict",
                 "reason": f"{state}: never overwritten; inspect and resolve it by hand",
@@ -341,11 +468,8 @@ def plan(
                 "action": "conflict",
                 "reason": f"/{blocker.path} is a {blocker.kind}, not a directory",
             }
-        elif (cached := cache_state(cache, firmware)) != "verified":
-            action |= {
-                "action": "blocked",
-                "reason": f"cached artifact {cached}; run cardlab fw fetch {firmware.key}",
-            }
+        elif (unavailable := _cache_refusal(cached, firmware)) is not None:
+            action |= {"action": "blocked", "reason": unavailable}
         else:
             source = cache / firmware.id / firmware.version / firmware.source.asset
             action |= {
@@ -364,6 +488,14 @@ def plan(
         _rounded(a["bytes"], block) for a in actions if a["action"] == "copy"
     ) + block * len(new_dirs)
     summary = _summary(inventory, library, manifest)
+    # Readiness of the card as the plan would leave it: its copies count as done.
+    copied = {a["path"].casefold() for a in actions if a["action"] == "copy"}
+    unverified = [
+        e["path"]
+        for e in library
+        if e["state"] != "verified" and e["path"].casefold() not in copied
+    ]
+    wrong_chip = [e["path"] for e in library if e["_chip"]]
     conflicts = [a["path"] for a in actions if a["action"] == "conflict"]
     blocked = [a["path"] for a in actions if a["action"] == "blocked" and a["path"] not in refused]
     checks = [
@@ -381,12 +513,15 @@ def plan(
         "bytes_needed_estimate": needed,
         "free_bytes": free,
         **summary,
+        "daily_use_readiness": _readiness(summary, unverified, wrong_chip),
         "conditions": conditions,
         "checks": checks,
         "notes": [
             *_notes(inventory, summary),
             "the plan proposes no removals: other firmware versions, unmanaged files, backups "
             "and application data stay; any cleanup is a separate, owner-approved step",
+            "passed means only that the additive copies can be made; whether the card's "
+            "contents suit daily use is daily_use_readiness",
         ],
         "passed": all(c["passed"] for c in checks),
     }
