@@ -238,10 +238,12 @@ def test_a_selected_entry_pending_verification_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], states: tuple[int, int]
 ) -> None:
     # A rollback-enabled bootloader aborts a pending entry instead of booting it; the image
-    # alone can't say which bootloader configuration will read it.
+    # alone can't say which bootloader configuration will read it. Since #57 b's own verify
+    # fails on it too: the app its boot_app_valid would have to check is open.
     code, report, _ = compare(capsys, *launch_pair(tmp_path, ota_states=states), *expect("bitpir"))
     assert code == 1
-    assert failed_conditions(report) == {CHECK}
+    assert failed_conditions(report) == {CHECK, "b_passes_verify"}
+    assert report["b"]["failed_checks"] == ["boot_app_valid"]
     assert check_detail(report) == (
         "b's selected otadata entry is pending verification, which a rollback-enabled "
         "bootloader would abort"

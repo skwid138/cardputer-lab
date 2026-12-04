@@ -7,6 +7,8 @@ LIB="$BATS_TEST_DIRNAME/../recovery.sh"
 FAKE_MAC="02:00:00:00:00:01"
 OTHER_MAC="02:00:00:00:00:02"
 SECURITY_DISABLED=$'Secure Boot: Disabled\nFlash Encryption: Disabled'
+STANDALONE_TABLE='{"partitions": [{"label": "spiffs", "type": "data", "subtype": "spiffs", "offset": "0x670000", "size": "0x180000"}]}'
+LAUNCHER_TABLE='{"partitions": [{"label": "mcdata", "type": "data", "subtype": "spiffs"}, {"label": "spiffs", "type": "data", "subtype": "spiffs"}]}'
 
 table_json() {
   # A Launcher-style layout: mcdata (SPIFFS) lowest, then a guest's LittleFS-on-spiffs.
@@ -62,6 +64,11 @@ setup() {
     echo "cardlab $*" >>"$CALLS"
     case "$1 $2" in
       "table show") printf '%s\n' "$TABLE_JSON"; return "${CARDLAB_TABLE_RC:-0}" ;;
+      "image verify")
+        # The migration source's own verify (standalone context), as rgate runs it.
+        printf '%s\n' "{\"version\": 1, \"passed\": true, \"partition_table\": ${SOURCE_TABLE-$STANDALONE_TABLE}}"
+        return "${CARDLAB_VERIFY_RC:-0}"
+        ;;
       "spiffs verify")
         [ -z "${VOLUME_HOOK-}" ] || eval "$VOLUME_HOOK"
         echo '{"passed": true}'
@@ -491,6 +498,27 @@ JSON
   done
 }
 
+@test "pgate migration: a source image that isn't standalone is refused before the device, whatever the session says" {
+  migration_mode
+  SOURCE_TABLE="$LAUNCHER_TABLE"
+  run write
+  [ "$status" -ne 0 ]
+  has "the migration source does not verify as the session's standalone image"
+  refute_device
+  SOURCE_TABLE="$STANDALONE_TABLE"
+  CARDLAB_VERIFY_RC=1
+  : >"$CALLS"
+  run write
+  [ "$status" -ne 0 ]
+  refute_device
+}
+
+@test "pgate migration leaves no captured session values behind in the caller's shell" {
+  migration_mode
+  pgate >/dev/null
+  [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]
+}
+
 @test "pgate migration: a second run keeps the first run's session record" {
   migration_mode
   run pgate
@@ -502,6 +530,9 @@ JSON
   [ "$status" -eq 0 ]
   cmp -s "$BATS_TEST_TMPDIR/first-session.json" "$P/gate-history/"*-before-pgate/session-now.json
   grep -q 20261204T000000Z "$P/session-now.json"
+  # The source's own verify report is kept too.
+  [ -s "$(ls -d "$P/gate-history/"*-before-pgate)/backup-verify.json" ]
+  [ -e "$(ls -d "$P/gate-history/"*-before-pgate)/backup-verify.log" ]
 }
 
 @test "pgate: a missing target partition blocks the write" {
@@ -546,6 +577,19 @@ JSON
   run write
   [ "$status" -ne 0 ]
   refute_written
+}
+
+@test "pgate: a target label that an app also carries blocks the write" {
+  # Launcher lets an OTA app share a label, and the table is valid, but a label that names
+  # more than one partition selects none (cardlab's PartitionTable.labelled).
+  TABLE_JSON='{"partitions": [
+   {"label": "mcdata", "type": "data", "subtype": "spiffs", "offset": "0x190000", "offset_bytes": 1638400, "size_bytes": 458752},
+   {"label": "mcdata", "type": "app", "subtype": "ota_1", "offset": "0x350000", "offset_bytes": 3473408, "size_bytes": 4063232}]}'
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/part-offset.txt" ]
+  [[ "$output" == *"the only partition with that label"* ]]
 }
 
 @test "pgate: a size mismatch between volume and partition blocks the write" {
@@ -808,6 +852,7 @@ esp() {
 cardlab() {
   case "\$1 \$2" in
     "table show") cat "$BATS_TEST_TMPDIR/table.json" ;;
+    "image verify") print '{"passed": true, "partition_table": $STANDALONE_TABLE}' ;;
     "spiffs verify") print '{"passed": true}' ;;
   esac
 }

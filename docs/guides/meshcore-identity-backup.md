@@ -240,11 +240,12 @@ macrec "$B/mac.txt" && cat "$B/mac.txt"
 |---|---|
 | `image_size_8mib`, `image_sha256_matches_sums` | The file is a complete 8 MiB read and has not changed since its checksum was recorded |
 | `bootloader_valid`, `bootloader_chip_esp32s3` | The bootloader's checksum and SHA-256 are valid, and it targets ESP32-S3 |
-| `partition_table_valid` | The table's MD5 is valid with no overlaps or misalignment. The JSON lists the layout; expect `default_8MB` |
-| `boot_app_valid` | The app that otadata selects has a valid checksum and SHA-256 |
-| `data_partition_spiffs_magic` | The SPIFFS block magic matches the partition size, so the firmware would mount it rather than reformat it. One block with an odd magic (an interrupted erase, which SPIFFS repairs) is only a warning |
-| `data_partition_spiffs_consistent` | No damaged files and no duplicate live pages in the data partition |
-| `meshcore_identity_present`, `identity_size_valid`, `identity_keypair_consistent` | `_main.id` is 96 bytes, and its private half derives its public half |
+| `partition_table_valid` | The table's MD5 is valid with no overlaps or misalignment, and nothing but erased bytes follows the MD5 entry. The JSON lists the layout; expect `default_8MB` |
+| `boot_app_valid` | The app the bootloader would boot (otadata's selection, else the factory app or `ota_0`) has a valid checksum, and a valid SHA-256 when one is appended. Which app that is, is cardlab's inference from a model of ESP-IDF v4.4.7's bootloader, not proof of what the device boots. Fails if the image leaves that app open or would boot nothing; `boot_selection.detail` says why |
+| `boot_app_chip_esp32s3` | That app is built for the ESP32-S3 |
+| `data_partition_spiffs_magic` | The SPIFFS block magic matches the partition size, so the firmware would mount it rather than reformat it. One block with an odd magic (an interrupted erase, which SPIFFS erases at mount) is only a warning |
+| `data_partition_spiffs_consistent` | No damaged files and no duplicate live pages in the data partition. A file with a page in that odd-magic block is damaged: the next mount erases it |
+| `meshcore_identity_present`, `identity_size_valid`, `identity_keypair_consistent` | `_main.id` is 96 bytes and undamaged (a file in the block erased at mount counts as damaged), and its private half derives its public half |
 | `identity_matches_expected_prefix` | The identity is the one shown as **My ID** on the device |
 | `contacts_size_valid`, `channels_size_valid` | The record files are whole numbers of records |
 
@@ -330,9 +331,9 @@ cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
   - `DIFF spiffs`, for example, means newer messages or contacts that the restore will roll back. They stay in `$P`.
   - `compare` ending with `FAILED` is expected when the identity was lost or replaced. That is the reason to restore.
 - **Each gate run's records stay separate.**
-  - `rgate`, `r2check` and `pgate` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, reports and `part-offset.txt`. Those names always hold the latest run.
+  - `rgate`, `r2check`, `pgate`, `fgate` and `fcheck` write their records under fixed names in `$P`: MAC, security info, the `verify-flash` log, the recorded session (`session-now.json`), reports, plans with their recorded digest, and `part-offset.txt` or `slot-offset.txt`. Those names always hold the latest run.
   - Before a run writes anything, the files an earlier run left are moved into a new folder, `$P/gate-history/<UTC time>-before-<gate>/`. A `-N` suffix is added when two runs land in the same second. That includes the `backup-verify.json` and `compare.json` written above. Re-running a gate therefore never overwrites earlier evidence.
-  - If those files can't be moved, the gate stops before it touches the device. `pgate` then also deletes an earlier `part-offset.txt`, so no stale offset is left for a write.
+  - If those files can't be moved, the gate stops before it touches the device. `pgate` and `fgate` then also delete an earlier offset (and `fgate` its plan digest), so no stale offset is left for a write. An offset is written last, only by a run in which every check passed. `r2extract` likewise leaves `backup-spiffs.bin` only when its own checks passed.
 
 **R1: full restore.** Use this when anything has gone wrong. It restores everything, including BLE bonds.
 

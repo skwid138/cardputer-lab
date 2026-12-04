@@ -436,6 +436,30 @@ lacks() { [[ "$output" != *"$1"* ]] || { echo "unexpected in the output: $1" >&2
   refute_device
 }
 
+@test "rgate: the backup is verified with the validated Launcher context, even if the record changes and is restored" {
+  # The context comes from the values loaded once, not from the file minutes later.
+  IMAGE_LAYOUT=launcher
+  write_session migration "$P1" "$P1/flash.bin" launcher
+  ESP_VERIFY_HOOK='cp "$P/session-now.json" "$BK/kept.json" && jq -c ".guest_filesystem = \"erased\"" "$BK/kept.json" >"$P/session-now.json"'
+  CARDLAB_VERIFY_HOOK='[ ! -f "$BK/kept.json" ] || cp "$BK/kept.json" "$P/session-now.json"'
+  run r1
+  [ "$status" -eq 0 ]
+  grep -qx "cardlab image verify $IMG --sha256sums $B/SHA256SUMS $LAUNCHER_ARGS" "$CALLS"
+}
+
+@test "rgate: a standalone record turned into a Launcher one during the device checks is refused as changed" {
+  ESP_VERIFY_HOOK='jq -c ". + {layout: \"launcher\", resident: \"mcdata\", resident_size: \"0x70000\", guest: \"spiffs\", guest_size: \"0x70000\", guest_filesystem: \"littlefs\"}" "$P/session-now.json" >"$P/s.tmp" && mv "$P/s.tmp" "$P/session-now.json"'
+  run r1
+  [ "$status" -ne 0 ]
+  has "the recorded session $P/session-now.json changed during the checks"
+  refute_written
+}
+
+@test "r2check and r2extract leave no captured session values behind either" {
+  rgate >/dev/null && r2check >/dev/null && r2extract >/dev/null
+  [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]
+}
+
 @test "rgate leaves no captured session values behind in the caller's shell" {
   rgate >/dev/null
   [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]

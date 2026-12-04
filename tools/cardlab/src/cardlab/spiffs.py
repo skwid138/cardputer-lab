@@ -13,6 +13,10 @@ metadata, then data page numbers), and later spans continue the page list.
 
 The reader never raises for a damaged file; it reports problems per file so callers can
 explain exactly what is wrong. File contents stay in memory and are never printed here.
+
+It reports what survives the firmware's next mount: SPIFFS tolerates one block with a wrong
+magic and erases it at mount (spiffs_nucleus.c, spiffs_obj_lu_scan), so a file with any page
+in that block is reported damaged (#57).
 """
 
 import struct
@@ -136,16 +140,23 @@ class _Scan:
         fields: tuple[int, int, int] = _PAGE_HEADER.unpack_from(self.blob, page * PAGE_SIZE)
         return fields
 
-    def data_page_for_span(self, obj_id: int, header_page: int, span: int) -> int | None:
+    def data_page_for_span(
+        self, obj_id: int, header_page: int, span: int
+    ) -> tuple[int, int] | None:
+        """(index page listing data span ``span``, the data page it lists), or None."""
         if span < _HEADER_ENTRY_COUNT:
-            return _u16(self.blob, header_page * PAGE_SIZE + _HEADER_ENTRIES_OFFSET + span * 2)
+            entry_offset = header_page * PAGE_SIZE + _HEADER_ENTRIES_OFFSET + span * 2
+            return header_page, _u16(self.blob, entry_offset)
         index_span, entry = divmod(span - _HEADER_ENTRY_COUNT, _INDEX_ENTRY_COUNT)
         index_page = self.index_pages.get((obj_id, index_span + 1))
         if index_page is None:
             return None
-        return _u16(self.blob, index_page * PAGE_SIZE + _HEADER_FIELDS_OFFSET + entry * 2)
+        entry_offset = index_page * PAGE_SIZE + _HEADER_FIELDS_OFFSET + entry * 2
+        return index_page, _u16(self.blob, entry_offset)
 
-    def read_file(self, obj_id: int, header_page: int) -> SpiffsFile | None:
+    def read_file(
+        self, obj_id: int, header_page: int, erased_block: int | None
+    ) -> SpiffsFile | None:
         base = header_page * PAGE_SIZE + _HEADER_FIELDS_OFFSET
         size, obj_type = struct.unpack_from("<IB", self.blob, base)
         if obj_type != _TYPE_FILE:
@@ -156,11 +167,14 @@ class _Scan:
         if size == _UNFINISHED_SIZE:
             size = 0  # created but never written; the runtime reports it as empty
         chunks = []
+        pages = {header_page}  # every page the file's contents depend on
         for span in range((size + _DATA_PER_PAGE - 1) // _DATA_PER_PAGE):
-            page = self.data_page_for_span(obj_id, header_page, span)
-            if page is None:
+            found = self.data_page_for_span(obj_id, header_page, span)
+            if found is None:
                 problems.append(f"object index page for data span {span} is missing")
                 break
+            index_page, page = found
+            pages.add(index_page)
             if not self.is_data_page_number(page):
                 problems.append(f"index entry for data span {span} points outside the data pages")
                 break
@@ -171,8 +185,12 @@ class _Scan:
             if not _is_valid_data(flags):
                 problems.append(f"data page for span {span} is not a valid data page")
                 break
+            pages.add(page)
             start = page * PAGE_SIZE + _PAGE_HEADER.size
             chunks.append(self.blob[start : start + _DATA_PER_PAGE])
+        if erased_block is not None and any(p // _PAGES_PER_BLOCK == erased_block for p in pages):
+            # Gone after the next mount, whatever the bytes hold now.
+            problems.append("a page of this file is in the block SPIFFS erases at mount")
         data = b"".join(chunks)[:size]
         return SpiffsFile(name=name, size=size, data=data, problems=problems)
 
@@ -191,6 +209,7 @@ def read_spiffs(blob: bytes) -> SpiffsVolume:
     problems: list[str] = []
     warnings: list[str] = []
     magic_valid = formatted_blocks == block_count
+    erased_block = None
     if not magic_valid:
         problems.append(
             f"filesystem was formatted for {formatted_blocks * BLOCK_SIZE} bytes but the "
@@ -198,16 +217,17 @@ def read_spiffs(blob: bytes) -> SpiffsVolume:
         )
     else:
         # SPIFFS tolerates exactly one block with a wrong magic (an erase interrupted during
-        # garbage collection) and repairs it at mount; more than one fails the mount.
+        # garbage collection) and erases it at mount; more than one fails the mount.
         bad = [
             b
             for b in range(block_count)
             if _block_magic(blob, b) != _expected_magic(block_count, b)
         ]
         if len(bad) == 1:
+            erased_block = bad[0]
             warnings.append(
                 "one block has an unexpected magic (an interrupted erase); "
-                "SPIFFS repairs this at mount"
+                "SPIFFS erases that block at mount"
             )
         elif len(bad) > 1:
             magic_valid = False
@@ -219,7 +239,7 @@ def read_spiffs(blob: bytes) -> SpiffsVolume:
     for obj_id, header_pages in sorted(scan.headers.items()):
         if len(header_pages) > 1:
             problems.append(f"object {obj_id} has {len(header_pages)} live header pages")
-        spiffs_file = scan.read_file(obj_id, header_pages[0])
+        spiffs_file = scan.read_file(obj_id, header_pages[0], erased_block)
         if spiffs_file is not None:
             files.append(spiffs_file)
     files.sort(key=lambda f: f.name)

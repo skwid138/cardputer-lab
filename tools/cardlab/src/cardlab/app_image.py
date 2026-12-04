@@ -73,7 +73,9 @@ def parse_esp_image(blob: bytes, *, expect_app_description: bool = True) -> EspI
         raise AppImageError(f"bad image magic 0x{blob[0]:02x} (expected 0xe9)")
 
     header = _HEADER.unpack(blob[: _HEADER.size])
-    segment_count, chip_id, hash_appended = header[1], header[7], header[12] == 1
+    # ESP-IDF reads the flag as a boolean (esp_image_format.c, process_image_header), so any
+    # nonzero value means a digest follows and the bootloader checks it.
+    segment_count, chip_id, hash_appended = header[1], header[7], header[12] != 0
     if not 0 < segment_count <= _MAX_SEGMENTS:
         raise AppImageError(f"implausible segment count {segment_count}")
 

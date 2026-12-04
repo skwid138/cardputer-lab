@@ -450,7 +450,7 @@ def _table_report(blob: bytes) -> dict[str, Any]:
             }
             for p in table.partitions
         ],
-        "passed": table.md5_valid is True and not table.problems,
+        "passed": table.valid,
     }
 
 

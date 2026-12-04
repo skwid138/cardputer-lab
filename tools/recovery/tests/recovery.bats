@@ -238,6 +238,53 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
   refute_written
 }
 
+@test "r2: no extracted partition is left behind when r2extract fails, not even an earlier run's" {
+  run r2
+  [ "$status" -eq 0 ]
+  [ -s "$P/backup-spiffs.bin" ]
+  CARDLAB_COMPARE_HOOK='printf x | dd of="$IMG" bs=1 seek=7012352 conv=notrunc 2>/dev/null'
+  : >"$CALLS"
+  run r2
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/backup-spiffs.bin" ]
+  [ ! -e "$P/backup-spiffs.bin.tmp" ]
+}
+
+@test "r2extract: a failure before its recheck also removes an earlier run's cut" {
+  run r2
+  [ "$status" -eq 0 ]
+  rm "$P/session-now.json"
+  run r2extract
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no valid recorded session"* ]] || return 1
+  [ ! -e "$P/backup-spiffs.bin" ]
+}
+
+@test "r2extract publishes the cut only after its recheck passed" {
+  run rgate
+  [ "$status" -eq 0 ]
+  shasum() { # every hash in r2extract runs before the cut may be published
+    [ ! -e "$P/backup-spiffs.bin" ] || echo PUBLISHED-EARLY >>"$CALLS"
+    command shasum "$@"
+  }
+  : >"$CALLS"
+  run r2extract
+  unset -f shasum
+  [ "$status" -eq 0 ]
+  [ "$(grep -c PUBLISHED-EARLY "$CALLS")" = 0 ]
+  [ -s "$P/backup-spiffs.bin" ]
+}
+
+@test "r2check: a backup report that did not pass blocks the SPIFFS-only restore" {
+  run rgate
+  [ "$status" -eq 0 ]
+  jq '.passed = false' "$P/backup-verify.json" >"$P/v.tmp" && mv "$P/v.tmp" "$P/backup-verify.json"
+  run r2check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not for the bound image"* ]] || return 1
+}
+
 @test "r2: a short backup image blocks the write" {
   head -c 4096 "$IMG" >"$B/short.bin"
   IMG="$B/short.bin"
