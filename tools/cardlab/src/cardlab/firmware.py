@@ -3,7 +3,8 @@
 Three kinds of state are kept apart:
 - **declarations** in Git (``manifests/firmware.toml``, read by :mod:`cardlab.manifest`);
 - **reproducible artifacts** in an ignored cache (``.cache/firmware/<id>/<version>/<asset>``),
-  only ever accepted when their size and SHA-256 match the manifest;
+  only ever accepted when their size and SHA-256 match the manifest and they are sound images,
+  never read or written through a symlink below the cache, and never overwritten;
 - **mutable device and application state**, which nothing here reads or writes.
 
 ``check`` is an assessment from the declarations plus emulation of Launcher 3.0.0's install code.
