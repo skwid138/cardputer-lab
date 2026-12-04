@@ -16,6 +16,7 @@ that names more than one partition never selects a target. All contents are synt
 
 import dataclasses
 import hashlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,14 @@ from test_rollback_context import LAUNCHER, session_verify
 
 from cardlab.partitions import parse_partition_table
 
-from builders import Entry, default_8mb_entries, partition_entry, partition_table
+from builders import (
+    Entry,
+    app_image,
+    default_8mb_entries,
+    partition_entry,
+    partition_table,
+    place,
+)
 
 FLASH = 8 * 1024 * 1024
 TABLE = 0x8000
@@ -217,9 +225,17 @@ def test_rgate_refuses_a_rollback_image_with_a_malformed_table(tmp_path: Path, k
     mixed = launcher_read(tmp_path, "mixed.bin")
     assert session_verify(tmp_path, mixed, "launcher", **LAUNCHER) == 0  # guard
     assert session_verify(tmp_path, with_malformed_table(mixed, kind), "launcher", **LAUNCHER)
+    assert gate_failed_checks(tmp_path) == {"partition_table_valid"}
     standalone = write_image(tmp_path, "standalone.bin")
     assert session_verify(tmp_path, standalone, "standalone") == 0  # guard
     assert session_verify(tmp_path, with_malformed_table(standalone, kind), "standalone")
+    assert gate_failed_checks(tmp_path) == {"partition_table_valid"}
+
+
+def gate_failed_checks(tmp_path: Path) -> set[str]:
+    """The failed checks in the verify report the last session_verify call wrote."""
+    report = json.loads((tmp_path / "report.json").read_text())
+    return failed_checks(report)
 
 
 # --- r2check: image compare of the rollback read and the current read ---
@@ -336,3 +352,85 @@ def test_deleting_a_uniquely_labelled_app_still_passes(
     args = ["image", "verify", str(image), *resident(), "--deleting", "bitpir"]
     code, _, text = run(capsys, *args, "--deleting-spiffs-link", "spiffs")
     assert code == 0, text
+
+
+def test_the_identity_source_table_must_be_strictly_valid_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image, source = write_image(tmp_path, "image.bin"), write_image(tmp_path, "source.bin")
+    args = ["image", "verify", str(image), "--identity-source", str(source)]
+    code, _, text = run(capsys, *args)
+    assert code == 0, text  # guard: the same identity in a valid source
+    with_malformed_table(source, "hidden-entry")
+    code, report, _ = run(capsys, *args)
+    assert code == 1
+    assert failed_checks(report) == {"identity_matches_source"}
+    assert detail(report, "identity_matches_source") == "the source's partition table is invalid"
+
+
+def test_an_identity_source_label_that_also_names_an_app_selects_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image, source = write_image(tmp_path, "image.bin"), write_image(tmp_path, "source.bin")
+    with_entries(source, lambda entries: [*entries, Entry(0, 0x12, 0x680000, 0x10000, "spiffs")])
+    args = ["image", "verify", str(image), "--identity-source", str(source)]
+    code, report, _ = run(capsys, *args, "--identity-source-partition", "spiffs")
+    assert code == 1
+    assert failed_checks(report) == {"identity_matches_source"}
+    assert detail(report, "identity_matches_source") == "2 partitions labelled spiffs in the source"
+
+
+# --- compare: two OTA apps sharing a label are judged one by one ---
+
+
+def shared_label_read(tmp_path: Path, name: str, ota: tuple[int | None, int | None]) -> Path:
+    """default_8MB with app1 relabelled app0 (a valid table), a different valid app in each
+    slot, and otadata ``ota``."""
+    path = write_image(tmp_path, name, ota=ota)
+    flash = bytearray(path.read_bytes())
+    place(flash, 0x340000, app_image(project="other_app"))
+    path.write_bytes(bytes(flash))
+    return with_entries(path, relabel("app1", "app0"))
+
+
+def test_compare_finds_a_changed_app_whose_label_another_app_shares(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ota_1 boots in both reads; only b's ota_0 holds another app.
+    a = shared_label_read(tmp_path, "a.bin", (2, None))
+    b = shared_label_read(tmp_path, "b.bin", (2, None))
+    flash = bytearray(b.read_bytes())
+    place(flash, 0x10000, app_image(project="changed_app"))
+    b.write_bytes(bytes(flash))
+    code, report, text = run(capsys, "image", "compare", str(a), str(b))
+    assert report["a"]["valid"], text
+    assert report["b"]["valid"], text
+    assert code == 1
+    assert report["code_identical"] is False
+    assert report["passed"] is False
+
+
+def test_compare_finds_a_boot_change_between_two_apps_sharing_a_label(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The same apps in both reads; otadata moves the boot from ota_1 to ota_0.
+    a = shared_label_read(tmp_path, "a.bin", (2, None))
+    b = shared_label_read(tmp_path, "b.bin", (1, None))
+    code, report, text = run(capsys, "image", "compare", str(a), str(b))
+    assert report["a"]["valid"], text
+    assert report["b"]["valid"], text
+    assert report["code_identical"] is True
+    assert code == 1
+    assert report["boot_slot_identical"] is False
+    assert report["passed"] is False
+
+
+def test_compare_still_passes_two_unchanged_reads_with_a_shared_label(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Guard for the two tests above.
+    a = shared_label_read(tmp_path, "a.bin", (2, None))
+    b = shared_label_read(tmp_path, "b.bin", (2, None))
+    code, report, text = run(capsys, "image", "compare", str(a), str(b))
+    assert code == 0, text
+    assert report["boot_slot_identical"] is True

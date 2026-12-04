@@ -627,6 +627,10 @@ def _identity_file(
         )
         return found
     part = candidates[0]
+    sharing = len(table.labelled(part.label)) if label is not None else 1
+    if sharing > 1:  # a label that names more than one partition selects none
+        found.problem = f"{sharing} partitions labelled {label} in the {side}"
+        return found
     found.partition = part.label
     where = part.label if side == "image" else f"the {side}'s {part.label}"
     try:
@@ -870,12 +874,9 @@ def _volumes(blob: bytes, table: PartitionTable) -> dict[str, SpiffsVolume | Non
     return volumes
 
 
-def _boot_label(blob: bytes, table: PartitionTable | None) -> str | None:
-    """The app that boots, or None when it is not established."""
-    if table is None:
-        return None
-    boot = _boot_selection(blob, table).partition
-    return boot.label if boot is not None else None
+def _boot_partition(blob: bytes, table: PartitionTable | None) -> Partition | None:
+    """The app partition that boots, or None when it is not established."""
+    return _boot_selection(blob, table).partition if table is not None else None
 
 
 def _second_table(blob: bytes) -> PartitionTable | None:
@@ -1040,19 +1041,17 @@ def compare(
         {"name": name, "equal": first[start:end] == second[start:end]}
         for name, start, end in regions
     ]
-    equal = {r["name"]: r["equal"] for r in report["regions"]}
-    code_regions = [
-        "bootloader",
-        "partition_table",
-        *(f"partition:{p.label}" for p in table.app_partitions()),
-    ]
-    report["code_identical"] = all(equal[name] for name in code_regions)
+    # Judged by address, never by name: OTA apps may share a label (PartitionTable.labelled).
+    code = [_REGION_BOOTLOADER, _REGION_TABLE, *((p.offset, p.end) for p in table.app_partitions())]
+    report["code_identical"] = all(first[start:end] == second[start:end] for start, end in code)
     report["same_size"] = len(first) == len(second) == FLASH_SIZE
 
     second_table = _second_table(second)
-    boot_a, boot_b = _boot_label(first, table), _boot_label(second, second_table)
-    # Two reads whose boot app is not established never boot "the same" app.
-    boot_identical = boot_a is not None and boot_a == boot_b
+    boot_parts = _boot_partition(first, table), _boot_partition(second, second_table)
+    boot_a, boot_b = (p.label if p is not None else None for p in boot_parts)
+    # Two reads whose boot app is not established never boot "the same" app. The same app is
+    # the same entry (label, subtype, offset and size), since OTA apps may share a label.
+    boot_identical = boot_parts[0] is not None and boot_parts[0] == boot_parts[1]
     report["boot_slot_identical"] = boot_identical
     if context is not None:
         report["boot_slot"] = {"a": boot_a, "b": boot_b}
