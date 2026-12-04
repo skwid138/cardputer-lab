@@ -52,6 +52,7 @@ JSON
     echo "cardlab $*" >>"$CALLS"
     case "$2" in
       verify)
+        [ -z "${CARDLAB_VERIFY_HOOK-}" ] || eval "$CARDLAB_VERIFY_HOOK"
         # Like the real report, the image's own digest.
         printf '%s\n' "${CARDLAB_VERIFY_JSON-$GOOD_VERIFY}" | jq --arg s "$(shasum -a 256 <"$3" | cut -d' ' -f1)" '.image = {sha256: $s}'
         return "${CARDLAB_VERIFY_RC:-0}"
@@ -67,6 +68,7 @@ JSON
 
 r1() { rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"; }
 r2() { rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"; }
+r2tail() { r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"; }
 
 refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 
@@ -276,6 +278,91 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
   [ -s "$P/backup-spiffs.bin" ]
 }
 
+# --- R62.6: R2 uses exactly the safety read rgate verified ---
+
+replace_safety_read() { # a different, complete 8 MiB read in the same place
+  chmod 600 "$P/flash-current.bin" 2>/dev/null
+  printf '\x07' | dd of="$P/flash-current.bin" bs=1 seek=8192 conv=notrunc 2>/dev/null
+}
+
+@test "r2: a safety read replaced after rgate blocks the SPIFFS-only write" {
+  run rgate
+  [ "$status" -eq 0 ]
+  replace_safety_read
+  : >"$CALLS"
+  run r2tail
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is not the safety read rgate verified"* ]] || return 1
+  refute_written
+  [ ! -e "$P/backup-spiffs.bin" ]
+  [ "$(grep -c 'image compare' "$CALLS")" = 0 ] # refused before comparing the wrong read
+}
+
+@test "rgate: evidence that cannot be set aside also drops an earlier safety-read digest" {
+  run rgate
+  [ "$status" -eq 0 ]
+  [ -s "$P/safety-read.sha256" ]
+  touch "$P/gate-history"
+  run rgate
+  [ "$status" -ne 0 ]
+  [ ! -e "$P/safety-read.sha256" ]
+}
+
+@test "r2: a safety read replaced during r2check's compare blocks the SPIFFS-only write" {
+  CARDLAB_COMPARE_HOOK='printf "\x07" | dd of="$P/flash-current.bin" bs=1 seek=8192 conv=notrunc 2>/dev/null'
+  run r2
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"r2check: $P/flash-current.bin is not the safety read rgate verified"* ]] || return 1
+  refute_written
+}
+
+@test "r2: a safety read replaced between r2check and r2extract blocks the SPIFFS-only write" {
+  run rgate
+  [ "$status" -eq 0 ]
+  run r2check
+  [ "$status" -eq 0 ]
+  replace_safety_read
+  : >"$CALLS"
+  run r2extract
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"r2extract: $P/flash-current.bin is not the safety read rgate verified"* ]] || return 1
+  [ ! -e "$P/backup-spiffs.bin" ]
+}
+
+@test "rgate: a safety read changed during the device checks blocks the write, and no digest is recorded" {
+  CARDLAB_VERIFY_HOOK='printf "\x07" | dd of="$P/flash-current.bin" bs=1 seek=8192 conv=notrunc 2>/dev/null'
+  run r1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"rgate: $P/flash-current.bin changed during the checks"* ]] || return 1
+  refute_written
+  [ ! -e "$P/safety-read.sha256" ]
+}
+
+@test "rgate: a safety read that cannot be hashed blocks the write before the device, and no digest is recorded" {
+  replace_safety_read # so its bytes differ from IMG's, which must still hash
+  shasum() {           # only the safety read's hashes fail (matched by content: stdin has no path)
+    cat >"$BATS_TEST_TMPDIR/hash-input"
+    if cmp -s "$BATS_TEST_TMPDIR/hash-input" "$P/flash-current.bin"; then return 1; fi
+    command shasum "$@" <"$BATS_TEST_TMPDIR/hash-input"
+  }
+  run r1
+  unset -f shasum
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"rgate: cannot hash $P/flash-current.bin"* ]] || return 1
+  [ "$(grep -c '^esp ' "$CALLS")" = 0 ]
+  [ ! -e "$P/safety-read.sha256" ]
+}
+
+@test "rgate records the digest of the safety read it verified; r2check needs it" {
+  run rgate
+  [ "$status" -eq 0 ]
+  [ "$(cat "$P/safety-read.sha256")" = "$(shasum -a 256 <"$P/flash-current.bin" | cut -d' ' -f1)" ]
+  rm "$P/safety-read.sha256"
+  run r2check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is not the safety read rgate verified"* ]] || return 1
+}
+
 @test "r2check: a backup report that did not pass blocks the SPIFFS-only restore" {
   run rgate
   [ "$status" -eq 0 ]
@@ -294,7 +381,7 @@ refute_written() { ! grep -q 'write-flash' "$CALLS"; }
 
 # --- Evidence of earlier runs (#42): set aside, never overwritten ---
 
-RGATE_FILES="mac-now.txt mac-now.txt.log security-now.txt verify-current.log backup-verify.json backup-verify.log session-now.json"
+RGATE_FILES="mac-now.txt mac-now.txt.log security-now.txt verify-current.log backup-verify.json backup-verify.log session-now.json safety-read.sha256"
 
 history_dirs() { ls "$P/gate-history" 2>/dev/null; }
 
@@ -316,7 +403,7 @@ history_dirs() { ls "$P/gate-history" 2>/dev/null; }
     cmp -s "$BATS_TEST_TMPDIR/first/$f" "$kept/$f"
     [ -e "$P/$f" ]
   done
-  [ "$(ls "$kept" | wc -l | tr -d ' ')" = 7 ]
+  [ "$(ls "$kept" | wc -l | tr -d ' ')" = 8 ]
   grep -q '"run": 2' "$P/backup-verify.json"
 }
 
