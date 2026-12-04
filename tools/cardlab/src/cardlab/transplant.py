@@ -48,11 +48,15 @@ def _volume(image: bytes, label: str) -> SpiffsVolume:
         table = table_of(image)
     except PartitionTableError as error:
         raise TransplantError(f"cannot read the partition table: {error}", usage=True) from error
-    if table.md5_valid is not True or table.problems:
+    if not table.valid:
         raise TransplantError(f"the image's partition table is invalid: {table.problems}")
-    partition = table.by_label(label)
+    partition = table.by_label(label)  # None too when the label names several partitions
     if partition is None or partition.type != 0x01 or partition.subtype != _SUBTYPE_SPIFFS:
-        raise TransplantError(f"no SPIFFS partition labelled '{label}'", usage=True)
+        count = len(table.labelled(label))
+        raise TransplantError(
+            f"no single SPIFFS partition labelled '{label}' ({count} partitions carry it)",
+            usage=True,
+        )
     try:
         return read_spiffs(image[partition.offset : partition.end])
     except SpiffsError as error:

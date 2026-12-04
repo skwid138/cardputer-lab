@@ -778,16 +778,19 @@ pgate() {
   # MeshCore's label-less SPIFFS.begin() mounts the FIRST SPIFFS-subtype entry in table
   # order (ESP-IDF v4.4.7 esp_spiffs.c:163-166, partition.c load_partitions). Require PART to
   # be that entry, and also the lowest-offset one, so Launcher re-sorting the table by
-  # offset (partition_table_model.cpp) cannot change which partition MeshCore mounts.
+  # offset (partition_table_model.cpp) cannot change which partition MeshCore mounts. PART
+  # must also be the only entry with its label: Launcher lets an OTA app share a label, but
+  # such a label selects nothing (cardlab's PartitionTable.labelled).
   if ! offset="$(jq -er --arg part "$PART" --argjson size "$size" '
       [.partitions[] | select(.type == "data" and .subtype == "spiffs")] as $sp
       | ($sp | map(select(.label == $part))) as $m
+      | select(([.partitions[] | select(.label == $part)] | length) == 1)
       | select(($m | length) == 1)
       | select($sp[0].label == $part)
       | select(($sp | min_by(.offset_bytes)).label == $part)
       | select($m[0].size_bytes == $size)
       | $m[0].offset' "$P/table-now.json")"; then
-    echo "pgate: '$PART' must be the first and lowest-offset SPIFFS partition, exactly $size bytes" >&2
+    echo "pgate: '$PART' must be the first and lowest-offset SPIFFS partition, exactly $size bytes, and the only partition with that label" >&2
     return 1
   fi
   if ! cardlab spiffs verify "$VOL" --against "$SRC" --partition "$SRCPART" --expect-size "$size" >"$P/volume-verify.json" 2>"$P/volume-verify.log"; then

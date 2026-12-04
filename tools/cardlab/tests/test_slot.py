@@ -219,14 +219,42 @@ def test_any_table_problem_fails_the_plan_even_with_a_valid_md5(prewrite: bytes)
     assert "write" not in report
 
 
-def test_an_entry_hidden_after_the_md5_entry_fails(prewrite: bytes) -> None:
-    # ESP-IDF's bootloader reads past the MD5 entry; the parser does not.
+@pytest.mark.parametrize(
+    ("at", "data"),
+    [
+        (0, partition_entry(Entry(1, 0x82, APP0 + SECTOR, SECTOR, "hidden"))),
+        (0xC00 - (len(LAUNCHER_ENTRIES) + 1) * 32 - 1, b"\x00"),
+    ],
+    ids=["hidden-entry", "stray-byte"],
+)
+def test_anything_but_erased_bytes_after_the_md5_entry_fails_plan_and_verify_write(
+    prewrite: bytes, at: int, data: bytes
+) -> None:
+    # ESP-IDF's bootloader reads on past the MD5 entry, the MD5 and the running app don't. The
+    # shared parser reports it (R62.4), so it fails the one table check, partition_table_valid.
     flash = bytearray(with_table(prewrite, LAUNCHER_ENTRIES))
-    hidden_at = 0x8000 + (len(LAUNCHER_ENTRIES) + 1) * 32
-    place(flash, hidden_at, partition_entry(Entry(1, 0x82, APP0 + SECTOR, SECTOR, "hidden")))
+    place(flash, 0x8000 + (len(LAUNCHER_ENTRIES) + 1) * 32 + at, data)
     image = artifact()
     report = slot.plan(bytes(flash), image, request(image))
-    assert failed(report) == {"partition_table_ends_after_md5"}
+    assert failed(report) == {"partition_table_valid"}
+    detail = {c["name"]: c["detail"] for c in report["checks"]}
+    assert "after the MD5 entry" in detail["partition_table_valid"]
+    assert "write" not in report
+    report = slot.verify_write(bytes(flash), written(bytes(flash), image), image, request(image))
+    assert failed(report) == {"partition_table_valid", "plan_passed"}
+    assert "write" not in report
+
+
+def test_a_label_two_ota_apps_share_is_a_valid_table_but_never_a_target(prewrite: bytes) -> None:
+    # Launcher 3.0.0 lets OTA apps share a label, so the table is valid; which slot such a
+    # label means is not established, so it is never written to.
+    entries = [
+        Entry(0, 0x11, BITPIR, BITPIR_SIZE, "app0") if e.label == "bitpir" else e
+        for e in LAUNCHER_ENTRIES
+    ]
+    image = artifact()
+    report = slot.plan(with_table(prewrite, entries), image, request(image))
+    assert failed(report) == {"target_unique"}
     assert "write" not in report
 
 

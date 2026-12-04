@@ -579,6 +579,19 @@ JSON
   refute_written
 }
 
+@test "pgate: a target label that an app also carries blocks the write" {
+  # Launcher lets an OTA app share a label, and the table is valid, but a label that names
+  # more than one partition selects none (cardlab's PartitionTable.labelled).
+  TABLE_JSON='{"partitions": [
+   {"label": "mcdata", "type": "data", "subtype": "spiffs", "offset": "0x190000", "offset_bytes": 1638400, "size_bytes": 458752},
+   {"label": "mcdata", "type": "app", "subtype": "ota_1", "offset": "0x350000", "offset_bytes": 3473408, "size_bytes": 4063232}]}'
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/part-offset.txt" ]
+  [[ "$output" == *"the only partition with that label"* ]]
+}
+
 @test "pgate: a size mismatch between volume and partition blocks the write" {
   TABLE_JSON="$(table_json 1638400 1572864)"
   run write
