@@ -43,6 +43,10 @@
 # connection). They catch operator mistakes, stale evidence and accidental file changes;
 # they are not a boundary against a hostile local process.
 #
+# R2 (R62.6): rgate hashes the safety read before the device checks, requires the same file
+# after them, and records that digest in $P/safety-read.sha256; r2check (before and after
+# its compare) and r2extract (before publishing the cut) require that exact read.
+#
 # Single app-slot writes (#48): fgate makes every rgate check, then checks one firmware
 # artifact against one app partition of the verified pre-write read (cardlab slot plan);
 # fcheck verifies the post-write read before anything boots.
@@ -478,11 +482,29 @@ _rollback_device() {
 rgate() {
   : "${B:?}" "${P:?}" "${IMG:?}" "${BK:?}" "${RPHASE:?}"
   local _rs_phase _rs_mac _rs_dir _rs_image _rs_sha256 _rs_layout _rs_file_sha256 \
-    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs
-  _keep_earlier rgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
-    backup-verify.json backup-verify.log session-now.json || return 1
+    _rs_resident _rs_resident_size _rs_guest _rs_guest_size _rs_guest_fs read_sha256
+  if ! _keep_earlier rgate mac-now.txt mac-now.txt.log security-now.txt verify-current.log \
+    backup-verify.json backup-verify.log session-now.json safety-read.sha256; then
+    rm -f "$P/safety-read.sha256"
+    return 1
+  fi
   _rollback_offline rgate || return 1
+  # The safety read verify-flash confirms below must be the same file at the end; its digest
+  # is then recorded, and R2's r2check and r2extract use only that read (R62.6).
+  read_sha256="$(_sha256_of "$P/flash-current.bin")"
+  if [ -z "$read_sha256" ]; then
+    echo "rgate: cannot hash $P/flash-current.bin; nothing was written" >&2
+    return 1
+  fi
   _rollback_device rgate || return 1
+  if [ "$(_sha256_of "$P/flash-current.bin")" != "$read_sha256" ]; then
+    echo "rgate: $P/flash-current.bin changed during the checks; nothing was written" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$read_sha256" >"$P/safety-read.sha256"; then
+    rm -f "$P/safety-read.sha256"
+    return 1
+  fi
   echo "rgate: rollback image $IMG, bound for phase $RPHASE ($_rs_layout layout)"
   echo GATE-OK
 }
@@ -595,6 +617,16 @@ fcheck() {
   echo "FCHECK-OK $SLOT holds the artifact; every other byte is unchanged"
 }
 
+# _safety_read_check NAME: $P/flash-current.bin must be the very safety read rgate verified
+# (its digest equal to the one rgate recorded in $P/safety-read.sha256).
+_safety_read_check() {
+  if [ ! -s "$P/safety-read.sha256" ] ||
+    [ "$(_sha256_of "$P/flash-current.bin")" != "$(cat "$P/safety-read.sha256")" ]; then
+    echo "$1: $P/flash-current.bin is not the safety read rgate verified (none recorded, or its SHA-256 differs); run rgate again" >&2
+    return 1
+  fi
+}
+
 # r2check: preconditions for restoring only the SPIFFS partition (R2). Recomputes the
 # comparison against the safety read that rgate has just proven matches the device, so a
 # stale report cannot authorise the write.
@@ -612,7 +644,10 @@ r2check() {
     echo "r2check: $P/backup-verify.json is not for the bound image; run rgate again" >&2
     return 1
   fi
+  _safety_read_check r2check || return 1
   cardlab image compare "$IMG" "$P/flash-current.bin" >"$P/compare.json" 2>"$P/compare.log" || rc=$?
+  # The compare read the file by path: it must still be rgate's read.
+  _safety_read_check r2check || return 1
   if [ "$rc" -gt 1 ]; then
     echo "r2check: compare could not run; see $P/compare.log" >&2
     return 1
@@ -651,7 +686,8 @@ r2extract() {
     echo "r2extract: no valid recorded session in $P; run rgate first" >&2
     return 1
   fi
-  if ! _session_recheck r2extract || ! mv "$P/backup-spiffs.bin.tmp" "$P/backup-spiffs.bin"; then
+  if ! _session_recheck r2extract || ! _safety_read_check r2extract ||
+    ! mv "$P/backup-spiffs.bin.tmp" "$P/backup-spiffs.bin"; then
     rm -f "$P/backup-spiffs.bin.tmp" "$P/backup-spiffs.bin"
     return 1
   fi
