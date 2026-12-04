@@ -102,8 +102,8 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
   - `rgate` is the **restore gate**. Every restore write below runs `rgate` first in its `&&` chain, so nothing is written unless all of these hold:
     - the backup has a MAC record;
     - the safety read is a complete 8 MiB image;
-    - **the recovery session is valid and binds exactly this phase (`RPHASE`), backup folder (`B`), image (`IMG`, unchanged since binding) and device.** Checked before the device is touched, and the image checked again after the device checks (below): still the bound file, with the bound SHA-256. The write reopens `IMG` by path, so this keeps a change during the minutes of device checks from reaching it;
-    - the connected device's MAC, read again just before the write, equals the backup's;
+    - **the recovery session is valid and binds exactly this phase (`RPHASE`), backup folder (`B`), image (`IMG`, unchanged since binding) and device.** Checked before the device is touched, and checked again after the device checks (below): the recorded session (`$P/session-now.json`) unchanged, and the image still the bound file, with the bound SHA-256. The write reopens `IMG` by path, so this keeps a change during the minutes of device checks from reaching it;
+    - the connected device's MAC, read again just before the write, equals the backup's and the session's;
     - secure boot and flash encryption are disabled;
     - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's);
     - the backup still passes `cardlab image verify` with the session's layout. A standalone image must also have exactly one SPIFFS partition, named `spiffs`.

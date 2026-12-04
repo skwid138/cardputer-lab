@@ -53,7 +53,10 @@ JSON
   esp() {
     echo "esp $*" >>"$CALLS"
     case "$1" in
-      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
+      read-mac)
+        [ -z "${ESP_READ_MAC_HOOK-}" ] || eval "$ESP_READ_MAC_HOOK"
+        printf '%s\n' "$ESP_READ_MAC_OUT"
+        ;;
       get-security-info) printf '%s\n' "${ESP_SECURITY_OUT-$SECURITY_DISABLED}" ;;
       verify-flash)
         [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
@@ -174,6 +177,31 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   [ ! -e "$P/slot-offset.txt" ]
 }
 
+@test "fgate: a plan file rewritten with the same meaning during the device checks blocks the write" {
+  # Any change to the validated plan file is refused, not only one that changes its meaning.
+  plan_json | jq -c '.note = "rewritten"' >"$BATS_TEST_TMPDIR/rewritten.json"
+  ESP_VERIFY_HOOK='cp "$BATS_TEST_TMPDIR/rewritten.json" "$P/slot-plan.json"'
+  run write
+  [ "$status" -ne 0 ]
+  refute_written
+  [ ! -e "$P/slot-offset.txt" ]
+}
+
+@test "fcheck: a plan file changed after fgate passed fails the check" {
+  run fgate
+  [ "$status" -eq 0 ]
+  V="$BATS_TEST_TMPDIR/postwrite"
+  mkdir -m 700 "$V"
+  cp "$P/flash-current.bin" "$V/flash-current.bin"
+  touch -t 209901010000 "$V/flash-current.bin"
+  jq -c '.note = "edited"' "$P/slot-plan.json" >"$P/plan.tmp" && mv "$P/plan.tmp" "$P/slot-plan.json"
+  : >"$CALLS"
+  run fcheck "$V/flash-current.bin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not the plan fgate passed"* ]] || return 1
+  ! grep -q 'verify-write' "$CALLS"
+}
+
 @test "fgate: a plan report that did not pass blocks the write, whatever cardlab returned" {
   PLAN_JSON="$(plan_json | jq -c '.passed = false')"
   run write
@@ -218,7 +246,7 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
 @test "fgate: every rollback condition of rgate still blocks the write" {
   local case
   for case in no-mac-record short-read no-session other-source stale-phase other-device \
-    security-on read-mismatch backup-fails image-changes; do
+    security-on read-mismatch backup-fails image-changes session-record-changes mac-record-swapped; do
     rm -rf "$BATS_TEST_TMPDIR/saved" && cp -R "$BK" "$BATS_TEST_TMPDIR/saved"
     (
       case "$case" in
@@ -232,6 +260,8 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
         read-mismatch) ESP_VERIFY_RC=1 ;;
         backup-fails) CARDLAB_VERIFY_RC=1 ;;
         image-changes) ESP_VERIFY_HOOK='printf x | dd of="$IMG" bs=1 seek=4096 conv=notrunc 2>/dev/null' ;;
+        session-record-changes) ESP_VERIFY_HOOK='jq -c ".created_utc = \"20261204T000000Z\"" "$P/session-now.json" >"$P/s.tmp" && mv "$P/s.tmp" "$P/session-now.json"' ;;
+        mac-record-swapped) ESP_READ_MAC_HOOK='printf "%s\n" "$OTHER_MAC" >"$B/mac.txt"' && ESP_READ_MAC_OUT="MAC:                $OTHER_MAC" ;;
       esac
       # errexit does not apply inside a subshell tested with ||: every check exits itself.
       : >"$CALLS"
@@ -286,8 +316,8 @@ refute_device() { ! grep -q '^esp ' "$CALLS"; }
   [ "$status" -eq 0 ]
   kept="$(ls -d "$P/gate-history/"*-before-fgate)"
   cmp -s "$BATS_TEST_TMPDIR/first-plan.json" "$kept/slot-plan.json"
-  for f in slot-offset.txt slot-plan.log slot-artifact.bin session-now.json mac-now.txt \
-    backup-verify.json verify-current.log; do
+  for f in slot-offset.txt slot-plan.sha256 slot-plan.log slot-artifact.bin session-now.json \
+    mac-now.txt backup-verify.json verify-current.log; do
     [ -e "$kept/$f" ]
   done
   grep -q '"run":2' "$P/slot-plan.json"

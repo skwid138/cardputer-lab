@@ -72,7 +72,10 @@ setup() {
   esp() {
     echo "esp $*" >>"$CALLS"
     case "$1" in
-      read-mac) printf '%s\n' "$ESP_READ_MAC_OUT" ;;
+      read-mac)
+        [ -z "${ESP_READ_MAC_HOOK-}" ] || eval "$ESP_READ_MAC_HOOK"
+        printf '%s\n' "$ESP_READ_MAC_OUT"
+        ;;
       get-security-info) printf '%s\n' "$SECURITY_DISABLED" ;;
       verify-flash)
         [ -z "${ESP_VERIFY_HOOK-}" ] || eval "$ESP_VERIFY_HOOK"
@@ -100,7 +103,7 @@ setup() {
           "launcher:") [ -z "${CLEAN_GUEST-}" ] || table="$LAUNCHER_TABLE" ;;
         esac
         if [ -n "$table" ]; then
-          echo "{\"version\": 1, \"passed\": true, \"partition_table\": ${VERIFY_TABLE-$table}}"
+          echo "{\"version\": 1, \"passed\": true, \"image\": {\"sha256\": \"${VERIFY_IMAGE_SHA-$(shasum -a 256 <"$3" | cut -d' ' -f1)}\"}, \"partition_table\": ${VERIFY_TABLE-$table}}"
           return 0
         fi
         echo '{"version": 1, "passed": false}'
@@ -386,6 +389,63 @@ lacks() { [[ "$output" != *"$1"* ]] || { echo "unexpected in the output: $1" >&2
   run r1
   [ "$status" -ne 0 ]
   has "is no longer the bound file with the bound SHA-256"
+  refute_written
+}
+
+# --- the recorded session and the device identity stay consistent through a gate run (R62.1/2) ---
+
+@test "rgate: a recorded session changed during the device checks blocks the write" {
+  local edit
+  for edit in '.created_utc = "20261204T000000Z"' '.layout = "standalone"'; do
+    ESP_VERIFY_HOOK="jq -c '$edit' \"\$P/session-now.json\" >\"\$P/s.tmp\" && mv \"\$P/s.tmp\" \"\$P/session-now.json\""
+    rm -rf "$P/gate-history"
+    : >"$CALLS"
+    run r1
+    [ "$status" -ne 0 ] || { echo "written after the recorded session changed: $edit" >&2; return 1; }
+    has "the recorded session $P/session-now.json changed during the checks"
+    refute_written
+  done
+}
+
+@test "rgate: another device, with the backup's MAC record changed to match it, blocks the write" {
+  # The device MAC is compared with the session's, not only with mac.txt, which could change.
+  ESP_READ_MAC_HOOK='printf "%s\n" "$OTHER_MAC" >"$B/mac.txt"'
+  ESP_READ_MAC_OUT="MAC:                $OTHER_MAC"
+  run r1
+  [ "$status" -ne 0 ]
+  has "differs from the session's"
+  refute_written
+}
+
+@test "rgate: a recorded session that changes while it is being loaded is refused before the device" {
+  # The copy is rewritten between the reads of its fields (the third jq call in the run), so
+  # the loaded values could mix two versions: the load must notice and refuse.
+  jq() { # counted in a file: most calls run in command substitutions (subshells)
+    echo x >>"$BATS_TEST_TMPDIR/jq-calls"
+    if [ "$(grep -c . "$BATS_TEST_TMPDIR/jq-calls")" -eq 3 ] && [ -f "$P/session-now.json" ]; then
+      command jq -c '.created_utc = "20261204T000000Z"' "$P/session-now.json" >"$P/s.tmp" &&
+        command mv "$P/s.tmp" "$P/session-now.json"
+    fi
+    command jq "$@"
+  }
+  run r1
+  unset -f jq
+  [ "$status" -ne 0 ]
+  has "is invalid"
+  refute_written
+  refute_device
+}
+
+@test "rgate leaves no captured session values behind in the caller's shell" {
+  rgate >/dev/null
+  [ -z "${_rs_image-}" ] && [ -z "${_rs_sha256-}" ] && [ -z "${_rs_mac-}" ]
+}
+
+@test "r2check: a backup report for another image than the bound one blocks the SPIFFS-only restore" {
+  VERIFY_IMAGE_SHA="$(printf '%064d' 7)"
+  run r2
+  [ "$status" -ne 0 ]
+  has "not for the bound image"
   refute_written
 }
 

@@ -51,7 +51,11 @@ JSON
   cardlab() {
     echo "cardlab $*" >>"$CALLS"
     case "$2" in
-      verify) printf '%s\n' "${CARDLAB_VERIFY_JSON-$GOOD_VERIFY}"; return "${CARDLAB_VERIFY_RC:-0}" ;;
+      verify)
+        # Like the real report, the image's own digest.
+        printf '%s\n' "${CARDLAB_VERIFY_JSON-$GOOD_VERIFY}" | jq --arg s "$(shasum -a 256 <"$3" | cut -d' ' -f1)" '.image = {sha256: $s}'
+        return "${CARDLAB_VERIFY_RC:-0}"
+        ;;
       compare)
         [ -z "${CARDLAB_COMPARE_HOOK-}" ] || eval "$CARDLAB_COMPARE_HOOK"
         printf '%s\n' "${CARDLAB_COMPARE_JSON-$GOOD_COMPARE}"
