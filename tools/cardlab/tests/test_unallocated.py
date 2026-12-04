@@ -181,6 +181,24 @@ def test_an_expected_range_splits_an_unallocated_range_at_its_edges(
     assert detail(report, "unallocated_unchanged") == "0x740000-0x7f0000: 1 sector differs"
 
 
+def test_unallocated_flash_after_an_expected_range_is_still_checked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The range ends inside the free tail: only its own part may be erased; the residue after
+    # it must still be unchanged.
+    before = read(tmp_path, "a.bin", tail=RESIDUE)
+    after = read(tmp_path, "b.bin")
+    code, report, _ = compare_free(capsys, before, after, "--expect-erased", "0x760000:0x20000")
+    assert code == 1
+    assert spans(report)[-3:] == [
+        (TAIL, 0x760000, "unchanged"),
+        (0x760000, 0x780000, "erased"),
+        (0x780000, FLASH, "unchanged"),
+    ]
+    assert failed(report) == {"unallocated_unchanged"}
+    assert detail(report, "unallocated_unchanged") == "0x780000-0x800000: 4 sectors differ"
+
+
 def test_overlapping_expected_ranges_are_one_range(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -253,6 +271,20 @@ def test_a_truncated_read_is_not_compared(
     b = read(tmp_path, "b.bin")
     b.write_bytes(b.read_bytes()[:-0x1000])
     code, report, _ = compare_free(capsys, read(tmp_path, "a.bin"), b)
+    assert code == 1
+    assert failed(report) == {"same_size"}
+    assert report["ranges"] == []
+
+
+def test_two_equally_truncated_reads_are_not_compared(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Both end at 0x7f0000, after every partition, so their tables are valid and alike; a
+    # read that isn't the whole 8 MiB flash is still not compared.
+    a, b = read(tmp_path, "a.bin"), read(tmp_path, "b.bin")
+    for path in (a, b):
+        path.write_bytes(path.read_bytes()[:0x7F0000])
+    code, report, _ = compare_free(capsys, a, b)
     assert code == 1
     assert failed(report) == {"same_size"}
     assert report["ranges"] == []
