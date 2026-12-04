@@ -262,6 +262,10 @@ uv run cardlab sd plan /path/to/staging bit-pirate
   Each action carries the entry's `class` and `daily_use_library`. A guest the plan keeps or copies has its conditions listed in `conditions` and printed as `CONDITION` lines: it is usable only while they hold.
 
   It also estimates the space needed, rounding each file up to the filesystem's block size and adding a block per new directory, and compares it with the free space. **It never plans a delete:** other versions, unmanaged files, Launcher's backups and application data stay, and any cleanup is a separate step the owner approves (done by hand for now).
+- **`daily_use_readiness`**, in both reports, is a separate verdict from `passed`. A passing `sd status` means only that the library files are verified and complete, and a passing `sd plan` only that the additive copies can be made; neither means the card suits daily use.
+  - `not-ready` lists its `blockers`: library files that aren't verified (for a plan, those its copies don't fix), incompatible or unassessed manifest firmware, versions the manifest doesn't list, unknown files under `/firmware`, AppleDouble files, and `.bin` files outside `/firmware` that Launcher may offer (`bin_files_outside_library`: unknown places and Launcher's `/downloads`, counted but never named; `/bkp` backups and `/meshcore` data don't count).
+  - `needs-owner-review` means cardlab found nothing against daily use. It never says `ready`: FAT32/MBR, Spotlight, other files and the firmware's behaviour on the device aren't checked, and **the owner reviews daily-use readiness before any real migration**.
+  - It is printed as a `READINESS` line, and doesn't change the exit code. Nothing is deleted or planned away to reach it: any removal is a separate, owner-approved step.
 - **Everything else is preserved and never opened:**
   - Launcher's files (`/config.conf*`, `/bkp/**`, `/downloads/**`, `/Launcher_error.log`);
   - zbruceli MeshCore's (`/meshcore/**`, its wardrive logs);

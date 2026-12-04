@@ -29,7 +29,12 @@ GUEST = merged_blob()
 OTHER = merged_blob(app=app_blob(0x333))
 INCOMPATIBLE = merged_blob(app=app_blob(0x444))
 UNASSESSED = merged_blob(app=app_blob(0x555))
-PRIVATE_NAMES = ["wd-20261201-101010.csv", "my-private-notes.txt", "SPIFFS.spiffs.0.bin"]
+PRIVATE_NAMES = [
+    "wd-20261201-101010.csv",
+    "my-private-notes.txt",
+    "SPIFFS.spiffs.0.bin",
+    "my-private-tool.bin",
+]
 
 
 def run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, dict[str, Any], str]:
@@ -548,6 +553,82 @@ def test_plan_surfaces_the_conditions_of_guests_it_keeps_or_copies(
     assert actions(report) == {"meshcore": "skip", "guest": "skip"}
     assert report["conditions"] == [{"firmware": "guest@v1.0", "condition": condition}]
     assert f"CONDITION guest@v1.0: {condition}" in err
+
+
+def readiness(report: dict[str, Any]) -> tuple[str, list[str]]:
+    verdict = report["daily_use_readiness"]
+    return verdict["state"], verdict["blockers"]
+
+
+def test_a_passing_plan_is_not_daily_use_readiness(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R46.3: the additive copies can be made, but the card also holds firmware nobody has
+    assessed for daily use. Both are reported, separately; nothing is planned away."""
+    root = card(tmp_path, library=False)
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", RESIDENT)
+    put(root, "firmware/incompatible/v1.0/incompatible.bin", INCOMPATIBLE)
+    put(root, "firmware/guest/v0.9/guest.bin", b"an older version")
+    put(root, "firmware/guest/v1.0/notes.txt", b"an unknown file")
+    put(root, "firmware/guest/v1.0/._notes.txt", b"\x00\x05\x16\x07")
+    put(root, "my-private-tool.bin", b"\xe9 an unknown binary")  # plus the fixture's /downloads
+    before = snapshot(root)
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 0, err  # the copy plan itself is fine
+    assert actions(report) == {"meshcore": "skip", "guest": "copy"}
+    state, blockers = readiness(report)
+    assert state == "not-ready"
+    assert blockers == [
+        "incompatible or unassessed firmware: /firmware/incompatible/v1.0/incompatible.bin",
+        "versions the manifest doesn't list (unassessed): /firmware/guest/v0.9/guest.bin",
+        "unknown files under /firmware: /firmware/guest/v1.0/notes.txt",
+        "1 AppleDouble (._*) file(s)",
+        "2 .bin file(s) outside /firmware (counted, not named; unassessed, and Launcher may "
+        "offer them)",
+    ]
+    assert report["bin_files_outside_library"] == 2
+    assert "READINESS not-ready: incompatible or unassessed firmware" in err
+    assert "passed means only that the additive copies can be made" in err
+    # Reported, not removed: the plan still proposes only the copy.
+    assert {a["action"] for a in report["actions"]} == {"skip", "copy"}
+    assert snapshot(root) == before
+
+
+def test_readiness_is_never_more_than_a_call_for_owner_review(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R46.3: with nothing found against it, the card still needs the owner's review."""
+    root = card(tmp_path)
+    (root / "downloads" / "fw.bin").unlink()
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 0, err
+    assert readiness(report) == ("needs-owner-review", [])
+    assert "owner reviews" in report["daily_use_readiness"]["basis"]
+    assert "READINESS needs-owner-review" in err
+
+
+def test_readiness_counts_library_files_a_plan_does_not_fix(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Status counts a missing library file against readiness; a plan that copies it doesn't,
+    but a conflict it can't resolve still counts."""
+    root = card(tmp_path, library=False)
+    (root / "downloads" / "fw.bin").unlink()
+    put(root, "firmware/meshcore/v1.0/meshcore.bin", b"modified by hand")
+    cache = cache_with(repo, ("guest", GUEST))
+    code, report, _ = sd(capsys, repo, "status", str(root))
+    assert code == 1
+    missing = "/firmware/guest/v1.0/guest.bin"
+    modified = "/firmware/meshcore/v1.0/meshcore.bin"
+    assert readiness(report) == (
+        "not-ready",
+        [f"library files not verified: {modified}, {missing}"],
+    )
+    code, report, _ = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 1  # the conflict fails the plan
+    assert actions(report) == {"meshcore": "conflict", "guest": "copy"}
+    assert readiness(report) == ("not-ready", [f"library files not verified: {modified}"])
 
 
 def test_plan_never_proposes_a_removal(

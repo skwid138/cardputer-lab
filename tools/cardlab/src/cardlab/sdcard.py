@@ -16,6 +16,8 @@ The plan only ever adds entries selected for the card (sd = true, or named) that
 the resident and guests in the daily-use library (class compatible or compatible-with-conditions).
 It never proposes an incompatible or unassessed guest, and never proposes removing anything:
 other firmware versions, unmanaged files, backups and application data are reported and kept.
+A plan that can be made is not a card fit for daily use: daily-use readiness is a separate
+verdict, never more than "needs owner review", which the owner reviews before real migration.
 """
 
 import hashlib
@@ -184,10 +186,13 @@ def _summary(
     unmanaged_library: list[str] = []
     other_versions: list[str] = []
     appledouble_library: list[str] = []
+    binaries = 0
     for item in inventory.items:
         if item.kind == "dir":
             continue
         kind = category(item.path)
+        if item.kind == "file" and _unassessed_binary(item.path, kind):
+            binaries += 1
         in_library = item.path.casefold().startswith(LIBRARY + "/")
         if kind == "library":
             if "/" + item.path.casefold() not in managed:
@@ -209,6 +214,59 @@ def _summary(
         "other_versions_in_library": other_versions,
         "outside_daily_use_library": outside,
         "appledouble_in_library": appledouble_library,
+        "bin_files_outside_library": binaries,
+    }
+
+
+def _unassessed_binary(path: str, kind: str) -> bool:
+    """A .bin file outside /firmware that Launcher may offer: in an unknown place or /downloads.
+
+    Launcher's /downloads holds firmware it fetched; its /bkp holds partition backups and
+    MeshCore's /meshcore holds app data, not firmware. Counted only: names outside /firmware
+    can be private.
+    """
+    lowered = path.casefold()
+    if not lowered.endswith(".bin"):
+        return False
+    return kind == "unmanaged" or (kind == "launcher" and lowered.startswith("downloads/"))
+
+
+READINESS_BASIS = (
+    "a read-only reading of /firmware against the manifest, and a count of .bin files "
+    "elsewhere; FAT32/MBR, Spotlight, other files and the firmware's behaviour on the device "
+    "are not checked. not-ready names what stands against daily use; needs-owner-review means "
+    "cardlab found nothing, and the owner reviews daily-use readiness before any real "
+    "migration. Nothing is deleted: any removal is a separate, owner-approved step"
+)
+
+
+def _readiness(summary: dict[str, Any], unverified: list[str]) -> dict[str, Any]:
+    """Whether the card's contents stand against daily use, apart from any copy plan.
+
+    Never "ready": cardlab can only find reasons against, and the owner reviews the rest.
+    """
+    blockers = []
+    if unverified:
+        blockers.append("library files not verified: " + ", ".join(unverified))
+    if outside := summary["outside_daily_use_library"]:
+        blockers.append("incompatible or unassessed firmware: " + ", ".join(outside))
+    others = summary["other_versions_in_library"]
+    if others:
+        blockers.append("versions the manifest doesn't list (unassessed): " + ", ".join(others))
+    unknown = [p for p in summary["unmanaged_in_library"] if p not in others]
+    if unknown:
+        blockers.append("unknown files under /firmware: " + ", ".join(unknown))
+    if appledouble := summary["preserved"]["appledouble"]:
+        blockers.append(f"{appledouble} AppleDouble (._*) file(s)")
+    if binaries := summary["bin_files_outside_library"]:
+        blockers.append(
+            f"{binaries} .bin file(s) outside /firmware (counted, not named; unassessed, and "
+            "Launcher may offer them)"
+        )
+    return {
+        "state": "not-ready" if blockers else "needs-owner-review",
+        "blockers": blockers,
+        "basis": READINESS_BASIS,
     }
 
 
@@ -263,13 +321,19 @@ def status(root: Path, manifest: Manifest) -> dict[str, Any]:
             "no_appledouble_files", not appledouble, f"{appledouble} found" if appledouble else ""
         ),
     ]
+    unverified = [e["path"] for e in library if e["state"] != "verified"]
     return {
         "version": 1,
         "root": str(root),
         "library": [_public(e) for e in library],
         **summary,
+        "daily_use_readiness": _readiness(summary, unverified),
         "checks": checks,
-        "notes": _notes(inventory, summary),
+        "notes": [
+            *_notes(inventory, summary),
+            "passed means only that the library files are verified and complete; whether the "
+            "card's contents suit daily use is daily_use_readiness",
+        ],
         "passed": all(c["passed"] for c in checks),
     }
 
@@ -394,6 +458,13 @@ def plan(
         _rounded(a["bytes"], block) for a in actions if a["action"] == "copy"
     ) + block * len(new_dirs)
     summary = _summary(inventory, library, manifest)
+    # Readiness of the card as the plan would leave it: its copies count as done.
+    copied = {a["path"].casefold() for a in actions if a["action"] == "copy"}
+    unverified = [
+        e["path"]
+        for e in library
+        if e["state"] != "verified" and e["path"].casefold() not in copied
+    ]
     conflicts = [a["path"] for a in actions if a["action"] == "conflict"]
     blocked = [a["path"] for a in actions if a["action"] == "blocked" and a["path"] not in refused]
     checks = [
@@ -411,12 +482,15 @@ def plan(
         "bytes_needed_estimate": needed,
         "free_bytes": free,
         **summary,
+        "daily_use_readiness": _readiness(summary, unverified),
         "conditions": conditions,
         "checks": checks,
         "notes": [
             *_notes(inventory, summary),
             "the plan proposes no removals: other firmware versions, unmanaged files, backups "
             "and application data stay; any cleanup is a separate, owner-approved step",
+            "passed means only that the additive copies can be made; whether the card's "
+            "contents suit daily use is daily_use_readiness",
         ],
         "passed": all(c["passed"] for c in checks),
     }
