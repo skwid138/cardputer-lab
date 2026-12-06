@@ -318,7 +318,7 @@ uv run cardlab sd plan /path/to/staging bit-pirate
 - **Everything else is preserved and never opened:**
   - Launcher's files (`/config.conf*`, `/bkp/**`, `/downloads/**`, `/Launcher_error.log`);
   - zbruceli MeshCore's (`/meshcore/**`, its wardrive logs);
-  - filesystem and macOS metadata (`.Spotlight-V100`, `.fseventsd`, `.Trashes`, `.metadata_never_index`, `.DS_Store`);
+  - filesystem and macOS metadata (`.Spotlight-V100`, `.fseventsd`, `.Trashes`, `.metadata_never_index`, `.DS_Store`). Those directories, at the card's root, are listed but never entered, so the files inside them aren't counted; macOS refuses a card's `.Spotlight-V100` to a process without Full Disk Access. Any other directory that can't be read stops the scan with an error;
   - unknown files, including other versions under `/firmware`, such as previous known-working ones.
 - **Paths match case-insensitively**, as on FAT.
 - **Names are reported only inside `/firmware`.** Everything outside it is counted by category, because file names elsewhere (wardrive logs, backups, notes) can be private.
