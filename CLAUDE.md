@@ -6,7 +6,7 @@ Start here:
 - [README.md](README.md): status, validation table, layout.
 - [CONTEXT.md](CONTEXT.md): domain glossary. Use its terms.
 - Open GitHub issues: approved scope.
-- On the owner's machine, `.project-plans/2026-11-30_cardputer-development-roadmap.md`: direction and sequencing.
+- On the owner's machine, the newest `.project-plans/*_cardputer-development-roadmap.md` (older generations are in `archive/`): direction and sequencing.
 
 ## Roles
 
@@ -49,9 +49,13 @@ Product approval is not permission to operate hardware or live infrastructure. D
 ## Planning and documentation
 
 - **Local planning** goes in `.project-plans/` (git-ignored).
-  - Name files `yyyy-mm-dd_descriptive-kebab-name.md`, using the creation date. Never re-date a file when you update it.
+  - Name files `yyyy-mm-dd_descriptive-kebab-name.md`, using the creation date. Never re-date a file when you update it; a rollover (below) creates a new file instead.
   - Research goes in `research/`. Move completed or superseded plans to `archive/`.
-- **The roadmap** (`.project-plans/2026-11-30_cardputer-development-roadmap.md`) is the living plan. Update it whenever priorities, findings, decisions, experiment outcomes or progress change.
+  - **Rolling over a living document** (the roadmap, the decision queue, the findings tracker): when its history starts to obscure the current state, or at a milestone. Not on a schedule.
+    - Start a new generation named with that day's date and the same suffix.
+    - Carry forward decisions, rationale, dependencies, open findings, deferred work and links to evidence. Summarize finished work.
+    - Move the previous generation unchanged to `archive/` (never overwrite a file there), and update references.
+- **The roadmap** (the newest `.project-plans/*_cardputer-development-roadmap.md`) is the living plan. Update it whenever priorities, findings, decisions, experiment outcomes or progress change.
 - **Implementation plans:** persist one for meaningful work, not for trivial tasks.
 - **Where knowledge lives:**
   - `CONTEXT.md` is a glossary only: Language, Relationships, Example dialogue, Flagged ambiguities. One-sentence definitions of domain terms. No status, specs or notes. Edit existing entries when meaning sharpens; never duplicate a term.
