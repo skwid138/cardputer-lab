@@ -773,7 +773,7 @@ def refuse_directories(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
             raise PermissionError(1, "Operation not permitted", str(path))
         return real(path)
 
-    monkeypatch.setattr(sdcard.os, "scandir", scandir)
+    monkeypatch.setattr(os, "scandir", scandir)  # the module sdcard reads it from
 
 
 def test_system_metadata_directories_are_listed_but_never_entered(
