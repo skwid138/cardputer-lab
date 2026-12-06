@@ -127,7 +127,7 @@ def test_status_of_a_complete_card(
     assert report["preserved"] == {
         "launcher": 6,
         "meshcore": 1,
-        "system": 2,
+        "system": 1,  # /.metadata_never_index; /.Spotlight-V100 is never entered
         "appledouble": 0,
         "unmanaged": 1,
     }
@@ -760,6 +760,61 @@ def test_status_and_plan_leave_the_card_untouched(
     assert code == 0, err
     assert actions(report) == {"meshcore": "skip", "guest": "skip"}
     assert snapshot(read_only_card) == before
+
+
+def refuse_directories(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """Make opening any directory with one of these names (any case) fail as macOS refuses a
+    card's .Spotlight-V100 to a process without Full Disk Access: EPERM, whatever its mode."""
+    real = os.scandir
+    refused = {n.casefold() for n in names}
+
+    def scandir(path: Any = ".") -> Any:
+        if Path(path).name.casefold() in refused:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)  # the module sdcard reads it from
+
+
+def test_system_metadata_directories_are_listed_but_never_entered(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Found on the real card (2026-12-06): sd status and sd plan stopped with an internal
+    # PermissionError at /.Spotlight-V100 instead of reporting.
+    root = card(tmp_path)
+    put(root, ".fseventsd/fseventsd-uuid", b"x")
+    put(root, ".TRASHES/501/._x.bin", b"\x00\x05\x16\x07")
+    refuse_directories(monkeypatch, ".Spotlight-V100", ".fseventsd", ".Trashes")
+    cache = cache_with(repo, ("meshcore", RESIDENT), ("guest", GUEST))
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 0, err
+    # Their files go uncounted: only /.metadata_never_index is a system file outside them.
+    assert (report["preserved"]["system"], report["preserved"]["appledouble"]) == (1, 0)
+    code, report, err = sd(capsys, repo, "plan", str(root), "--cache", str(cache))
+    assert code == 0, err
+    assert actions(report) == {"meshcore": "skip", "guest": "skip"}
+
+
+def test_only_top_level_system_directories_go_unread(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Under /firmware a name like .fseventsd is just another unknown directory.
+    root = card(tmp_path)
+    put(root, "firmware/.fseventsd/x.bin", b"\x00")
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert code == 0, err
+    assert report["unmanaged_in_library"] == ["/firmware/.fseventsd/x.bin"]
+
+
+def test_another_unreadable_directory_still_stops_the_scan(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Anything outside the system metadata may hide library files or .bin files Launcher would
+    # offer, so it is never skipped: no report, and a failing exit code.
+    root = card(tmp_path)
+    refuse_directories(monkeypatch, "bkp")
+    code, report, err = sd(capsys, repo, "status", str(root))
+    assert (code, report, "PermissionError" in err) == (1, {}, True)
 
 
 def test_sd_usage_errors(tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:

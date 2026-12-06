@@ -4,7 +4,8 @@ The library is the only part of a card cardlab manages: ``/firmware/<id>/<versio
 for entries in the firmware manifest. Everything else is preserved and never read:
 - Launcher's files: ``/config.conf*``, ``/bkp/**``, ``/downloads/**``, ``/Launcher_error.log``;
 - zbruceli MeshCore's files: ``/meshcore/**`` (wardrive logs, ``src/wardrive.cpp:23`` @ a06ed3a);
-- filesystem and macOS metadata (``.Spotlight-V100``, ``.fseventsd``, ``.Trashes`` and so on);
+- filesystem and macOS metadata (``.Spotlight-V100``, ``.fseventsd``, ``.Trashes`` and so on;
+  those directories are listed at the card's root but never entered);
 - anything unknown, including other versions under ``/firmware`` (previous known-working ones).
 
 Nothing here writes, deletes, mounts or formats anything: ``status`` reports, and ``plan`` says
@@ -53,7 +54,12 @@ class Item:
 
 
 def _walk(root: Path) -> list[Item]:
-    """Every entry under root, without following symlinks."""
+    """Every entry under root, without following symlinks.
+
+    The top-level system metadata directories are listed but never entered: their contents are
+    preserved and never read, and macOS refuses a card's .Spotlight-V100 (EPERM) to a process
+    without Full Disk Access. Any other directory that can't be read stops the scan.
+    """
     items: list[Item] = []
     pending = [root]
     while pending:
@@ -65,7 +71,8 @@ def _walk(root: Path) -> list[Item]:
                     items.append(Item(relative, "symlink", 0))
                 elif entry.is_dir(follow_symlinks=False):
                     items.append(Item(relative, "dir", 0))
-                    pending.append(Path(entry.path))
+                    if directory != root or entry.name.casefold() not in _SYSTEM_DIRS:
+                        pending.append(Path(entry.path))
                 elif entry.is_file(follow_symlinks=False):
                     items.append(Item(relative, "file", entry.stat(follow_symlinks=False).st_size))
                 else:
