@@ -6,9 +6,9 @@ This is a personal tinkering and learning project. Expect experiments, research 
 
 ## Status
 
-**M5Launcher migration rehearsal complete (2026-12-02); disposable hardware session complete (S1–S7, 2026-12-05 to 2026-12-07, accepted by the owner 2026-12-08); the real migration (Stage 8) is next, and each of its writes needs its own approval.** Approved work is tracked in [GitHub issues](https://github.com/skwid138/cardputer-lab/issues). The migration and its rehearsal are #5; the disposable session is [#51](https://github.com/skwid138/cardputer-lab/issues/51).
+**M5Launcher migration rehearsal complete (2026-12-02); disposable hardware session complete (S1–S7, 2026-12-06 to 2026-12-07, accepted by the owner 2026-12-08); the real migration (Stage 8) is next, and each of its writes needs its own approval.** Approved work is tracked in [GitHub issues](https://github.com/skwid138/cardputer-lab/issues). The migration and its rehearsal are #5; the disposable session is [#51](https://github.com/skwid138/cardputer-lab/issues/51).
 
-Device state (2026-12-06; the image facts are tool-verified, the rest is owner-reported):
+Device state (2026-12-07; the image facts are tool-verified, the rest is owner-reported):
 
 - The Cardputer runs **standalone zbruceli MeshCore v0.5.0 with the real identity** again. The disposable session ended by restoring S0 **byte for byte** before boot (S7, 2026-12-07); the node then ran normally and messaged the peer node both ways over LoRa. The rehearsal's full-image rollback (2026-12-02) had done the same with the pre-migration read.
 - **The rehearsal passed Stages 1–7** with a disposable identity (Stages 1–2 in attempt 1; Stages 3–7 in attempt 2, from attempt 1's device state): Launcher 3.0.0 with MeshCore as the resident and Bit Pirate v1.8 as a guest with its own data partition, a `spiffsgen.py` transplant of the identity, and the rollback. See the [record](docs/research/m5launcher-rehearsal-attempt-2.md). Attempt 1 had failed at Stage 3/4 ([findings](docs/research/m5launcher-rehearsal-attempt-1.md)).
@@ -30,7 +30,7 @@ Device state (2026-12-06; the image facts are tool-verified, the rest is owner-r
 
 ## Read this before touching hardware
 
-- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. Its backup and verification steps are validated on the device, and its full restore (R1) once (2026-12-02), before the recovery session and literal `RPHASE` were added; the updated R1 block and the partial restores have not run on hardware.
+- The lab's Cardputer holds a **MeshCore identity that must be preserved**: its private key, contacts and a private channel. Flashing *anything*, including installing M5Launcher, can silently replace that identity. Follow the [identity backup runbook](docs/guides/meshcore-identity-backup.md) first. Its backup and verification steps are validated on the device, and its full restore (R1) once (2026-12-02), before the recovery session and literal `RPHASE` were added; the updated R1 block as written and the partial restores have not run on hardware. The disposable session's restores under a recovery session (S5, S6, S7) ran through private scripts derived from these guides.
 - **This repository is public.** Never commit flash images, config exports, keys, GPS logs or real network details. Use `private/` (git-ignored); see [ADR-0001](docs/adr/0001-public-repo-privacy-model.md).
 - **RF:** US operation is 902–928 MHz. Verify the antenna and region settings before any transmission. See the [hardware reference](docs/hardware/cardputer-adv-cap-lora-1262.md#antenna-and-us-operation).
 
