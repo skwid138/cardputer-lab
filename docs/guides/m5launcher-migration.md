@@ -25,17 +25,17 @@
 >   - a temporary identity baseline (8d);
 >   - an interrupted-erase procedure that keeps the original baseline (8e2);
 >   - a first-boot comparison against the transplant (8g);
->   - acceptance of a fresh `P1` against S7's final read (8a);
->   - checks of the `coredump` region for abnormal behaviour.
+>   - verification and acceptance of a fresh `P1` against S7's final read (8a);
+>   - checks of the `coredump` region for unexpected persistent changes.
 >
->   The owner's final review (2026-12-08, findings RT.43–RT.47) then:
+>   The owner's final review (2026-12-08, findings RT.43–RT.47 and RT.49) then:
 >   - separated `P1`'s automated verification (`P1-VERIFIED`) from its accounting review and acceptance (`P1-ACCEPTED`) and from the owner-approved binding; the binding and 8c check the acceptance record, and each consumer of a success record checks its content;
 >   - kept the crash wording within what the byte comparison shows;
 >   - gave 8d's three on-device steps their own approvals, grouped 8h's and 8i's tests under one approval each, and defined safe stopping on the device;
 >   - recorded the known-file limit of the `FILE` accounting as an accepted limitation.
 >
 >   **The real identity's migration and its operation under Launcher have not run.** The changed blocks are parse-checked and run against stubbed device commands (`tools/recovery/tests/guide-stage8.bats`). They adapt checks that ran in the disposable session, but these exact blocks haven't run on hardware.
-> - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)).
+> - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)). Stage 8's on-device steps and grouped tests (8d, 8h, 8i) need their own approvals too.
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 
 **Owner decisions (2026-11-30):**
@@ -686,11 +686,11 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
 
 **Approvals on the device** (finding RT.46). Before each approval the agent presents the operation, the flash changes it expects and its stop conditions. A normal boot and read-only observation of the screen within the procedure (such as 8g's first boot) need no approval of their own. No approval covers an unplanned install, table edit, retry, erase, repair or rollback.
 
-**Success records** (finding RT.49): `p1-accepted.txt` (8a), `launcher-ok.txt` (8c), `posterase-ok.txt` (8e2) and `deploy-ok.txt` (8e3).
-- Each is written only as its block's last step, in a folder that run created new, so a failed or interrupted run never leaves one.
+**Success records** (finding RT.49): `p1-verified.txt` and `p1-accepted.txt` (8a), `launcher-ok.txt` (8c), `posterase-ok.txt` (8e2) and `deploy-ok.txt` (8e3).
+- Each is written only as its block's last step, so a failed or interrupted run never leaves one. Each is written in a folder that the run created new, except `p1-accepted.txt`: it goes into the verification's attempt folder, and only when that folder holds no earlier acceptance and is `P1`'s newest attempt.
 - Each consumer checks the record's content, not just that the file exists.
 - **Use the folder the latest run printed.** After a failed rerun, an earlier success doesn't count: stop and report.
-  - For `P1`'s acceptance this is enforced: the binding and 8c accept only `P1`'s newest attempt, and its `SHA256SUMS` ties it to `P1`'s image.
+  - For `P1`'s acceptance this is enforced: every verification run makes its attempt folder first, the binding and 8c accept only `P1`'s newest attempt, and its `SHA256SUMS` ties it to `P1`'s image and MAC record and to the review.
   - For `E` and `D`, the next gate's safety-read check catches a folder that no longer matches the flash.
   - For `L`, only the content is checked. The agent presents 8c's post-write output with 8d's first approval.
 - The records sequence the procedure. They don't replace the device checks, the recovery-session binding or an approval.
@@ -718,13 +718,12 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
 
 - **`P1` is a new read of the device as it is now,** taken for this migration. Never designate an older snapshot as `P1` (`P0`, the disposable session's `S0` or its final read, or any other). `P0` and `S0` stay unchanged as history.
 - Follow runbook L1 into a new directory, **but skip its step 4 (the boot)**: stay in download mode, so `P1` remains the device's exact state until 8c. That writes `flash.bin`, `SHA256SUMS`, `mac.txt` and `verify.json`, with `macrec`, `security_ok` and `verify-flash` (this device, security off, a complete read that matches the flash).
-- **Verify it against the most recent verified read: the disposable session's final restored-state read** (S7, after the real node was restored and booted; call its folder `S7R`). Each run makes a new attempt folder `Q` inside `P1`:
+- **Verify it against the most recent verified read: the disposable session's final restored-state read** (S7, after the real node was restored and booted; call its folder `S7R`). Each run first makes a new attempt folder `Q` inside `P1`, named by UTC time, so even a run that fails its first check leaves a newer attempt behind:
 
   ```sh
-  umask 077 && P1="$BK/P1_DIR_NAME" && S7R="$BK/S7_FINAL_READ_DIR_NAME" && Q="$P1/acceptance-$(date +%Y%m%d-%H%M%S)" &&
+  umask 077 && P1="$BK/P1_DIR_NAME" && S7R="$BK/S7_FINAL_READ_DIR_NAME" && Q="$P1/acceptance-$(date -u +%Y%m%d-%H%M%S)" && mkdir -m 700 "$Q" && echo "$Q" &&
   (cd "$P1" && shasum -a 256 -c SHA256SUMS) && (cd "$S7R" && shasum -a 256 -c SHA256SUMS) && cmp -s "$S7R/mac.txt" "$P1/mac.txt" &&
   grep -q '^Secure Boot: Disabled$' "$P1/security-info.txt" && grep -q '^Flash Encryption: Disabled$' "$P1/security-info.txt" && [ "$P1/flash.bin" -nt "$S7R/flash-current.bin" ] &&
-  mkdir -m 700 "$Q" && echo "$Q" &&
   cardlab image verify "$P1/flash.bin" --expect-pubkey-prefix XXXXXXXX --identity-source "$S7R/flash-current.bin" --identity-source-partition spiffs > "$Q/verify-vs-s7r.json" &&
   cardlab image compare "$S7R/flash-current.bin" "$P1/flash.bin" > "$Q/compare-s7r.json" &&
   jq -r '.regions[] | select(.equal == false) | "DIFF \(.name)"' "$Q/compare-s7r.json" > "$Q/accounting.txt" &&
@@ -739,18 +738,18 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
   ```
 
   - **Replace `P1_DIR_NAME`** with 8a's new folder, **`S7_FINAL_READ_DIR_NAME`** with S7's final read, and **`XXXXXXXX`** with the real My ID prefix. Unedited, the block fails closed.
-  - *Expect:* two `…: OK` lines, the attempt folder's path, `PASS identity_matches_source`, `compare` passing twice, the `DIFF`, `FILE` and `FILES` lines, and `P1-VERIFIED` (also in `$Q/p1-verified.txt`). That establishes:
+  - *Expect:* the attempt folder's path, two `…: OK` lines, `PASS identity_matches_source`, `compare` passing twice, the `DIFF`, `FILE` and `FILES` lines, and `P1-VERIFIED` (also in `$Q/p1-verified.txt`). That establishes:
     - the same device, with security off (L1's own record, checked again), and a read newer than `S7R`;
     - the real identity file, byte-identical to `S7R`'s;
     - the standalone layout, with the bootloader, the table and both application slots unchanged; only `spiffs` and `nvs` differ;
     - the comparison with `P0`, kept as history: it must pass (the same bootloader, table, application slots and identity).
-  - **The reports are part of the chain.** `accounting.txt` lists every changed region (`DIFF`), every changed file that cardlab knows by name (`FILE`: the identity, contacts, channels, preferences, messages, quick messages and their temporary files) and the file count in each read (`FILES`). If a report can't be generated (a missing field, a count that isn't a number), the chain stops: no `P1-VERIFIED`. The lines are printed before the allow-list check, so a disallowed region still shows on screen, without counting as verified.
+  - **The reports are part of the chain.** `accounting.txt` lists every changed region (`DIFF`), every changed file that cardlab knows by name (`FILE`: the identity, contacts, channels, preferences, messages, quick messages and their temporary files) and the file count in each read (`FILES`). If a report can't be generated (a missing field, a count that isn't a number), the chain stops: no `P1-VERIFIED`. The lines are printed before the allow-list check, so a region the allow-list refuses still shows on screen, without counting as verified. If `cardlab image compare` itself fails (for example a code or boot-slot change), the reports don't run: its own `DIFF` lines on screen and `$Q/compare-s7r.json` show what changed.
   - `$Q/SHA256SUMS` lists `P1`'s image and MAC record (`../flash.bin`, `../mac.txt`) with the attempt's evidence, so a later check of it also proves that `P1` hasn't changed since this verification.
-  - **No `P1-VERIFIED`: stop and report.** Nothing was written. Keep the attempt folder; a new run makes a new one and never reuses an earlier attempt's records. Don't designate another snapshot as `P1`.
+  - **No `P1-VERIFIED`: stop and report.** Nothing was written. Keep the attempt folder; a new run makes a new one and never reuses an earlier attempt's records. Because the folder is made first, every failed run leaves the newest attempt without a success record, so the binding and 8c can't fall back on an earlier acceptance. Don't designate another snapshot as `P1`.
 - **Account for every reported line (the agent; nothing is accepted automatically).** Within the limits of cardlab's reporting:
   - Regions: `spiffs` (messages, contacts, channels, preferences and their `/bl/…` blobs) and `nvs` (Bluetooth bonds, if the phone paired since S7) are the legitimate ones.
   - Files: messages, contacts, channels and preferences; a higher count from new contacts' blobs.
-  - **`FILE` covers only the files cardlab knows by name.** Other files, such as the `/bl/…` advert blobs, show only through the region's `DIFF` and the file count, and a count can't show that an unnamed existing file is unchanged. The owner accepted this limitation on 2026-12-08 (finding RT.47): it matters only where resident changes are accepted (here and 8j), not where `mcdata` must stay byte-identical (8e–8h).
+  - **`FILE` covers only the files cardlab knows by name.** Other files, such as the `/bl/…` advert blobs, show only through the region's `DIFF` and the file count, and a count can't show that an unnamed existing file is unchanged. The owner accepted this limitation on 2026-12-08 and deferred exhaustive per-file accounting (finding RT.47; revisit if use or a migration finding shows a need): it matters only where resident changes are accepted (here and 8j), not where `mcdata` must stay byte-identical (8e–8h).
   - **Anything else is a finding: stop and present it to the owner.** That includes `otadata`, `coredump` (an unexpected persistent change, possibly a crash dump; see *Abnormal behaviour and the `coredump` region* above), or another named file. Never widen the allow-list, and don't write an explanation for a change that isn't understood.
 
   The review goes into `$Q/accounting-review.txt`: for each line of `accounting.txt`, the same line, then `: ` and its explanation, for example `DIFF partition:nvs: Bluetooth bond from re-pairing the phone since S7`. Then the agent records the acceptance:
@@ -765,16 +764,16 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
   echo P1-ACCEPTED | tee "$Q/p1-accepted.txt"
   ```
 
-  - **Replace `ACCEPTANCE_DIR_NAME`** with the attempt folder's name (`acceptance-…`) that the verification printed.
+  - **Replace `P1_DIR_NAME`** as in the verification, and **`ACCEPTANCE_DIR_NAME`** with the attempt folder's name (`acceptance-…`) that the verification printed. Unedited, the block fails closed.
   - *Expect:* `…: OK` lines for every listed file, then `P1-ACCEPTED` (also in `$Q/p1-accepted.txt`).
   - It refuses when that attempt holds no `P1-VERIFIED` or is already accepted, when a newer attempt exists in `P1` (even a failed one: a failed rerun never falls back on an earlier success), when `P1` or the evidence changed since the verification, or when a line has no explanation (`UNEXPLAINED …`). It then writes nothing.
   - **The owner reviews `accounting.txt`, `accounting-review.txt` and the verification's output** before deciding on the binding.
-- **Bind `P1` as the migration's rollback image** (the owner, its own approval; host only: it writes `$BK/recovery-session.json` and touches no device). First show the current binding ([recovery session](#recovery-session)), then replace it. The block refuses unless `P1`'s newest attempt holds `P1-ACCEPTED` and its `SHA256SUMS` still verifies:
+- **Bind `P1` as the migration's rollback image** (the owner, its own approval; host only: it writes `$BK/recovery-session.json` and touches no device). First show the current binding ([recovery session](#recovery-session)), then replace it. The block refuses unless `P1`'s newest attempt holds `P1-ACCEPTED`, its `SHA256SUMS` still verifies, and that list includes the review (`accounting-review.txt`, added only by the acceptance block):
 
   ```sh
   umask 077 &&
   B="$P1" && IMG="$B/flash.bin" && Q="$P1/ACCEPTANCE_DIR_NAME" &&
-  [ "$(cat "$Q/p1-accepted.txt")" = P1-ACCEPTED ] && [ "$(find "$P1" -maxdepth 1 -name 'acceptance-*' | sort | tail -n 1)" = "$Q" ] && (cd "$Q" && shasum -a 256 -c SHA256SUMS) &&
+  [ "$(cat "$Q/p1-accepted.txt")" = P1-ACCEPTED ] && [ "$(find "$P1" -maxdepth 1 -name 'acceptance-*' | sort | tail -n 1)" = "$Q" ] && (cd "$Q" && shasum -a 256 -c SHA256SUMS) && grep -q '  accounting-review\.txt$' "$Q/SHA256SUMS" &&
   rbind --phase migration --replaces CURRENT_PHASE --standalone &&
   jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
   ```
@@ -802,12 +801,12 @@ echo PACK-OK
 - **The packed volume is private:** it holds the real identity, like `P1`. It stays in `X` (0700) and is never copied elsewhere.
 - **Its verified bytes are pinned:** read-only, with its digest in `$X/SHA256SUMS`. 8f checks that digest before `pgate` (which pins it again through the write), and 8f's post-write verification checks it again before comparing the readback.
 
-**8c. Install Launcher (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Download mode, Cap removed, untouched since 8a. `P1`'s newest acceptance attempt must hold `P1-ACCEPTED` with its `SHA256SUMS` still verifying, as for the binding (replace `ACCEPTANCE_DIR_NAME` the same way). The safety read must equal `P1`: if anything was saved after `P1`, the chain stops instead of overwriting it. `P1` must be bound for phase `migration` (8a):
+**8c. Install Launcher (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Download mode, Cap removed, untouched since 8a. `P1`'s newest acceptance attempt must hold `P1-ACCEPTED`, with its `SHA256SUMS` still verifying and listing the review, as for the binding (replace `ACCEPTANCE_DIR_NAME` the same way). The safety read must equal `P1`: if anything was saved after `P1`, the chain stops instead of overwriting it. `P1` must be bound for phase `migration` (8a):
 
 ```sh
 umask 077 && RPHASE=migration &&
 B="$P1" && IMG="$B/flash.bin" && Q="$P1/ACCEPTANCE_DIR_NAME" &&
-[ "$(cat "$Q/p1-accepted.txt")" = P1-ACCEPTED ] && [ "$(find "$P1" -maxdepth 1 -name 'acceptance-*' | sort | tail -n 1)" = "$Q" ] && (cd "$Q" && shasum -a 256 -c SHA256SUMS) &&
+[ "$(cat "$Q/p1-accepted.txt")" = P1-ACCEPTED ] && [ "$(find "$P1" -maxdepth 1 -name 'acceptance-*' | sort | tail -n 1)" = "$Q" ] && (cd "$Q" && shasum -a 256 -c SHA256SUMS) && grep -q '  accounting-review\.txt$' "$Q/SHA256SUMS" &&
 P="$BK/$(date +%Y%m%d-%H%M%S)-stage8c" && mkdir -m 700 "$P" && echo "$P" &&
 cp "$LAUNCHER" "$P/launcher.bin" && chmod 400 "$P/launcher.bin" &&
 echo "de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee  $P/launcher.bin" | shasum -a 256 -c &&
@@ -854,10 +853,13 @@ echo ONLY-LAUNCHER-CHANGED | tee "$L/launcher-ok.txt"
 **8d. Rebuild the layout on the device** (no host writes, but three on-device flash changes, **each with its own owner approval, in order**; Cap removed, phone Bluetooth off). 8c's `ONLY-LAUNCHER-CHANGED` is a prerequisite, not an approval.
 - Before each approval the agent presents the operation, the flash changes it expects and its stop conditions ([approvals on the device](#real-migration)).
 - An approval covers only its own step: not a retry, another install, another table edit or a reinstall.
-- **Stop conditions in every step:** onboarding completed by mistake, a layout menu or prompt not described here, a restore prompt, an unexpected restart, freeze or boot loop, or a missing expected screen. On any of them, stop interacting and follow the on-device failure rule ([owner-operated gated writes](#owner-operated-gated-writes)): power off only at a safe boundary, never during Launcher's install or table write.
+- **Stop conditions in every step:** onboarding completed by mistake, an unexpected restart, freeze or boot loop, a missing expected screen, or any prompt or layout menu not described here. On any of them, stop interacting and follow the on-device failure rule ([owner-operated gated writes](#owner-operated-gated-writes)).
+  - **Power off only at a safe boundary.** Never power off during Launcher's install or table write, or during MeshCore's first-boot format of its new data partition, which is an active write. A pause or blank screen right after the first launch may be that format [I]. If it isn't clear whether something is still being written, leave the device as it is and ask.
+  - **"Previous backup found. Restore?"** (as in rehearsal attempt 2 E): choose neither option and press nothing, then power off and stop. It offers no Cancel, and both options start writing at once. Nothing has been written while it waits [V `sd_functions.cpp:640-689`].
+  - **A layout menu or any other prompt:** choose **Cancel** if it's offered; if not, power off without choosing. Then stop.
 
 Power off, insert the SD card, power on. *Expect:* the Launcher menu [HW].
-1. **Approval 1: install the pinned stock MeshCore from SD.** Expected flash changes: Launcher's install (the app and the partition entries it needs) and boot bookkeeping, then the first boot's format of the new data partition and its temporary identity (below). **Boot it once and stop at the onboarding screen. Do not complete onboarding.**
+1. **Approval 1: install the pinned stock MeshCore from SD.** Expected flash changes: Launcher's install (the app and the partition entries it needs) and boot bookkeeping, then the first boot's format of the new data partition and its temporary identity (below). **Boot it once and stop at the onboarding screen. Do not complete onboarding.** Power off at that screen.
    - **That first boot creates and saves a temporary identity before onboarding appears** [V source]:
      - `setup()` formats the new partition (`SPIFFS.begin(true)`);
      - `the_mesh.begin()` finds no identity, so it creates one and saves it (`saveMainIdentity`);
@@ -969,7 +971,7 @@ mkdir -m 700 "$E" && echo "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$
 
 - *Expect:* `Verification successful (digest matched)`, `OUTSIDE-RANGE-EQUALS-R2`, `ECHECK-OK 0x730000 length 0xd0000 is erased; every other byte is unchanged`, `PASS identity_matches_source` (still `A`'s temporary identity), `compare-unallocated` ending with `passed` (the free tail now `0xFF`, nothing else outside the partitions changed), the folder path, `POSTERASE-OK`.
 - `P` is the folder of the `egate` run that erased: `R2`, or `R2R` after an approved retry (below). `OUTSIDE-RANGE-EQUALS-R2` and `compare-unallocated` always use the original `R2`. `OUTSIDE-RANGE-EQUALS-R2` is a byte comparison of everything below 0x730000 (the range runs to the end of flash), independent of `echeck`. It runs before `echeck`, so it is on record even when an interrupted erase stops `echeck`.
-- `POSTERASE-OK` also goes into `$E/posterase-ok.txt`, written only when every step before it passed. 8f requires that file in `E`, so it can't run on a read whose erase wasn't verified.
+- `POSTERASE-OK` also goes into `$E/posterase-ok.txt`, written only when every step before it passed. 8e3 and 8f require that record in `E`, so they can't run on a read whose erase wasn't verified.
 - That proves the range is all `0xFF` and every other byte equals `R2`, for the very plan, guest app, firmware copy and kept stretches `egate` recorded; the resident still holds `A`'s temporary identity (`identity_matches_source`), and the guest reads `erased`.
 - **`E` is now the device's exact state and replaces `R2` from here on.** Don't boot anything before 8e3's deploy and 8f's write are verified.
 - **If `ECHECK-OK` is missing, don't boot.** Keep the device connected, powered and in download mode. Keep `R2`, this `E` and all their evidence unchanged. List the failing checks: `jq -r '.checks[] | select(.passed == false) | .name' "$P/erase-check.json"`.
@@ -998,7 +1000,7 @@ mkdir -m 700 "$E" && echo "$E" && macrec "$E/mac.txt" && cmp -s "$P1/mac.txt" "$
   - After 8e2, so the erase was planned and verified on the layout exactly as Launcher created it.
   - Before 8f, so the transplant's safety read already holds the deployed build.
   - `fgate` makes every `rgate` check against `P1`, bound for `migration` (8a). Nothing is rebound.
-  - The block stops before `fgate` unless `E` holds `posterase-ok.txt`.
+  - The block stops before `fgate` unless `E`'s `posterase-ok.txt` holds `POSTERASE-OK`.
 - **Its own approval:** 8c's, 8e2's and 8f's don't cover it.
 - **No new installation mechanism:** nothing is installed from SD for this; Launcher's own install (8d) stays the stock procedure.
 
@@ -1062,7 +1064,7 @@ mkdir -m 700 "$D" && macrec "$D/mac.txt" && cmp -s "$P1/mac.txt" "$D/mac.txt" &&
   - Otherwise list the failing checks: `jq -r '.checks[] | select(.passed == false) | .name' "$E/slot-check.json"`.
   - With approval, use the [emergency rollback](#emergency-rollback-write) to `P1`; the migration then restarts from 8c. A retry of 8e3 on a partly written slot isn't documented here.
 
-**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e3; the agent's read-only `pgate` passes first. Its safety read is 8e3's post-deploy read `D`, which matches the flash (`E` no longer does). The block stops before `pgate` unless `E` holds `posterase-ok.txt` and `D` holds `deploy-ok.txt`, the records that 8e2's erase and 8e3's deploy were verified:
+**8f. Write the real identity (WRITE, needs approval; [owner-operated](#owner-operated-gated-writes)).** Device untouched since 8e3; the agent's read-only `pgate` passes first. Its safety read is 8e3's post-deploy read `D`, which matches the flash (`E` no longer does). The block stops before `pgate` unless `E`'s `posterase-ok.txt` holds `POSTERASE-OK` and `D`'s `deploy-ok.txt` holds `DEPLOY-OK`, the records that 8e2's erase and 8e3's deploy were verified:
 
 ```sh
 umask 077 && RPHASE=migration &&
@@ -1188,7 +1190,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
   ```
 
   - *Expect:* `PASS b_boots_expected_app`, `COMPARE-OK`, `UNALLOCATED-OK` and `NO-NEW-COREDUMP`: bootloader, table and apps unchanged, the identity identical, the guest unchanged, the free tail still erased, no new persistent `coredump` change.
-  - Then account for every `DIFF`, `FILE` and `FILES` line (the block's three unchained last lines; `FILE` names only the files cardlab knows, so the `/bl/…` blobs show only through `mcdata`'s `DIFF` and the file count):
+  - Then account for every `DIFF`, `FILE` and `FILES` line (the block's three unchained last lines; `FILE` names only the files cardlab knows, so the `/bl/…` blobs show only through `mcdata`'s `DIFF` and the file count, and a count can't show that an unnamed existing file is unchanged: the accepted, deferred limitation RT.47, as in 8a):
     - `DIFF` regions: `mcdata`, `otadata` and NVS (including the new bond);
     - `FILE` lines in `mcdata`: the checklist's messages, contacts auto-added from adverts, and any setting changed during the checklist;
     - `FILES`: a higher count in `R4` from the new contacts' `/bl/…` blobs.
@@ -1211,7 +1213,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
   - the runbook's verification checklist passes on the mesh: the settings intact, the private channel both ways, and direct messages both ways shown as delivered;
   - Bluetooth connects and synchronises with the Cap fitted.
 - **No abnormal behaviour was observed and no persistent `coredump` change was detected** during Stage 8: no unexpected restart, freeze, boot loop or crash screen, and 8e (across 8d's boots) and every comparison from 8g on printed `NO-NEW-COREDUMP`. No app runs between 8e and 8g, and the byte-exact checks there would show any change. This doesn't prove that no reset or hang happened unseen. A `coredump` change is never accepted through an allow-list: it stops the migration for review, and the owner decides how to continue.
-- **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests, with every difference accounted for and its checksums recorded.
+- **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests, with every reported difference accounted for within cardlab's reporting (the known-file limit, RT.47) and its checksums recorded.
 - Every checkpoint read printed `CHECKPOINT-OK`.
 - **The rollback was exercised for real** (Stage 7) and restored the real identity. *Met in rehearsal attempt 2 (2026-12-02): byte-identical to `P0`, verified on the mesh.*
 - No secret material was printed, committed or written inside the repository.
@@ -1222,10 +1224,10 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | Symptom | Action |
 |---|---|
 | A gate prints no `GATE-OK`/`PGATE-OK` | Fix the reason it names; nothing was written |
-| 8a prints no `P1-VERIFIED` | Nothing was written. Read the failing check or report (`verify`, `compare`, the allow-list, a report that couldn't be generated); a disallowed region is in the printed `DIFF` lines. Keep the attempt folder, report, and don't designate another snapshot as `P1` |
+| 8a prints no `P1-VERIFIED` | Nothing was written. Read the failing check or report (`verify`, `compare`, the allow-list, a report that couldn't be generated); a region the allow-list refuses is in the printed `DIFF` lines, and a failed `compare` shows its own `DIFF` lines and `$Q/compare-s7r.json`. Keep the attempt folder, report, and don't designate another snapshot as `P1` |
 | A `DIFF`, `FILE` or `FILES` line can't be explained | A finding: don't write an explanation for it and don't accept `P1`. Present it to the owner. Never widen the allow-list |
 | 8a's acceptance prints no `P1-ACCEPTED` | Nothing was accepted. `UNEXPLAINED …` names a line without an explanation; otherwise the attempt holds no `P1-VERIFIED`, is already accepted, isn't `P1`'s newest attempt, or `P1` or its evidence changed since the verification (a `FAILED` line). Verify again in a new attempt if needed; never reuse an earlier one |
-| The binding or 8c stops before `rbind` or the safety read with no other message | `P1`'s newest attempt holds no `P1-ACCEPTED`, or its `SHA256SUMS` no longer verifies, or `ACCEPTANCE_DIR_NAME` is unedited. Nothing was bound or written |
+| The binding or 8c stops before `rbind` or the safety read, with nothing more than a `cat: …: No such file or directory` line or `FAILED` lines | `P1`'s newest attempt holds no `P1-ACCEPTED`, or isn't the attempt named, or its `SHA256SUMS` no longer verifies or doesn't list the review, or `ACCEPTANCE_DIR_NAME` is unedited. Nothing was bound or written. A newer attempt (even a failed one) means verifying and accepting again in a new attempt |
 | `rbind` prints no `RBIND-OK` | Don't assume the previous binding is still in place: a failure after `rbind` moved it into `$BK/recovery-session-history/` leaves no active session. Show the session and list the history folder (read-only), and report. No automatic retry; another attempt is its own approval |
 | 8c's post-write verification prints no `ONLY-LAUNCHER-CHANGED` | Don't boot. Keep the device connected, powered and in download mode; keep `P` and `L`; report. With approval, the [emergency rollback](#emergency-rollback-write) to `P1` |
 | 8d's checkpoint finds no identity in `mcdata`, or no `TEMPORARY-IDENTITY-NOT-P1` | Stop and report; don't complete onboarding to work around it, and don't ask for approval 3. The procedure needs a revision |
@@ -1236,7 +1238,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | `egate` prints no `EGATE-OK` | Nothing was erased. Read the reason it names (and `$R2/erase-plan.json`); don't change the range by hand |
 | `echeck` prints no `ECHECK-OK` | Don't boot. Keep the device in download mode and keep `R2`, `E` and their evidence. If only `range_0_erased` fails and `OUTSIDE-RANGE-EQUALS-R2` printed, a retry follows 8e2's procedure: a fresh read `R2R` checked against `R2`, the agent's gate-only `egate` on it, and a new approval. `R2` stays the baseline. If anything outside the range changed, use the [emergency rollback](#emergency-rollback-write) to `P1`, with approval |
 | `echeck` says `… holds no passed egate run` after the erase | `egate` was run on its gate folder (`R2`, or `R2R` after a retry) again after the erase and set its recorded range aside. In the command below, use that folder for `R2`. Nothing more was erased. Don't move files back by hand; check the erase read-only instead: `cardlab region verify-erase "$P1/flash.bin" "$R2/flash-current.bin" "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-app bitpir --guest-artifact "$FWCACHE/bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin" --guest-artifact-sha256 822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` must end with `passed`. Then report before 8f (8f needs `posterase-ok.txt`, which this path doesn't write) |
-| 8f stops before `pgate` with no message | `E`'s `posterase-ok.txt` doesn't hold `POSTERASE-OK` or `D`'s `deploy-ok.txt` doesn't hold `DEPLOY-OK` (or is missing): 8e2's post-erase or 8e3's post-deploy verification didn't pass, or the variable isn't that block's folder. Nothing was written. Use the folders those blocks printed above `POSTERASE-OK` and `DEPLOY-OK`. If `$W/volume-sha256sums-check.txt` shows `FAILED`, the volume changed since 8b: don't write it; repack from `P1` (8b) and report |
+| 8f stops before `pgate` with no message, or only a `cat: …: No such file or directory` line | `E`'s `posterase-ok.txt` doesn't hold `POSTERASE-OK` or `D`'s `deploy-ok.txt` doesn't hold `DEPLOY-OK` (or is missing): 8e2's post-erase or 8e3's post-deploy verification didn't pass, or the variable isn't that block's folder. Nothing was written. Use the folders those blocks printed above `POSTERASE-OK` and `DEPLOY-OK`. If `$W/volume-sha256sums-check.txt` shows `FAILED`, the volume changed since 8b: don't write it; repack from `P1` (8b) and report |
 | 8e3 prints no `DEPLOYMENT-CANDIDATE-OK` | Nothing was written. `E`'s `posterase-ok.txt` doesn't hold `POSTERASE-OK`, or `BUILD` or `FWSHA` is unedited or wrong, the build folder's `SHA256SUMS` doesn't verify, or its `build-info.json` isn't a recipe build with `"deployment_candidate": true` and that `firmware.bin` digest. Write only the build S3 validated; don't edit its provenance |
 | 8e3 prints no `FGATE-OK` | Nothing was written. Read the reason it names (and `$E/slot-plan.json`): a wrong slot, an artifact that isn't the planned one, `E` no longer matching the flash, or a session refusal |
 | `fcheck` prints no `FCHECK-OK` | Don't boot. Keep `E` and `D`. A `usage:` line in `$E/slot-check.log` means the check couldn't run (report it); otherwise report the failing checks (`$E/slot-check.json`). With approval, the [emergency rollback](#emergency-rollback-write) to `P1`; the migration restarts from 8c |
