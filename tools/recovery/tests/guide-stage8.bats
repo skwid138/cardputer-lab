@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# The Stage 8 blocks of docs/guides/m5launcher-migration.md that findings RT.37-RT.42 added or
-# changed, run as the owner runs them: extracted from the guide itself and run under zsh -f.
-# esp, macrec, security_ok, cardlab, echeck, fcheck, rgate and pgate are stubs; python3, jq, shasum, cmp and
+# The Stage 8 blocks of docs/guides/m5launcher-migration.md that findings RT.37-RT.43 and RT.49
+# added or changed, run as the owner runs them: extracted from the guide itself and run under zsh -f.
+# esp, macrec, security_ok, cardlab, echeck, fcheck, rgate, rbind, fgate and pgate are stubs; python3, jq, shasum, cmp and
 # the filesystem are real. The stubs report what cardlab would decide (its own rules are tested
 # in tools/cardlab/tests); these tests pin the guide's chains around them: which line prints
 # only when every check before it passed, and which device commands a failed check prevents.
@@ -46,6 +46,9 @@ setup() {
     ECHECK_RC TABLE_JSON VERIFY_FLASH_RC COMPARE_P0_RC
   STUBS="$BATS_TEST_TMPDIR/stubs.zsh"
   cat >"$STUBS" <<'ZSH'
+date() {
+  if [[ -n ${FAKE_DATE-} ]]; then print -r -- "$FAKE_DATE"; else command date "$@"; fi
+}
 _out() {
   local prev= a
   for a in "$@"; do
@@ -87,6 +90,19 @@ fcheck() {
 rgate() {
   print -r -- "rgate" >>"$CALLS"
   print -r -- GATE-OK
+}
+rbind() {
+  : "${BK:?}" "${B:?}" "${IMG:?}"
+  print -r -- "rbind $* B=$B IMG=$IMG" >>"$CALLS"
+  print -r -- "{\"phase\": \"migration\", \"backup_dir\": \"$B\", \"image\": \"$IMG\", \"layout\": \"standalone\"}" >"$BK/recovery-session.json"
+  print -r -- "RBIND-OK phase migration: standalone rollback image $IMG"
+}
+fgate() {
+  : "${RPHASE:?}" "${B:?}" "${IMG:?}" "${P:?}" "${FW:?}" "${FWSHA:?}" "${SLOT:?}" "${SLOTSUB:?}" "${SLOTOFF:?}" "${SLOTSIZE:?}"
+  print -r -- "fgate" >>"$CALLS"
+  cp "$FW" "$P/slot-artifact.bin"
+  print -r -- 0x170000 >"$P/slot-offset.txt"
+  print -r -- "FGATE-OK $SLOT at 0x170000"
 }
 pgate() {
   : "${RPHASE:?}" "${B:?}" "${P:?}" "${SRC:?}" "${SRCPART:?}" "${PART:?}" "${PARTSIZE:?}" "${VOL:?}"
@@ -252,104 +268,418 @@ PY
   [ "$count" -ge 30 ]
 }
 
-# --- 8a: a fresh P1, accepted against S7's final read (RT.41) ---
+# --- 8a: a fresh P1, verified against S7's final read (RT.41), then accepted (RT.43) ---
 
-setup_8a() {
+# S7R, P0 and P1's L1 records around an existing "$BK/p1/flash.bin".
+prepare_8a_inputs() {
   new_folder "$BK/s7r"
   make_image "$BK/s7r/flash-current.bin"
   (cd "$BK/s7r" && shasum -a 256 flash-current.bin >SHA256SUMS)
   printf '%s\n' '{"data_partitions": [{"label": "spiffs", "files": 11}]}' >"$BK/s7r/verify.json"
   touch -t 202612070000 "$BK/s7r/flash-current.bin"
-  new_folder "$BK/p1"
-  make_image "$BK/p1/flash.bin"
   (cd "$BK/p1" && shasum -a 256 flash.bin >SHA256SUMS)
   printf '%s\n' 'Secure Boot: Disabled' 'Flash Encryption: Disabled' >"$BK/p1/security-info.txt"
   VERIFY_JSON='{"version": 1, "passed": true, "data_partitions": [{"label": "spiffs", "files": 12}]}'
-  export VERIFY_JSON
+  COMPARE_JSON="$(CHANGED_FILE=/msgs compare_json partition:spiffs partition:nvs)"
+  export VERIFY_JSON COMPARE_JSON
   new_folder "$BK/p0"
   make_image "$BK/p0/flash.bin"
   P0="$BK/p0"
-  export P0
+  P1="$BK/p1"
+  export P0 P1
+}
+
+setup_8a() {
+  new_folder "$BK/p1"
+  make_image "$BK/p1/flash.bin"
+  prepare_8a_inputs
+}
+
+# Removes P1's acceptance attempts, so a rerun within the same second doesn't fail at mkdir.
+forget_attempts() {
+  rm -rf "$BK"/p1/acceptance-*
 }
 
 run_8a() {
-  run_block P1-ACCEPTED P1_DIR_NAME=p1 S7_FINAL_READ_DIR_NAME=s7r XXXXXXXX=ABCDEF01
+  run_block 'echo P1-VERIFIED' P1_DIR_NAME=p1 S7_FINAL_READ_DIR_NAME=s7r XXXXXXXX=ABCDEF01
 }
 
-@test "8a: P1 is accepted when only spiffs and nvs changed, and each change is listed" {
+# The newest acceptance attempt in P1.
+attempt() {
+  find "$BK/p1" -maxdepth 1 -name 'acceptance-*' | sort | tail -n 1
+}
+
+# Writes a review that explains every line of the attempt's accounting.txt.
+review_all() {
+  sed 's/$/: explained (synthetic)/' "$1/accounting.txt" >"$1/accounting-review.txt"
+}
+
+run_accept() {
+  run_block 'echo P1-ACCEPTED' P1_DIR_NAME=p1 ACCEPTANCE_DIR_NAME="$(basename "$1")"
+}
+
+# A P1 verified and accepted by the guide's own blocks; prints nothing, sets Q.
+accept_p1() {
+  run_8a
+  [[ "$output" == *P1-VERIFIED* ]] || return 1
+  Q="$(attempt)"
+  review_all "$Q"
+  run_accept "$Q"
+  [[ "$output" == *P1-ACCEPTED* ]] || return 1
+  export Q
+}
+
+@test "8a verification: only spiffs and nvs changed; every change is reported and recorded" {
   setup_8a
-  COMPARE_JSON="$(CHANGED_FILE=/msgs compare_json partition:spiffs partition:nvs)"
-  export COMPARE_JSON
   run_8a
   [ "$status" -eq 0 ]
-  [[ "$output" == *P1-ACCEPTED* ]]
+  [[ "$output" == *P1-VERIFIED* ]]
+  [[ "$output" != *P1-ACCEPTED* ]]
   [[ "$output" == *"DIFF partition:spiffs"* ]]
   [[ "$output" == *"DIFF partition:nvs"* ]]
   [[ "$output" == *"FILE /msgs in_s7r=true in_p1=true"* ]]
   [[ "$output" == *"FILES s7r=11 p1=12"* ]]
-  [ -s "$BK/p1/p1-accepted.txt" ]
+  Q="$(attempt)"
+  [ "$(cat "$Q/p1-verified.txt")" = P1-VERIFIED ]
+  refute_exists "$Q/p1-accepted.txt"
+  grep -qx 'DIFF partition:spiffs' "$Q/accounting.txt"
+  grep -qx 'FILES s7r=11 p1=12' "$Q/accounting.txt"
+  grep -q '  \.\./flash\.bin$' "$Q/SHA256SUMS"
+  grep -q '  accounting\.txt$' "$Q/SHA256SUMS"
+  (cd "$Q" && shasum -a 256 -c SHA256SUMS)
+  [ "$(ls -l "$Q/accounting.txt" | cut -c1-10)" = "-r--------" ]
   grep -q "cardlab image verify $BK/p1/flash.bin --expect-pubkey-prefix ABCDEF01 --identity-source $BK/s7r/flash-current.bin --identity-source-partition spiffs" "$CALLS"
   grep -q "cardlab image compare $BK/s7r/flash-current.bin $BK/p1/flash.bin" "$CALLS"
   grep -q "cardlab image compare $BK/p0/flash.bin $BK/p1/flash.bin" "$CALLS"
 }
 
-@test "8a: a change in code, bookkeeping or coredump is not accepted" {
+@test "8a verification: a change in code, bookkeeping or coredump is reported but not verified" {
   setup_8a
   local region
   for region in bootloader partition_table partition:app0 partition:app1 partition:otadata partition:coredump; do
+    forget_attempts
     COMPARE_JSON="$(compare_json partition:spiffs "$region")"
     export COMPARE_JSON
     run_8a
-    [[ "$output" != *P1-ACCEPTED* ]] || {
-      echo "accepted a change in $region" >&2
+    [[ "$output" != *P1-VERIFIED* ]] || {
+      echo "verified a change in $region" >&2
       return 1
     }
     [[ "$output" == *"DIFF $region"* ]]
+    refute_exists "$(attempt)/p1-verified.txt"
   done
 }
 
-@test "8a: identity, checksum, device or P0 failures stop the chain" {
+@test "8a verification: identity, checksum, device or freshness failures stop the chain" {
   setup_8a
   VERIFY_RC=1
   export VERIFY_RC
   run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" != *P1-VERIFIED* ]]
   VERIFY_RC=0
-
   COMPARE_RC=1
   export VERIFY_RC COMPARE_RC
+  forget_attempts
   run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" != *P1-VERIFIED* ]]
   COMPARE_RC=0
   export COMPARE_RC
 
+  forget_attempts
   : >"$CALLS"
   poke "$BK/s7r/flash-current.bin" 0x100 0xff
   touch -t 202612070000 "$BK/s7r/flash-current.bin"
   run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" != *P1-VERIFIED* ]]
   refute_grep '^cardlab' "$CALLS"
   (cd "$BK/s7r" && shasum -a 256 flash-current.bin >SHA256SUMS)
   touch -t 202612070000 "$BK/s7r/flash-current.bin"
 
-  : >"$CALLS"
   printf '%s\n' "$OTHER_MAC" >"$BK/s7r/mac.txt"
   run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" != *P1-VERIFIED* ]]
   refute_grep '^cardlab' "$CALLS"
   printf '%s\n' "$FAKE_MAC" >"$BK/s7r/mac.txt"
 
   sed -i.bak 's/Flash Encryption: Disabled/Flash Encryption: Enabled/' "$BK/p1/security-info.txt"
   run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" != *P1-VERIFIED* ]]
   refute_grep '^cardlab' "$CALLS"
   printf '%s\n' 'Secure Boot: Disabled' 'Flash Encryption: Disabled' >"$BK/p1/security-info.txt"
 
   touch -t 202612060000 "$BK/p1/flash.bin"
   run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" != *P1-VERIFIED* ]]
   refute_grep '^cardlab' "$CALLS"
-  refute_exists "$BK/p1/p1-accepted.txt"
+  [ -z "$(attempt)" ]
+}
+
+@test "8a verification: a report that can't be generated withholds P1-VERIFIED" {
+  setup_8a
+  COMPARE_JSON='{"version": 1, "passed": true, "regions": [{"name": "partition:spiffs", "equal": false}]}'
+  export COMPARE_JSON
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  refute_exists "$(attempt)/p1-verified.txt"
+
+  forget_attempts
+  COMPARE_JSON="$(compare_json partition:spiffs)"
+  VERIFY_JSON='{"version": 1, "passed": true}'
+  export COMPARE_JSON VERIFY_JSON
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  [[ "$output" != *"FILES s7r="* ]]
+  refute_exists "$(attempt)/p1-verified.txt"
+
+  local report
+  for report in '{"version": 1, "passed": true, "data_partitions": [{"label": "spiffs"}]}' \
+    '{"version": 1, "passed": true, "data_partitions": [{"label": "mcdata", "files": 12}]}'; do
+    forget_attempts
+    VERIFY_JSON="$report"
+    export VERIFY_JSON
+    run_8a
+    grep -qx 'FILES s7r=11 p1=null' "$(attempt)/accounting.txt"
+    [[ "$output" != *P1-VERIFIED* ]] || {
+      echo "verified with a count of null: $report" >&2
+      return 1
+    }
+  done
+
+  forget_attempts
+  VERIFY_JSON='{"version": 1, "passed": true, "data_partitions": [{"label": "spiffs", "files": 12}]}'
+  export VERIFY_JSON
+  rm "$BK/s7r/verify.json"
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  refute_exists "$(attempt)/p1-verified.txt"
+}
+
+@test "8a verification: a failed P0 comparison or a changed P1 image withholds P1-VERIFIED" {
+  setup_8a
+  COMPARE_P0_RC=1
+  export COMPARE_P0_RC
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  grep -q "cardlab image compare $BK/p0/flash.bin $BK/p1/flash.bin" "$CALLS"
+  COMPARE_P0_RC=0
+  export COMPARE_P0_RC
+  forget_attempts
+  : >"$CALLS"
+  poke "$BK/p1/flash.bin" 0x100 0xff
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  refute_grep '^cardlab' "$CALLS"
+}
+
+@test "8a verification: a rerun never reuses an existing attempt folder" {
+  setup_8a
+  FAKE_DATE=20261209-120000
+  export FAKE_DATE
+  COMPARE_JSON="$(compare_json partition:spiffs partition:otadata)"
+  export COMPARE_JSON
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  [ -d "$BK/p1/acceptance-20261209-120000" ]
+  COMPARE_JSON="$(compare_json partition:spiffs partition:nvs)"
+  export COMPARE_JSON
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  refute_exists "$BK/p1/acceptance-20261209-120000/p1-verified.txt"
+  grep -qx 'DIFF partition:otadata' "$BK/p1/acceptance-20261209-120000/accounting.txt"
+}
+
+@test "8a acceptance: P1-ACCEPTED only after every reported line is explained" {
+  setup_8a
+  run_8a
+  Q="$(attempt)"
+  review_all "$Q"
+  run_accept "$Q"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *P1-ACCEPTED* ]]
+  [ "$(cat "$Q/p1-accepted.txt")" = P1-ACCEPTED ]
+  grep -q '  accounting-review\.txt$' "$Q/SHA256SUMS"
+  (cd "$Q" && shasum -a 256 -c SHA256SUMS)
+  [ "$(ls -l "$Q/accounting-review.txt" | cut -c1-10)" = "-r--------" ]
+  [ "$(ls -l "$Q/SHA256SUMS" | cut -c1-10)" = "-r--------" ]
+}
+
+@test "8a acceptance: a missing review, an unexplained line or an empty explanation is refused" {
+  setup_8a
+  run_8a
+  Q="$(attempt)"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$Q/p1-accepted.txt"
+
+  grep -v '^DIFF partition:nvs' "$Q/accounting.txt" | sed 's/$/: explained/' >"$Q/accounting-review.txt"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" == *"UNEXPLAINED DIFF partition:nvs"* ]]
+  refute_exists "$Q/p1-accepted.txt"
+
+  sed 's/$/: /' "$Q/accounting.txt" >"$Q/accounting-review.txt"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  [[ "$output" == *"UNEXPLAINED FILES s7r=11 p1=12"* ]]
+  refute_exists "$Q/p1-accepted.txt"
+
+  sed 's/$/ explained without the separator/' "$Q/accounting.txt" >"$Q/accounting-review.txt"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$Q/p1-accepted.txt"
+  refute_grep accounting-review "$Q/SHA256SUMS"
+}
+
+@test "8a acceptance: refused without a passed verification in that attempt" {
+  setup_8a
+  COMPARE_JSON="$(compare_json partition:spiffs partition:otadata)"
+  export COMPARE_JSON
+  run_8a
+  Q="$(attempt)"
+  [ -d "$Q" ]
+  refute_exists "$Q/p1-verified.txt"
+  printf '%s\n' 'DIFF partition:spiffs: x' 'DIFF partition:otadata: x' >"$Q/accounting-review.txt"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$Q/p1-accepted.txt"
+
+  echo P1-ACCEPTED >"$Q/p1-verified.txt"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$Q/p1-accepted.txt"
+
+  forget_attempts
+  COMPARE_JSON="$(compare_json partition:spiffs partition:nvs)"
+  export COMPARE_JSON
+  run_8a
+  [[ "$output" == *P1-VERIFIED* ]]
+  Q="$(attempt)"
+  review_all "$Q"
+  local bad
+  for bad in "" FAILED P1-ACCEPTED "P1-VERIFIED extra"; do
+    printf '%s\n' "$bad" >"$Q/p1-verified.txt"
+    run_accept "$Q"
+    [[ "$output" != *P1-ACCEPTED* ]] || {
+      echo "accepted with a verification record holding '$bad'" >&2
+      return 1
+    }
+  done
+  rm "$Q/p1-verified.txt"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$Q/p1-accepted.txt"
+}
+
+@test "8a acceptance: an earlier attempt can't be accepted after a newer one, even a failed one" {
+  setup_8a
+  run_8a
+  Q1="$(attempt)"
+  review_all "$Q1"
+  sleep 1
+  COMPARE_JSON="$(compare_json partition:spiffs partition:otadata)"
+  export COMPARE_JSON
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  [ "$(attempt)" != "$Q1" ]
+  run_accept "$Q1"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$Q1/p1-accepted.txt"
+}
+
+@test "8a acceptance: a P1 image changed since verification, or a second acceptance, is refused" {
+  setup_8a
+  run_8a
+  Q="$(attempt)"
+  review_all "$Q"
+  poke "$BK/p1/flash.bin" 0x400000 0x00
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$Q/p1-accepted.txt"
+
+  forget_attempts
+  make_image "$BK/p1/flash.bin"
+  run_8a
+  Q="$(attempt)"
+  review_all "$Q"
+  run_accept "$Q"
+  [[ "$output" == *P1-ACCEPTED* ]]
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  chmod 600 "$Q/SHA256SUMS"
+  run_accept "$Q"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  [ "$(grep -c 'accounting-review.txt' "$Q/SHA256SUMS")" -eq 1 ]
+}
+
+# --- the P1 binding and 8c require the completed acceptance record (RT.43, RT.49) ---
+
+run_bind() {
+  run_block '--replaces CURRENT_PHASE --standalone' CURRENT_PHASE=end-state ACCEPTANCE_DIR_NAME="$(basename "$1")"
+}
+
+@test "bind: rbind runs only with P1's completed acceptance record" {
+  setup_8a
+  accept_p1
+  : >"$CALLS"
+  run_bind "$Q"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *RBIND-OK* ]]
+  grep -q "^rbind --phase migration --replaces end-state --standalone B=$BK/p1 IMG=$BK/p1/flash.bin$" "$CALLS"
+}
+
+@test "bind: a verified but unaccepted, malformed or unedited record binds nothing" {
+  setup_8a
+  run_8a
+  Q="$(attempt)"
+  : >"$CALLS"
+  run_bind "$Q"
+  [[ "$output" != *RBIND-OK* ]]
+  refute_grep '^rbind' "$CALLS"
+  local bad
+  for bad in "" P1-VERIFIED "P1-ACCEPTED extra" "p1-accepted"; do
+    printf '%s\n' "$bad" >"$Q/p1-accepted.txt"
+    run_bind "$Q"
+    [[ "$output" != *RBIND-OK* ]] || {
+      echo "bound with a record holding '$bad'" >&2
+      return 1
+    }
+  done
+  refute_grep '^rbind' "$CALLS"
+  echo P1-ACCEPTED >"$Q/p1-accepted.txt"
+  run_block '--replaces CURRENT_PHASE --standalone' CURRENT_PHASE=end-state
+  [[ "$output" != *RBIND-OK* ]]
+  refute_grep '^rbind' "$CALLS"
+}
+
+@test "bind: a newer attempt, a changed P1 or a record copied from another P1 binds nothing" {
+  setup_8a
+  accept_p1
+  local accepted="$Q"
+  sleep 1
+  COMPARE_JSON="$(compare_json partition:spiffs partition:otadata)"
+  export COMPARE_JSON
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  : >"$CALLS"
+  run_bind "$accepted"
+  [[ "$output" != *RBIND-OK* ]]
+  refute_grep '^rbind' "$CALLS"
+
+  rm -rf "$(attempt)"
+  chmod 600 "$BK/p1/flash.bin"
+  poke "$BK/p1/flash.bin" 0x10 0x00
+  run_bind "$accepted"
+  [[ "$output" != *RBIND-OK* ]]
+  refute_grep '^rbind' "$CALLS"
+
+  mv "$BK/p1" "$BK/p1-old"
+  new_folder "$BK/p1"
+  make_image "$BK/p1/flash.bin"
+  poke "$BK/p1/flash.bin" 0x20 0x00
+  cp -R "$BK/p1-old/$(basename "$accepted")" "$BK/p1/"
+  run_bind "$accepted"
+  [[ "$output" != *RBIND-OK* ]]
+  refute_grep '^rbind' "$CALLS"
 }
 
 # --- 8b and 8f: the packed volume's verified bytes are pinned ---
@@ -714,20 +1044,73 @@ run_8g() {
 
 # --- 8c's write requires 8a's acceptance record ---
 
-@test "8c: the Launcher write runs only after P1-ACCEPTED was recorded" {
+run_8c_write() {
+  run_block SAFETY-READ-EQUALS-P1 "$PINNED_LAUNCHER_SHA=$LAUNCHER_SHA" ACCEPTANCE_DIR_NAME="$(basename "$1")"
+}
+
+@test "8c: the Launcher write runs only with P1's completed acceptance record" {
   setup_8c
+  prepare_8a_inputs
   LAUNCHER="$P/launcher.bin"
   export LAUNCHER
+  run_8a
+  Q="$(attempt)"
   cp "$P1/flash.bin" "$FLASH_NOW"
-  run_block SAFETY-READ-EQUALS-P1 "$PINNED_LAUNCHER_SHA=$LAUNCHER_SHA"
+  : >"$CALLS"
+  run_8c_write "$Q"
   [[ "$output" != *WRITE-COMPLETED* ]]
   refute_grep '^esp' "$CALLS"
   refute_grep '^rgate' "$CALLS"
-  echo P1-ACCEPTED >"$P1/p1-accepted.txt"
-  run_block SAFETY-READ-EQUALS-P1 "$PINNED_LAUNCHER_SHA=$LAUNCHER_SHA"
+  local bad
+  for bad in "" P1-VERIFIED "P1-ACCEPTED extra"; do
+    printf '%s\n' "$bad" >"$Q/p1-accepted.txt"
+    run_8c_write "$Q"
+    [[ "$output" != *WRITE-COMPLETED* ]]
+  done
+  refute_grep '^esp' "$CALLS"
+  rm "$Q/p1-accepted.txt"
+  review_all "$Q"
+  run_accept "$Q"
+  [[ "$output" == *P1-ACCEPTED* ]]
+  forget_runs stage8c
+  run_8c_write "$Q"
   [[ "$output" == *SAFETY-READ-EQUALS-P1* ]]
   [[ "$output" == *WRITE-COMPLETED* ]]
   grep -q '^esp write-flash .* 0x0 .*-stage8c/launcher.bin$' "$CALLS"
+
+  : >"$CALLS"
+  poke "$FLASH_NOW" 0x700000 0x00
+  forget_runs stage8c
+  run_8c_write "$Q"
+  [[ "$output" != *SAFETY-READ-EQUALS-P1* ]]
+  [[ "$output" != *WRITE-COMPLETED* ]]
+  refute_grep '^rgate' "$CALLS"
+  refute_grep 'write-flash' "$CALLS"
+}
+
+@test "8c: a newer acceptance attempt or a P1 changed since acceptance writes nothing" {
+  setup_8c
+  prepare_8a_inputs
+  LAUNCHER="$P/launcher.bin"
+  export LAUNCHER
+  accept_p1
+  cp "$P1/flash.bin" "$FLASH_NOW"
+  sleep 1
+  COMPARE_JSON="$(compare_json partition:spiffs partition:otadata)"
+  export COMPARE_JSON
+  run_8a
+  [[ "$output" != *P1-VERIFIED* ]]
+  : >"$CALLS"
+  run_8c_write "$Q"
+  [[ "$output" != *WRITE-COMPLETED* ]]
+  refute_grep '^esp' "$CALLS"
+  rm -rf "$(attempt)"
+  chmod 600 "$P1/flash.bin"
+  poke "$P1/flash.bin" 0x10 0x00
+  cp "$P1/flash.bin" "$FLASH_NOW"
+  run_8c_write "$Q"
+  [[ "$output" != *WRITE-COMPLETED* ]]
+  refute_grep '^esp' "$CALLS"
 }
 
 @test "8c: the post-write check refuses a folder whose safety read isn't P1's" {
@@ -781,11 +1164,21 @@ run_8e() {
   [[ "$output" != *NO-NEW-COREDUMP* ]]
 }
 
-@test "8e: no read before 8c's post-write record exists" {
+@test "8e: no read without 8c's post-write record holding ONLY-LAUNCHER-CHANGED" {
   setup_8e
   rm "$L/launcher-ok.txt"
   run_8e
   [[ "$output" != *CHECKPOINT-OK* ]]
+  refute_grep '^esp' "$CALLS"
+  local bad
+  for bad in "" FAILED "ONLY-LAUNCHER-CHANGED extra" POSTERASE-OK; do
+    printf '%s\n' "$bad" >"$L/launcher-ok.txt"
+    run_8e
+    [[ "$output" != *CHECKPOINT-OK* ]] || {
+      echo "accepted a record holding '$bad'" >&2
+      return 1
+    }
+  done
   refute_grep '^esp' "$CALLS"
 }
 
@@ -800,6 +1193,48 @@ run_8e() {
   run_block "DEPLOY-OK | tee"
   [[ "$output" == *DEPLOY-OK* ]]
   grep -q -- "--guest-filesystem erased --identity-source $BK/a/flash-current.bin --identity-source-partition mcdata" "$CALLS"
+}
+
+setup_8e3() {
+  new_folder "$BK/p1" && new_folder "$BK/e"
+  P1="$BK/p1" E="$BK/e"
+  BUILD="$BK/build"
+  mkdir -m 700 "$BUILD"
+  printf 'resident build\n' >"$BUILD/firmware.bin"
+  FWSHA="$(shasum -a 256 <"$BUILD/firmware.bin" | cut -d' ' -f1)"
+  printf '{"mode": "recipe", "deployment_candidate": true, "artifacts": {"firmware.bin": {"sha256": "%s"}}}\n' "$FWSHA" >"$BUILD/build-info.json"
+  (cd "$BUILD" && shasum -a 256 firmware.bin build-info.json >SHA256SUMS)
+  echo POSTERASE-OK >"$E/posterase-ok.txt"
+  export P1 E BUILD FWSHA
+}
+
+run_8e3() {
+  forget_runs stage8e3-deploy
+  run_block DEPLOYMENT-CANDIDATE-OK SELECTED_BUILD_FOLDER="$BUILD" SELECTED_FIRMWARE_SHA256="$FWSHA"
+}
+
+@test "8e3: fgate and the write run only after 8e2's record holds POSTERASE-OK" {
+  setup_8e3
+  run_8e3
+  [[ "$output" == *DEPLOYMENT-CANDIDATE-OK* ]]
+  [[ "$output" == *WRITE-COMPLETED* ]]
+  grep -q '^fgate$' "$CALLS"
+  grep -q "^esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x170000 $BK/e/slot-artifact.bin$" "$CALLS"
+  : >"$CALLS"
+  local bad
+  for bad in "" FAILED DEPLOY-OK "POSTERASE-OK extra"; do
+    printf '%s\n' "$bad" >"$E/posterase-ok.txt"
+    run_8e3
+    [[ "$output" != *DEPLOYMENT-CANDIDATE-OK* ]] || {
+      echo "accepted a record holding '$bad'" >&2
+      return 1
+    }
+  done
+  rm "$E/posterase-ok.txt"
+  run_8e3
+  [[ "$output" != *DEPLOYMENT-CANDIDATE-OK* ]]
+  refute_grep fgate "$CALLS"
+  refute_grep '^esp' "$CALLS"
 }
 
 setup_8f_postwrite() {
@@ -834,22 +1269,6 @@ setup_8f_postwrite() {
 }
 
 # --- review follow-ups: gating that only a distinct failure can show ---
-
-@test "8a: a failed P0 comparison or a changed P1 image stops the acceptance" {
-  setup_8a
-  COMPARE_P0_RC=1
-  export COMPARE_P0_RC
-  run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
-  grep -q "cardlab image compare $BK/p0/flash.bin $BK/p1/flash.bin" "$CALLS"
-  COMPARE_P0_RC=0
-  export COMPARE_P0_RC
-  : >"$CALLS"
-  poke "$BK/p1/flash.bin" 0x100 0xff
-  run_8a
-  [[ "$output" != *P1-ACCEPTED* ]]
-  refute_grep '^cardlab' "$CALLS"
-}
 
 @test "8e2 after a retry: echeck uses R2R, the outside comparison keeps the original R2" {
   setup_8e2
@@ -936,6 +1355,27 @@ setup_8f_postwrite() {
   rm "$D/deploy-ok.txt"
   forget_runs stage8f-write
   run_block volume-sha256sums-check.txt
+  refute_grep pgate "$CALLS"
+  refute_grep 'write-flash' "$CALLS"
+}
+
+@test "8f: records that don't hold their own marker don't count" {
+  setup_8f
+  : >"$CALLS"
+  local bad
+  for bad in "" FAILED DEPLOY-OK "POSTERASE-OK extra"; do
+    printf '%s\n' "$bad" >"$E/posterase-ok.txt"
+    forget_runs stage8f-write
+    run_block volume-sha256sums-check.txt
+    [[ "$output" != *WRITE-COMPLETED* ]]
+  done
+  echo POSTERASE-OK >"$E/posterase-ok.txt"
+  for bad in "" FAILED POSTERASE-OK "DEPLOY-OK extra"; do
+    printf '%s\n' "$bad" >"$D/deploy-ok.txt"
+    forget_runs stage8f-write
+    run_block volume-sha256sums-check.txt
+    [[ "$output" != *WRITE-COMPLETED* ]]
+  done
   refute_grep pgate "$CALLS"
   refute_grep 'write-flash' "$CALLS"
 }
