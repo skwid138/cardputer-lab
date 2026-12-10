@@ -34,8 +34,9 @@
 >   - gave 8d's three on-device steps their own approvals, grouped 8h's and 8i's tests under one approval each, and defined safe stopping on the device;
 >   - recorded the known-file limit of the `FILE` accounting as an accepted limitation.
 >
->   The owner's final corrections (2026-12-09, finding RT.50):
->   - 8a's verification confirms that its new attempt is `P1`'s newest before it checks anything; a run that can't make a newer attempt (a name collision, a folder that can't be created, a clock behind an existing attempt) stops, and a stop rule, not a check, keeps an earlier acceptance from being used after it.
+>   The owner's final corrections (2026-12-09, findings RT.50 and RT.51):
+>   - 8a's verification confirms that its new attempt is `P1`'s newest before it checks anything; a run that can't make a newer attempt (a name collision, a folder that can't be created, a clock behind an existing attempt) stops, and a stop rule, not a check, keeps an earlier acceptance from being used after it;
+>   - 8j generates, checks and records its `DIFF`, `FILE` and `FILES` reports in the chain, as 8a does, once per `R4`, and records the agent's review only when every line is explained.
 >
 >   **The real identity's migration and its operation under Launcher have not run.** The changed blocks are parse-checked and run against stubbed device commands (`tools/recovery/tests/guide-stage8.bats`). They adapt checks that ran in the disposable session, but these exact blocks haven't run on hardware.
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)). Stage 8's on-device steps and grouped tests (8d, 8h, 8i) need their own approvals too.
@@ -1186,22 +1187,42 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 
 - **Replace `XXXXXXXX`** with the real My ID prefix, and **`GUESTDIGEST`** with 8h step 2's digest. *Expect:* `PASS identity_matches_source`, `PASS guest_unchanged`, `CHECKPOINT-OK`, and no names from the last command.
 - The guest must be byte-identical across 8i's radio and Bluetooth activity (R59.4). If `guest_unchanged` fails, stop and report it as a finding.
-- **Compare it with 8h step 6's read (`U`).** MeshCore was launched last (8i):
+- **Compare it with 8h step 6's read (`U`), and generate the accounting** (finding RT.51, the reporting of 8a). MeshCore was launched last (8i):
 
   ```sh
-  umask 077 && cardlab image compare "$U/flash-current.bin" "$R4/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$R4/compare.json" && jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:coredump"] == []' "$R4/compare.json" > /dev/null && echo COMPARE-OK && cardlab image compare-unallocated "$U/flash-current.bin" "$R4/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$R4/unallocated.json" && echo UNALLOCATED-OK && jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$R4/compare.json" > /dev/null && echo NO-NEW-COREDUMP
-  jq -r '.regions[] | select(.equal == false) | "DIFF \(.name)"' "$R4/compare.json"
-  jq -r '.meshcore_files[] | select(.equal == false) | "FILE \(.name) in_u=\(.in_a) in_r4=\(.in_b)"' "$R4/compare.json"
-  jq -rn --slurpfile a "$U/verify.json" --slurpfile b "$R4/verify.json" '"FILES u=\([$a[0].data_partitions[] | select(.label == "mcdata") | .files][0]) r4=\([$b[0].data_partitions[] | select(.label == "mcdata") | .files][0])"'
+  umask 077 && [ ! -e "$R4/compare.json" ] &&
+  cardlab image compare "$U/flash-current.bin" "$R4/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$R4/compare.json" &&
+  jq -r '.regions[] | select(.equal == false) | "DIFF \(.name)"' "$R4/compare.json" > "$R4/accounting.txt" &&
+  jq -r '.meshcore_files[] | select(.equal == false) | "FILE \(.name) in_u=\(.in_a) in_r4=\(.in_b)"' "$R4/compare.json" >> "$R4/accounting.txt" &&
+  jq -rn --slurpfile a "$U/verify.json" --slurpfile b "$R4/verify.json" '"FILES u=\([$a[0].data_partitions[] | select(.label == "mcdata") | .files][0]) r4=\([$b[0].data_partitions[] | select(.label == "mcdata") | .files][0])"' >> "$R4/accounting.txt" &&
+  grep -Eq '^FILES u=[0-9]+ r4=[0-9]+$' "$R4/accounting.txt" && cat "$R4/accounting.txt" &&
+  jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:coredump"] == []' "$R4/compare.json" > /dev/null && echo COMPARE-OK &&
+  cardlab image compare-unallocated "$U/flash-current.bin" "$R4/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$R4/unallocated.json" && echo UNALLOCATED-OK &&
+  (cd "$R4" && shasum -a 256 compare.json unallocated.json accounting.txt >> SHA256SUMS) && chmod 400 "$R4/compare.json" "$R4/unallocated.json" "$R4/accounting.txt" &&
+  jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$R4/compare.json" > /dev/null && echo NO-NEW-COREDUMP
   ```
 
-  - *Expect:* `PASS b_boots_expected_app`, `COMPARE-OK`, `UNALLOCATED-OK` and `NO-NEW-COREDUMP`: bootloader, table and apps unchanged, the identity identical, the guest unchanged, the free tail still erased, no new persistent `coredump` change.
-  - Then account for every `DIFF`, `FILE` and `FILES` line (the block's three unchained last lines; `FILE` names only the files cardlab knows, so the `/bl/…` blobs show only through `mcdata`'s `DIFF` and the file count, and a count can't show that an unnamed existing file is unchanged: the accepted, deferred limitation RT.47, as in 8a):
+  - *Expect:* `PASS b_boots_expected_app`, the `DIFF`, `FILE` and `FILES` lines, `COMPARE-OK`, `UNALLOCATED-OK` and `NO-NEW-COREDUMP`: bootloader, table and apps unchanged, the identity identical, the guest unchanged, the free tail still erased, no new persistent `coredump` change.
+  - **The reports are part of the chain, as in 8a.** `$R4/accounting.txt` lists every changed region (`DIFF`), every changed file that cardlab knows by name (`FILE`) and the file count in each read (`FILES`). A report that can't be generated (a missing field or file, invalid JSON, a count that isn't a number) stops the chain before `COMPARE-OK`. An empty `DIFF` or `FILE` list is a valid report; the `FILES` line is always there. The lines are printed before the allow-list check, so a refused region still shows on screen; if `cardlab image compare` itself fails, its own `DIFF` lines on screen and `$R4/compare.json` show what changed. Once `COMPARE-OK` and `UNALLOCATED-OK` passed, the reports are recorded read-only in `$R4/SHA256SUMS`, also when the `coredump` check then stops the chain, so the evidence is kept.
+  - **One comparison per `R4`.** Every run writes `compare.json` first, and the block refuses an `R4` that already holds one, so a failed run's output is never overwritten or presented as a later run's. After a failure, stop and report; a new comparison needs a new 8j read.
+  - **Then account for every `DIFF`, `FILE` and `FILES` line** (the agent; nothing is accepted automatically). `FILE` names only the files cardlab knows, so the `/bl/…` blobs show only through `mcdata`'s `DIFF` and the file count, and a count can't show that an unnamed existing file is unchanged: the accepted, deferred limitation RT.47, as in 8a.
     - `DIFF` regions: `mcdata`, `otadata` and NVS (including the new bond);
     - `FILE` lines in `mcdata`: the checklist's messages, contacts auto-added from adverts, and any setting changed during the checklist;
     - `FILES`: a higher count in `R4` from the new contacts' `/bl/…` blobs.
 
-    The guest's `spiffs` is not in the allow-list. Anything else, or no `COMPARE-OK`, `UNALLOCATED-OK` or `NO-NEW-COREDUMP`, means stop and report.
+    The guest's `spiffs` is not in the allow-list. Anything else, a line that can't be explained, or no `COMPARE-OK`, `UNALLOCATED-OK` or `NO-NEW-COREDUMP`, means stop and report. Never widen the allow-list, and don't write an explanation for a change that isn't understood.
+  - The review goes into `$R4/accounting-review.txt`, in 8a's format: for each line of `accounting.txt`, the same line, then `: ` and its explanation. Then record it:
+
+    ```sh
+    umask 077 && grep -q '  accounting\.txt$' "$R4/SHA256SUMS" && (cd "$R4" && shasum -a 256 -c SHA256SUMS) &&
+    jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$R4/compare.json" > /dev/null &&
+    python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$R4/accounting.txt" "$R4/accounting-review.txt" &&
+    (cd "$R4" && shasum -a 256 accounting-review.txt >> SHA256SUMS) && chmod 400 "$R4/accounting-review.txt" "$R4/SHA256SUMS" &&
+    (cd "$R4" && shasum -a 256 -c SHA256SUMS)
+    ```
+
+    - *Expect:* `…: OK` lines, then the same list again ending with `accounting-review.txt: OK`. It refuses when the comparison didn't record its reports, when `R4`'s evidence changed, when the `coredump` region changed, or when a line has no explanation (`UNEXPLAINED …`), and then records nothing.
+    - This records the review; it doesn't accept anything. **The owner reviews `accounting.txt`, `accounting-review.txt` and both blocks' output** before accepting the migration (#5).
 - **`R4` is the verified record of the accepted migrated state.** `P1` stays bound as the full-image rollback image. `R4` holds a `SHA256SUMS` listing its image and a `mac.txt`, so the owner may later bind it instead, as its own approved decision: `rbind --phase PHASE --replaces migration --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs` with `B` set to `R4` and `IMG` to its `flash-current.bin`. The [emergency rollback](#emergency-rollback-write) block expects a `flash.bin` and refuses `R4`'s folder, so it needs a guide revision before such a binding is relied on.
 
 ## Acceptance
@@ -1219,7 +1240,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
   - the runbook's verification checklist passes on the mesh: the settings intact, the private channel both ways, and direct messages both ways shown as delivered;
   - Bluetooth connects and synchronises with the Cap fitted.
 - **No abnormal behaviour was observed and no persistent `coredump` change was detected** during Stage 8: no unexpected restart, freeze, boot loop or crash screen, and 8e (across 8d's boots) and every comparison from 8g on printed `NO-NEW-COREDUMP`. No app runs between 8e and 8g, and the byte-exact checks there would show any change. This doesn't prove that no reset or hang happened unseen. A `coredump` change is never accepted through an allow-list: it stops the migration for review, and the owner decides how to continue.
-- **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests, with every reported difference accounted for within cardlab's reporting (the known-file limit, RT.47) and its checksums recorded.
+- **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests. Every report was generated in the chain and recorded (`accounting.txt` in `R4`'s `SHA256SUMS`), every reported difference was explained in the recorded review within cardlab's reporting (the known-file limit, RT.47), and the owner reviewed both before accepting.
 - Every checkpoint read printed `CHECKPOINT-OK`.
 - **The rollback was exercised for real** (Stage 7) and restored the real identity. *Met in rehearsal attempt 2 (2026-12-02): byte-identical to `P0`, verified on the mesh.*
 - No secret material was printed, committed or written inside the repository.
@@ -1239,6 +1260,8 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | 8c's post-write verification prints no `ONLY-LAUNCHER-CHANGED` | Don't boot. Keep the device connected, powered and in download mode; keep `P` and `L`; report. With approval, the [emergency rollback](#emergency-rollback-write) to `P1` |
 | 8d's checkpoint finds no identity in `mcdata`, or no `TEMPORARY-IDENTITY-NOT-P1` | Stop and report; don't complete onboarding to work around it, and don't ask for approval 3. The procedure needs a revision |
 | 8g prints no `CHECKPOINT-OK` | Read which line is missing: `verify` (identity, guest erased), `compare` (code, boot selection, identity), `compare-unallocated`, `COMPARE-OK` (a region outside the allow-list changed, such as `mcdata` or the guest) or `NO-NEW-COREDUMP` (a `coredump` change; row below). Any of these is a finding: keep `V` and `R3`, don't start 8h, and don't widen the allow-list. Report the `DIFF` and `FILE` lines |
+| 8j's comparison prints no `COMPARE-OK`, or refuses to start | A report couldn't be generated (a missing field or file, invalid JSON, a count that isn't a number), the allow-list refused a region (shown in the printed `DIFF` lines), `cardlab image compare` failed, or `R4` already holds a comparison. Nothing is recorded as accounted. Keep `R4`, report, and don't reuse its output; a new comparison needs a new 8j read |
+| 8j's review records nothing | `UNEXPLAINED …` names a line without an explanation; otherwise the comparison didn't record its reports, `R4`'s evidence changed (a `FAILED` line), or the `coredump` region changed. Don't accept the migration; report |
 | A comparison stops just before `NO-NEW-COREDUMP` (8e, 8g, 8h, 8j) | The `coredump` region changed between consecutive reads: an unexpected persistent change, possibly a new crash dump, whose cause the bytes alone don't establish. Stop, keep both reads, and review the evidence before the next step ([abnormal behaviour and the `coredump` region](#real-migration), before 8a). Older bytes in `coredump` are not new |
 | An unexpected restart, freeze, boot loop or crash screen, even with `NO-NEW-COREDUMP` | A finding: an unchanged `coredump` doesn't rule out a reset or hang. Stop interacting, power off at a safe boundary (never during an install, erase or table write), take a checkpoint read as evidence, and report |
 | `rgate` says the recovery session binds another source or phase, or is missing or invalid | Nothing was written: it stopped before its device checks. Compare the binding (`jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"`) with the block's `B`/`RB` and `RPHASE`, and fix the block. Rebind only with approval ([recovery session](#recovery-session)) |
