@@ -34,6 +34,9 @@
 >   - gave 8d's three on-device steps their own approvals, grouped 8h's and 8i's tests under one approval each, and defined safe stopping on the device;
 >   - recorded the known-file limit of the `FILE` accounting as an accepted limitation.
 >
+>   The owner's final corrections (2026-12-09, finding RT.50):
+>   - 8a's verification confirms that its new attempt is `P1`'s newest before it checks anything; a run that can't make a newer attempt (a name collision, a folder that can't be created, a clock behind an existing attempt) stops, and a stop rule, not a check, keeps an earlier acceptance from being used after it.
+>
 >   **The real identity's migration and its operation under Launcher have not run.** The changed blocks are parse-checked and run against stubbed device commands (`tools/recovery/tests/guide-stage8.bats`). They adapt checks that ran in the disposable session, but these exact blocks haven't run on hardware.
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)). Stage 8's on-device steps and grouped tests (8d, 8h, 8i) need their own approvals too.
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
@@ -690,7 +693,7 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
 - Each is written only as its block's last step, so a failed or interrupted run never leaves one. Each is written in a folder that the run created new, except `p1-accepted.txt`: it goes into the verification's attempt folder, and only when that folder holds no earlier acceptance and is `P1`'s newest attempt.
 - Each consumer checks the record's content, not just that the file exists.
 - **Use the folder the latest run printed.** After a failed rerun, an earlier success doesn't count: stop and report.
-  - For `P1`'s acceptance this is enforced: every verification run makes its attempt folder first, the binding and 8c accept only `P1`'s newest attempt, and its `SHA256SUMS` ties it to `P1`'s image and MAC record and to the review.
+  - For `P1`'s acceptance this is enforced for every run that makes a newer attempt: the verification makes its attempt folder and confirms it is `P1`'s newest before checking anything, the binding and 8c accept only `P1`'s newest attempt, and its `SHA256SUMS` ties it to `P1`'s image and MAC record and to the review. A run that can't make a newer attempt (a name collision, a folder that can't be created, a clock behind an existing attempt) leaves the earlier acceptance as the newest; there the stop rule applies (8a, RT.50).
   - For `E` and `D`, the next gate's safety-read check catches a folder that no longer matches the flash.
   - For `L`, only the content is checked. The agent presents 8c's post-write output with 8d's first approval.
 - The records sequence the procedure. They don't replace the device checks, the recovery-session binding or an approval.
@@ -718,10 +721,11 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
 
 - **`P1` is a new read of the device as it is now,** taken for this migration. Never designate an older snapshot as `P1` (`P0`, the disposable session's `S0` or its final read, or any other). `P0` and `S0` stay unchanged as history.
 - Follow runbook L1 into a new directory, **but skip its step 4 (the boot)**: stay in download mode, so `P1` remains the device's exact state until 8c. That writes `flash.bin`, `SHA256SUMS`, `mac.txt` and `verify.json`, with `macrec`, `security_ok` and `verify-flash` (this device, security off, a complete read that matches the flash).
-- **Verify it against the most recent verified read: the disposable session's final restored-state read** (S7, after the real node was restored and booted; call its folder `S7R`). Each run first makes a new attempt folder `Q` inside `P1`, named by UTC time, so even a run that fails its first check leaves a newer attempt behind:
+- **Verify it against the most recent verified read: the disposable session's final restored-state read** (S7, after the real node was restored and booted; call its folder `S7R`). Each run first makes a new attempt folder `Q` inside `P1`, named by UTC time, and confirms that it is `P1`'s newest attempt by the rule the acceptance, the binding and 8c use (`NEWEST-ATTEMPT`). Only then does it check anything, so a run that fails any later check leaves a newer attempt behind (finding RT.50):
 
   ```sh
   umask 077 && P1="$BK/P1_DIR_NAME" && S7R="$BK/S7_FINAL_READ_DIR_NAME" && Q="$P1/acceptance-$(date -u +%Y%m%d-%H%M%S)" && mkdir -m 700 "$Q" && echo "$Q" &&
+  [ "$(find "$P1" -maxdepth 1 -name 'acceptance-*' | sort | tail -n 1)" = "$Q" ] && echo NEWEST-ATTEMPT &&
   (cd "$P1" && shasum -a 256 -c SHA256SUMS) && (cd "$S7R" && shasum -a 256 -c SHA256SUMS) && cmp -s "$S7R/mac.txt" "$P1/mac.txt" &&
   grep -q '^Secure Boot: Disabled$' "$P1/security-info.txt" && grep -q '^Flash Encryption: Disabled$' "$P1/security-info.txt" && [ "$P1/flash.bin" -nt "$S7R/flash-current.bin" ] &&
   cardlab image verify "$P1/flash.bin" --expect-pubkey-prefix XXXXXXXX --identity-source "$S7R/flash-current.bin" --identity-source-partition spiffs > "$Q/verify-vs-s7r.json" &&
@@ -738,14 +742,16 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
   ```
 
   - **Replace `P1_DIR_NAME`** with 8a's new folder, **`S7_FINAL_READ_DIR_NAME`** with S7's final read, and **`XXXXXXXX`** with the real My ID prefix. Unedited, the block fails closed.
-  - *Expect:* the attempt folder's path, two `…: OK` lines, `PASS identity_matches_source`, `compare` passing twice, the `DIFF`, `FILE` and `FILES` lines, and `P1-VERIFIED` (also in `$Q/p1-verified.txt`). That establishes:
+  - *Expect:* the attempt folder's path, `NEWEST-ATTEMPT`, two `…: OK` lines, `PASS identity_matches_source`, `compare` passing twice, the `DIFF`, `FILE` and `FILES` lines, and `P1-VERIFIED` (also in `$Q/p1-verified.txt`). That establishes:
     - the same device, with security off (L1's own record, checked again), and a read newer than `S7R`;
     - the real identity file, byte-identical to `S7R`'s;
     - the standalone layout, with the bootloader, the table and both application slots unchanged; only `spiffs` and `nvs` differ;
     - the comparison with `P0`, kept as history: it must pass (the same bootloader, table, application slots and identity).
   - **The reports are part of the chain.** `accounting.txt` lists every changed region (`DIFF`), every changed file that cardlab knows by name (`FILE`: the identity, contacts, channels, preferences, messages, quick messages and their temporary files) and the file count in each read (`FILES`). If a report can't be generated (a missing field, a count that isn't a number), the chain stops: no `P1-VERIFIED`. The lines are printed before the allow-list check, so a region the allow-list refuses still shows on screen, without counting as verified. If `cardlab image compare` itself fails (for example a code or boot-slot change), the reports don't run: its own `DIFF` lines on screen and `$Q/compare-s7r.json` show what changed.
   - `$Q/SHA256SUMS` lists `P1`'s image and MAC record (`../flash.bin`, `../mac.txt`) with the attempt's evidence, so a later check of it also proves that `P1` hasn't changed since this verification.
-  - **No `P1-VERIFIED`: stop and report.** Nothing was written. Keep the attempt folder; a new run makes a new one and never reuses an earlier attempt's records. Because the folder is made first, every failed run leaves the newest attempt without a success record, so the binding and 8c can't fall back on an earlier acceptance. Don't designate another snapshot as `P1`.
+  - **No `P1-VERIFIED`: stop and report.** Nothing was written. Keep the attempt folder; a new run makes a new one and never reuses an earlier attempt's records. Don't designate another snapshot as `P1`.
+    - **What the check enforces:** a run that prints `NEWEST-ATTEMPT` and then fails leaves the newest attempt without a success record, so the acceptance, the binding and 8c can't fall back on an earlier acceptance.
+    - **What it can't:** a run that stops before `NEWEST-ATTEMPT` made no newer attempt. Either no path printed (`mkdir` failed: a folder of that name exists, such as an attempt from the same second, or the folder couldn't be created), or the path printed but the clock is behind an existing attempt's name (that folder stays, empty). Every earlier record is unchanged, and an earlier acceptance is still `P1`'s newest, so the binding and 8c would still accept it. **The stop rule covers this:** after any failed verification run, don't use an earlier acceptance, don't bind and don't go on to 8c. Find the cause (wait for the next second, correct the clock, or fix the folder), then verify and accept again in a new attempt, within the existing approvals.
 - **Account for every reported line (the agent; nothing is accepted automatically).** Within the limits of cardlab's reporting:
   - Regions: `spiffs` (messages, contacts, channels, preferences and their `/bl/…` blobs) and `nvs` (Bluetooth bonds, if the phone paired since S7) are the legitimate ones.
   - Files: messages, contacts, channels and preferences; a higher count from new contacts' blobs.
@@ -1224,10 +1230,11 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | Symptom | Action |
 |---|---|
 | A gate prints no `GATE-OK`/`PGATE-OK` | Fix the reason it names; nothing was written |
+| 8a's verification prints no attempt path, or no `NEWEST-ATTEMPT` | The run made no newer attempt: a folder of that name exists (for example from the same second) or couldn't be created, or the clock is behind an existing attempt's name. Nothing was verified and every earlier record is unchanged, but an earlier acceptance still looks valid to the binding and 8c. Don't use it, don't bind and don't go on to 8c. Find the cause, then verify and accept again in a new attempt (RT.50) |
 | 8a prints no `P1-VERIFIED` | Nothing was written. Read the failing check or report (`verify`, `compare`, the allow-list, a report that couldn't be generated); a region the allow-list refuses is in the printed `DIFF` lines, and a failed `compare` shows its own `DIFF` lines and `$Q/compare-s7r.json`. Keep the attempt folder, report, and don't designate another snapshot as `P1` |
 | A `DIFF`, `FILE` or `FILES` line can't be explained | A finding: don't write an explanation for it and don't accept `P1`. Present it to the owner. Never widen the allow-list |
 | 8a's acceptance prints no `P1-ACCEPTED` | Nothing was accepted. `UNEXPLAINED …` names a line without an explanation; otherwise the attempt holds no `P1-VERIFIED`, is already accepted, isn't `P1`'s newest attempt, or `P1` or its evidence changed since the verification (a `FAILED` line). Verify again in a new attempt if needed; never reuse an earlier one |
-| The binding or 8c stops before `rbind` or the safety read, with nothing more than a `cat: …: No such file or directory` line or `FAILED` lines | `P1`'s newest attempt holds no `P1-ACCEPTED`, or isn't the attempt named, or its `SHA256SUMS` no longer verifies or doesn't list the review, or `ACCEPTANCE_DIR_NAME` is unedited. Nothing was bound or written. A newer attempt (even a failed one) means verifying and accepting again in a new attempt |
+| The binding or 8c stops before `rbind` or the safety read, with nothing more than a `cat: …: No such file or directory` line or `FAILED` lines | `P1`'s newest attempt holds no `P1-ACCEPTED`, or isn't the attempt named, or its `SHA256SUMS` no longer verifies or doesn't list the review, or `ACCEPTANCE_DIR_NAME` is unedited. Nothing was bound or written. A newer attempt (even a failed one) means verifying and accepting again in a new attempt, and so does any failed verification run, even one that made no newer attempt (row above) |
 | `rbind` prints no `RBIND-OK` | Don't assume the previous binding is still in place: a failure after `rbind` moved it into `$BK/recovery-session-history/` leaves no active session. Show the session and list the history folder (read-only), and report. No automatic retry; another attempt is its own approval |
 | 8c's post-write verification prints no `ONLY-LAUNCHER-CHANGED` | Don't boot. Keep the device connected, powered and in download mode; keep `P` and `L`; report. With approval, the [emergency rollback](#emergency-rollback-write) to `P1` |
 | 8d's checkpoint finds no identity in `mcdata`, or no `TEMPORARY-IDENTITY-NOT-P1` | Stop and report; don't complete onboarding to work around it, and don't ask for approval 3. The procedure needs a revision |

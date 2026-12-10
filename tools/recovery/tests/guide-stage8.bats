@@ -327,9 +327,9 @@ run_accept() {
   run_block 'echo P1-ACCEPTED' P1_DIR_NAME=p1 ACCEPTANCE_DIR_NAME="$(basename "$1")"
 }
 
-# A P1 verified and accepted by the guide's own blocks; prints nothing, sets Q.
+# A P1 verified and accepted by the guide's own blocks, at TIME (default 20261209-120000); sets Q.
 accept_p1() {
-  run_8a_at 20261209-120000
+  run_8a_at "${1:-20261209-120000}"
   [[ "$output" == *P1-VERIFIED* ]] || return 1
   Q="$(attempt)"
   review_all "$Q"
@@ -508,6 +508,97 @@ accept_p1() {
   [[ "$output" != *P1-VERIFIED* ]]
   refute_exists "$BK/p1/acceptance-20261209-120000/p1-verified.txt"
   grep -qx 'DIFF partition:otadata' "$BK/p1/acceptance-20261209-120000/accounting.txt"
+}
+
+# Name, mode and digest of every file in a folder: the same before and after means a run changed nothing there.
+folder_state() {
+  local f mode
+  for f in "$1"/*; do
+    mode="$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")"
+    printf '%s %s %s\n' "$(basename "$f")" "$mode" "$(shasum -a 256 "$f" | cut -d' ' -f1)"
+  done
+}
+
+attempt_count() {
+  find "$BK/p1" -maxdepth 1 -name 'acceptance-*' | wc -l | tr -d ' '
+}
+
+@test "8a verification (RT.50): the new attempt is made and confirmed as P1's newest before anything is verified" {
+  setup_8a
+  run_8a_at 20261209-120000
+  [ "$status" -eq 0 ]
+  local q="$BK/p1/acceptance-20261209-120000"
+  [[ "$output" == "$q"$'\n'NEWEST-ATTEMPT$'\n'* ]] || {
+    echo "expected the attempt path, then NEWEST-ATTEMPT, first: $output" >&2
+    return 1
+  }
+  [[ "$output" == *P1-VERIFIED* ]]
+}
+
+@test "8a verification (RT.50): a rerun in the same second as an accepted attempt stops and changes nothing" {
+  setup_8a
+  accept_p1 20261209-120000
+  local before
+  before="$(folder_state "$Q")"
+  : >"$CALLS"
+  run_8a_at 20261209-120000
+  [ "$status" -ne 0 ]
+  [[ "$output" != *NEWEST-ATTEMPT* && "$output" != *P1-VERIFIED* ]]
+  refute_grep '^cardlab' "$CALLS"
+  [ "$(attempt_count)" = 1 ]
+  [ "$(folder_state "$Q")" = "$before" ]
+  [ "$(cat "$Q/p1-accepted.txt")" = P1-ACCEPTED ]
+}
+
+@test "8a verification (RT.50): a run whose clock is behind an existing attempt stops before verifying" {
+  setup_8a
+  accept_p1 20261209-120005
+  local accepted="$Q" before
+  before="$(folder_state "$accepted")"
+  : >"$CALLS"
+  run_8a_at 20261209-120001
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$BK/p1/acceptance-20261209-120001"* ]]
+  [[ "$output" != *NEWEST-ATTEMPT* && "$output" != *P1-VERIFIED* ]]
+  refute_grep '^cardlab' "$CALLS"
+  [ -d "$BK/p1/acceptance-20261209-120001" ]
+  refute_exists "$BK/p1/acceptance-20261209-120001/p1-verified.txt" "$BK/p1/acceptance-20261209-120001/accounting.txt"
+  [ "$(folder_state "$accepted")" = "$before" ]
+  [ "$(attempt)" = "$accepted" ]
+  run_accept "$BK/p1/acceptance-20261209-120001"
+  [[ "$output" != *P1-ACCEPTED* ]]
+  refute_exists "$BK/p1/acceptance-20261209-120001/p1-accepted.txt"
+}
+
+@test "8a verification (RT.50): an attempt folder that can't be created stops the run, and earlier records stay" {
+  [ "$(id -u)" -ne 0 ] || skip "root ignores the folder's permissions"
+  setup_8a
+  accept_p1 20261209-120000
+  local before
+  before="$(folder_state "$Q")"
+  chmod 500 "$BK/p1"
+  : >"$CALLS"
+  run_8a_at 20261209-120001
+  chmod 700 "$BK/p1"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *NEWEST-ATTEMPT* && "$output" != *P1-VERIFIED* ]]
+  refute_grep '^cardlab' "$CALLS"
+  [ "$(attempt_count)" = 1 ]
+  [ "$(folder_state "$Q")" = "$before" ]
+}
+
+# What the code can't enforce (RT.50): a run that made no newer attempt leaves the earlier, accepted attempt as P1's
+# newest, and the binding still accepts it. The guide's stop rule covers this case, not a check; this test pins the
+# boundary, so a future guard that closes it has to update it.
+@test "8a (RT.50) boundary: after a run that made no newer attempt, the earlier acceptance still binds" {
+  setup_8a
+  accept_p1 20261209-120000
+  run_8a_at 20261209-120000
+  [[ "$output" != *NEWEST-ATTEMPT* ]]
+  : >"$CALLS"
+  run_bind "$Q"
+  [[ "$output" == *RBIND-OK* ]]
+  grep -q "^rbind --phase migration" "$CALLS"
 }
 
 @test "8a acceptance: P1-ACCEPTED only after every reported line is explained" {
