@@ -543,6 +543,7 @@ attempt_count() {
   : >"$CALLS"
   run_8a_at 20261209-120000
   [ "$status" -ne 0 ]
+  [[ "$output" == *mkdir:* ]]
   [[ "$output" != *NEWEST-ATTEMPT* && "$output" != *P1-VERIFIED* ]]
   refute_grep '^cardlab' "$CALLS"
   [ "$(attempt_count)" = 1 ]
@@ -581,24 +582,42 @@ attempt_count() {
   run_8a_at 20261209-120001
   chmod 700 "$BK/p1"
   [ "$status" -ne 0 ]
+  [[ "$output" == *mkdir:* ]]
   [[ "$output" != *NEWEST-ATTEMPT* && "$output" != *P1-VERIFIED* ]]
   refute_grep '^cardlab' "$CALLS"
   [ "$(attempt_count)" = 1 ]
   [ "$(folder_state "$Q")" = "$before" ]
 }
 
-# What the code can't enforce (RT.50): a run that made no newer attempt leaves the earlier, accepted attempt as P1's
-# newest, and the binding still accepts it. The guide's stop rule covers this case, not a check; this test pins the
-# boundary, so a future guard that closes it has to update it.
-@test "8a (RT.50) boundary: after a run that made no newer attempt, the earlier acceptance still binds" {
+# What the code can't enforce (RT.50): a run that made no newer attempt leaves an earlier attempt as P1's newest.
+# The acceptance still accepts it if it was only verified, and the binding still accepts it if it was accepted. The
+# guide's stop rule covers these cases, not a check; this test pins the boundary, so a future guard that closes it has
+# to update it.
+@test "8a (RT.50) boundary: after a run that made no newer attempt, an earlier attempt still accepts and binds" {
   setup_8a
-  accept_p1 20261209-120000
-  run_8a_at 20261209-120000
+  accept_p1 20261209-120005
+  local when
+  for when in 20261209-120005 20261209-120001; do
+    run_8a_at "$when"
+    [[ "$output" != *NEWEST-ATTEMPT* ]]
+    : >"$CALLS"
+    run_bind "$Q"
+    [[ "$output" == *RBIND-OK* ]] || {
+      echo "expected the documented boundary after a run at $when" >&2
+      return 1
+    }
+    grep -q "^rbind --phase migration" "$CALLS"
+  done
+
+  forget_attempts
+  run_8a_at 20261209-120010
+  [[ "$output" == *P1-VERIFIED* ]]
+  local verified="$BK/p1/acceptance-20261209-120010"
+  run_8a_at 20261209-120009
   [[ "$output" != *NEWEST-ATTEMPT* ]]
-  : >"$CALLS"
-  run_bind "$Q"
-  [[ "$output" == *RBIND-OK* ]]
-  grep -q "^rbind --phase migration" "$CALLS"
+  review_all "$verified"
+  run_accept "$verified"
+  [[ "$output" == *P1-ACCEPTED* ]]
 }
 
 @test "8a acceptance: P1-ACCEPTED only after every reported line is explained" {
@@ -1205,6 +1224,7 @@ run_8g() {
 # (RT.51), so an earlier run's comparison and accounting are removed first, as a new 8j read would start without them.
 run_checkpoint() {
   rm -f "$R4/compare.json" "$R4/unallocated.json" "$R4/accounting.txt"
+  record_r4_read
   run_block "\"\$$1/compare.json\" > /dev/null && echo NO-NEW-COREDUMP"
 }
 
@@ -1215,6 +1235,7 @@ run_checkpoint() {
   export R3 S T U R4
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 11}]}' >"$U/verify.json"
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 12}]}' >"$R4/verify.json"
+  record_r4_read
   for folder in S T U R4; do
     case "$folder" in
       S) allowed="partition:spiffs partition:otadata" ;;
@@ -1246,6 +1267,7 @@ run_checkpoint() {
   export U R4
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 11}]}' >"$U/verify.json"
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 14}]}' >"$R4/verify.json"
+  record_r4_read
   COMPARE_JSON="$(CHANGED_FILE=/contacts3 compare_json partition:mcdata partition:nvs)"
   export COMPARE_JSON
   run_block '"$R4/compare.json" > /dev/null && echo NO-NEW-COREDUMP'
@@ -1265,12 +1287,18 @@ setup_8j() {
   reset_8j_inputs
 }
 
+# The checkpoint record that 8j's read writes only after it passed: R4's image and verify.json in SHA256SUMS.
+record_r4_read() {
+  [ -e "$R4/flash-current.bin" ] || printf 'image\n' >"$R4/flash-current.bin"
+  chmod 600 "$R4/SHA256SUMS" 2>/dev/null || true
+  (cd "$R4" && shasum -a 256 flash-current.bin verify.json >SHA256SUMS)
+}
+
 # The normal 8j inputs again, in the existing U and R4.
 reset_8j_inputs() {
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 11}]}' >"$U/verify.json"
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 14}]}' >"$R4/verify.json"
-  printf 'image\n' >"$R4/flash-current.bin"
-  (cd "$R4" && shasum -a 256 flash-current.bin verify.json >SHA256SUMS)
+  record_r4_read
   COMPARE_JSON="$(CHANGED_FILE=/contacts3 compare_json partition:mcdata partition:nvs)"
   export COMPARE_JSON
 }
@@ -1286,8 +1314,7 @@ run_8j_review() {
 # Removes the outputs of an earlier 8j comparison, as a new 8j read would start without them.
 forget_8j() {
   rm -f "$R4/compare.json" "$R4/unallocated.json" "$R4/accounting.txt" "$R4/accounting-review.txt"
-  chmod 600 "$R4/SHA256SUMS" 2>/dev/null || true
-  (cd "$R4" && shasum -a 256 flash-current.bin verify.json >SHA256SUMS)
+  record_r4_read
 }
 
 @test "8j (RT.51): every report is generated, printed and recorded before COMPARE-OK" {
@@ -1309,6 +1336,7 @@ forget_8j() {
   COMPARE_JSON="$(compare_json)"
   export COMPARE_JSON
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 11}]}' >"$R4/verify.json"
+  record_r4_read
   run_8j
   [ "$status" -eq 0 ]
   [[ "$output" == *COMPARE-OK*NO-NEW-COREDUMP* ]]
@@ -1319,13 +1347,17 @@ forget_8j() {
 @test "8j (RT.51): each report that can't be generated, or an invalid count, stops before COMPARE-OK" {
   setup_8j
   local case
-  for case in no-regions no-files bad-json u-verify-missing u-verify-bad u-count-missing r4-count-missing r4-count-text r4-other-label; do
+  for case in no-regions no-files bad-json u-verify-missing u-verify-bad u-count-missing r4-count-missing r4-count-text r4-count-fraction r4-other-label; do
     forget_8j
     setup_8j_case "$case"
     : >"$CALLS"
     run_8j
     [[ "$output" != *COMPARE-OK* && "$output" != *NO-NEW-COREDUMP* ]] || {
       echo "$case: accepted a report that couldn't be generated: $output" >&2
+      return 1
+    }
+    grep -q '^cardlab image compare ' "$CALLS" || {
+      echo "$case: never reached the comparison" >&2
       return 1
     }
     refute_grep '^cardlab image compare-unallocated' "$CALLS"
@@ -1345,8 +1377,11 @@ setup_8j_case() {
     u-count-missing) printf '%s\n' '{"data_partitions": [{"label": "mcdata"}]}' >"$U/verify.json" ;;
     r4-count-missing) printf '%s\n' '{"data_partitions": [{"label": "mcdata"}]}' >"$R4/verify.json" ;;
     r4-count-text) printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": "many"}]}' >"$R4/verify.json" ;;
+    r4-count-fraction) printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 14.5}]}' >"$R4/verify.json" ;;
     r4-other-label) printf '%s\n' '{"data_partitions": [{"label": "spiffs", "files": 14}]}' >"$R4/verify.json" ;;
   esac
+  # A count problem in R4's own report, recorded by its read, so the chain reaches the FILES check.
+  case "$1" in r4-*) record_r4_read ;; esac
   export COMPARE_JSON
 }
 
@@ -1358,6 +1393,8 @@ setup_8j_case() {
   [[ "$output" != *COMPARE-OK* ]]
   refute_exists "$R4/accounting.txt"
   refute_grep '  compare\.json$' "$R4/SHA256SUMS"
+  # The failed run's output stays private to the owner (umask 077).
+  [ "$(stat -c %a "$R4/compare.json" 2>/dev/null || stat -f %Lp "$R4/compare.json")" = 600 ]
 }
 
 @test "8j (RT.51): a second run in the same R4 refuses before comparing, after a success or a failure" {
@@ -1374,10 +1411,10 @@ setup_8j_case() {
 
   forget_8j
   printf '%s\n' '{"data_partitions": [{"label": "mcdata"}]}' >"$R4/verify.json"
+  record_r4_read
   run_8j
   [[ "$output" != *COMPARE-OK* ]]
   [ -e "$R4/accounting.txt" ]
-  printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 14}]}' >"$R4/verify.json"
   : >"$CALLS"
   run_8j
   [[ "$output" != *COMPARE-OK* ]]
@@ -1418,6 +1455,9 @@ setup_8j_case() {
     run_8j
     [[ "$output" != *NO-NEW-COREDUMP* ]]
     [ -s "$R4/accounting.txt" ]
+    if [ "$failure" = allow-list ]; then
+      [[ "$output" == *"DIFF partition:spiffs"* && "$output" != *COMPARE-OK* ]]
+    fi
     refute_grep '  accounting\.txt$' "$R4/SHA256SUMS"
     sed 's/$/: explained (synthetic)/' "$R4/accounting.txt" >"$R4/accounting-review.txt"
     run_8j_review
@@ -1429,6 +1469,42 @@ setup_8j_case() {
     UNALLOC_RC=0
     export UNALLOC_RC
   done
+}
+
+@test "8j (RT.51): the comparison and the review need the 8j read's checkpoint record" {
+  setup_8j
+  # The read failed after writing verify.json: no SHA256SUMS (it is written only with CHECKPOINT-OK).
+  rm "$R4/SHA256SUMS"
+  : >"$CALLS"
+  run_8j
+  [[ "$output" != *COMPARE-OK* ]]
+  refute_grep '^cardlab' "$CALLS"
+  refute_exists "$R4/accounting.txt" "$R4/SHA256SUMS"
+
+  # A list that doesn't cover verify.json (the report the comparison reads) isn't the read's record.
+  (cd "$R4" && shasum -a 256 flash-current.bin >SHA256SUMS)
+  run_8j
+  [[ "$output" != *COMPARE-OK* ]]
+  refute_grep '^cardlab' "$CALLS"
+
+  # verify.json changed after the read recorded it.
+  record_r4_read
+  printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 15}]}' >"$R4/verify.json"
+  run_8j
+  [[ "$output" == *FAILED* && "$output" != *COMPARE-OK* ]]
+  refute_grep '^cardlab' "$CALLS"
+
+  # A review over a list that holds the comparison's records but not the read's.
+  forget_8j
+  reset_8j_inputs
+  run_8j
+  [[ "$output" == *NO-NEW-COREDUMP* ]]
+  sed 's/$/: explained (synthetic)/' "$R4/accounting.txt" >"$R4/accounting-review.txt"
+  grep -v -e '  verify\.json$' -e '  flash-current\.bin$' "$R4/SHA256SUMS" >"$R4/SHA256SUMS.new"
+  mv "$R4/SHA256SUMS.new" "$R4/SHA256SUMS"
+  run_8j_review
+  [[ "$output" != *"accounting-review.txt: OK"* ]]
+  refute_grep 'accounting-review' "$R4/SHA256SUMS"
 }
 
 @test "8j review (RT.51): refused when R4's recorded evidence changed since the comparison" {
@@ -1462,11 +1538,13 @@ setup_8j_case() {
   [[ "$output" == *"accounting-review.txt: OK"* ]]
   grep -q '  accounting-review\.txt$' "$R4/SHA256SUMS"
   [ "$(stat -c %a "$R4/accounting-review.txt" 2>/dev/null || stat -f %Lp "$R4/accounting-review.txt")" = 400 ]
+  [ "$(stat -c %a "$R4/SHA256SUMS" 2>/dev/null || stat -f %Lp "$R4/SHA256SUMS")" = 400 ]
 }
 
 @test "8j review (RT.51): refused when the comparison didn't record its reports or found a coredump change" {
   setup_8j
   printf '%s\n' '{"data_partitions": [{"label": "mcdata"}]}' >"$R4/verify.json"
+  record_r4_read
   run_8j
   [[ "$output" != *COMPARE-OK* ]]
   printf '%s\n' 'FILES u=11 r4=null: explained (synthetic)' >"$R4/accounting-review.txt"
@@ -1479,6 +1557,9 @@ setup_8j_case() {
   export COMPARE_JSON
   run_8j
   [[ "$output" == *UNALLOCATED-OK* && "$output" != *NO-NEW-COREDUMP* ]]
+  grep -q '  accounting\.txt$' "$R4/SHA256SUMS"
+  (cd "$R4" && shasum -a 256 -c SHA256SUMS)
+  [ "$(stat -c %a "$R4/accounting.txt" 2>/dev/null || stat -f %Lp "$R4/accounting.txt")" = 400 ]
   sed 's/$/: explained (synthetic)/' "$R4/accounting.txt" >"$R4/accounting-review.txt"
   run_8j_review
   [[ "$output" != *"accounting-review.txt: OK"* ]]
@@ -1859,6 +1940,7 @@ setup_8f_postwrite() {
   export R3 S T U R4
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 11}]}' >"$U/verify.json"
   printf '%s\n' '{"data_partitions": [{"label": "mcdata", "files": 12}]}' >"$R4/verify.json"
+  record_r4_read
   for folder in S T U R4; do
     case "$folder" in
       S) previous=R3 app=bitpir allowed=partition:spiffs forbidden="partition:mcdata partition:meshco partition:bitpir partition:app0 bootloader partition_table" ;;
