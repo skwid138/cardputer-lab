@@ -577,6 +577,8 @@ def stock_backup_partition(ctx, num, name, plabel, ptype, short=False):
         return None
     blob = ctx.part_bytes(e)
     yield Op(f'bkp-file:{plabel}', [('sdw', path, blob[:len(blob) // 2] if short else blob)])
+    if ctx.sd_read(path) is None:
+        return None                                          # a failed write is reported (:361-365)
     # updateInstalledBackupPath (:133-150): read, edit and rewrite the whole index (:54-62).
     entries = ctx.stock_index()
     if entries is None:
@@ -1182,16 +1184,22 @@ def boot(st, reset, key=False):
     slots = ota_apps(table)
     if not slots:
         return 'L'
-    sel = select_boot_slot(ota_view(st.fl), ota_slot_count=len(slots))
+    # bs->ota[subtype & 0x0F], app_count = number of OTA entries; an index at or above
+    # app_count has no partition (bootloader_utility.c:195-196, 276-291).  So a lone app
+    # left at ota_1 is unreachable: Launcher's renumbering after a delete matters.
+    by_index = {e[2] & 0x0F: e for e in slots}
+    count = len(slots)
+    sel = select_boot_slot(ota_view(st.fl), ota_slot_count=count)
     start = sel.slot
     initial_state = sel.valid_entries == 0
-    for i in list(range(start, -1, -1)) + list(range(start + 1, len(slots))):
-        app = valid_image(st.fl, slots[i])
+    for i in list(range(start, -1, -1)) + list(range(start + 1, count)):
+        e = by_index.get(i) if i < count else None
+        app = valid_image(st.fl, e) if e else None
         if app:
             if initial_state:
                 st.fl.apply(('erase', OTA[0] // SECTOR))
                 st.fl.apply(('prog', OTA[0], ota_entry(i + 1, 2)))
-            return ('G', app, slots[i][0])
+            return ('G', app, e[0])
     return 'L'
 
 

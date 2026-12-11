@@ -63,6 +63,20 @@ def bad(out):
     return {k: v for k, v in out.items() if not k.startswith('ok')}
 
 
+class UnwritableImagesSD(lf.SD):
+    """A card whose image writes fail (full, write-protected or failing), index still readable."""
+    __slots__ = ()
+
+    def write(self, name, data):
+        if name.endswith('.bin'):
+            self.pending += ((name, self.files.get(name)),)
+            return
+        super().write(name, data)
+
+    def copy(self):
+        return UnwritableImagesSD(self.files, self.pending, self.present)
+
+
 def erase_spiffs(st):
     """The live `spiffs` copy gone (a stand-in for the next guest reusing the partition)."""
     st = st.copy()
@@ -186,6 +200,16 @@ class StockCounterexamples(unittest.TestCase):
         st, v = seq(st, S, [('sd', True), ('install', 'meshtastic', 'restore')])
         self.assertEqual(v, 'INV1:meshtastic-ran-on-bitpirate-data')
 
+    def test_a_backup_that_fails_after_the_prompt_does_not_stop_the_delete(self):
+        """#18 with the prompt shown: the card is readable but the image can't be written
+        (backup_manager.cpp:336-365 fail); the delete still erases and compacts."""
+        st = lf.initial('C/S2', S)
+        st.sd = UnwritableImagesSD(st.sd.files, st.sd.pending, st.sd.present)
+        _t, st, status = act(st, S, 'delete', 'bitpir', 'backup')
+        self.assertEqual(status, 'deleted')
+        self.assertEqual([e[0] for e in lf.read_table(st.fl)][-1], 'spiffs')
+        self.assertFalse([n for n in st.sd.files if n.startswith('/bkp/') and n.endswith('.bin')])
+
     def test_meshcores_tile_backs_up_and_restores_the_guests_partition(self):
         """#77 owner mismatch: on R4 `s_meshco = spiffs`; the tile resolves partitions by
         label (backup_manager.cpp:289-305, 423-424), so MeshCore's "Restore Last Data"
@@ -291,6 +315,15 @@ class BootBehaviour(unittest.TestCase):
         self.assertEqual(status, 'deleted')
         self.assertEqual(lf.boot(st, 'SW'), ('G', 'meshcore', 'meshco'))
 
+    def test_after_offloading_meshcore_the_renumbered_guest_boots_on_any_soft_reset(self):
+        """normalizeOtaSubtypes (app_registry.cpp:138-144, 482) makes the remaining guest
+        ota_0, and the cleared otadata (:486-489) then selects it: a software reset boots the
+        guest, not Launcher.  Without renumbering it would be unreachable (index >= app_count)."""
+        _t, st, status = act(lf.initial('C/S2', S), S, 'delete', 'meshco', 'remove')
+        self.assertEqual(status, 'deleted')
+        self.assertEqual([(e[0], e[2]) for e in lf.ota_apps(lf.read_table(st.fl))], [('bitpir', 0x10)])
+        self.assertEqual(lf.boot(st, 'SW'), ('G', 'bitpirate', 'bitpir'))
+
     def test_a_torn_table_write_bricks(self):
         """#24: no copy of the table is kept; a torn write leaves no valid table."""
         s2 = cut(lf.initial('C/S2', S), S, ('delete', 'bitpir', 'remove'), 'writing-table', 'torn0:partial')
@@ -361,6 +394,12 @@ class Safeguards(unittest.TestCase):
         self.assertEqual(lf.Ctx(s1, H).part_bytes(lf.Ctx(s1, H).entry('spiffs')), before)
         _t, _s, status = act(st, H, 'restore', 'bitpirate')
         self.assertEqual(status, 'refused:no-verified-generation')
+        # Fixed slots: after the replace, the slot labelled `bitpir` holds Meshtastic and
+        # `spiffs` is Meshtastic's, while Bit Pirate has a verified generation.
+        st, v = seq(lf.initial('C/S2', H), H, lf.MILESTONE[:3])
+        self.assertIsNone(v)
+        trace, _s, status = act(st, H, 'restore', 'bitpirate')
+        self.assertEqual((status, trace), ('refused:owner-mismatch', []))
         st = seeded_generation(lf.initial('C/S2', H, guest='meshtastic'), 'bitpirate')
         st.set_g('meshtastic', (st.g('meshtastic')[0], True, False))
         _t, _s, status = act(st, H, 'restore', 'bitpirate')
@@ -397,6 +436,20 @@ class Safeguards(unittest.TestCase):
         self.assertEqual(status, 'replaced')
         st5, v = seq(s4, H, [('use', 'bitpirate')])
         self.assertIsNone(v)
+
+    def test_a_resumed_replace_never_swaps_in_an_older_generation(self):
+        """Found by this model: the replace did not record which generation it restored, so
+        a retry after the newest one rotted fell back to an older one silently."""
+        st, _v = seq(lf.initial('C/S2', H), H, lf.MILESTONE[:5])
+        st, _v = seq(st, H, [('replace', 'meshtastic', 'restore'), ('use', 'meshtastic')])
+        s2 = cut(st, H, ('replace', 'bitpirate', 'restore'), 'install-app-1', 'torn0:partial')
+        rec = lf.Ctx(s2, H).record()
+        newest = max(lf.gens(lf.Ctx(s2, H), 'bitpirate', 'spiffs'))[0]
+        self.assertEqual((rec['op']['phase'], rec['op']['gen']), ('data', newest))
+        s2.sd.rot(f'/lc/bitpirate/spiffs.{newest}.bin')
+        _t, s3, status = lf.run(s2, H, lf.h_recover, 'retry')
+        self.assertEqual(status, 'recovery:generation-unavailable')
+        self.assertEqual(lf.fs_state(lf.Ctx(s3, H).units(lf.Ctx(s3, H).entry('spiffs')))[:2], ('ok', 'meshtastic'))
 
     def test_an_interrupted_keep_finishes_without_any_generation(self):
         """Found by the random runs: re-installing the app that owns the data ("keep")
