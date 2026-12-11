@@ -1,6 +1,6 @@
 # Lifecycle Stage 0 searches [model]
 
-- Python 3.12.15; launcher_flows.py SHA-256 150fdee7022fc3eb7a5e228a5362f2cd73a75353484bcb5d558defa44a1d7ab8
+- Python 3.12.15; launcher_flows.py SHA-256 745c3ce17a94ec46ccbdba3b72d94868f4e719c7f32dd8807bb36226412bfe6a
 - Launcher 3.0.0 `4b06de6`; keyboot myLibBuilder `0e6e513`; ESP-IDF v5.5.4 boot selection
 - NOR faults: program ('prefix', 'bits'), erase ('partial', 'preprog') (solid only); SD: torn writes, optional SD-REVERT of the session's writes at the cut
 - Next boot: power-on class (PO) or software class (SW); then nobody touches the device (auto) or the owner opens Launcher (owner). Deterministic: no seeds except section 5
@@ -109,5 +109,7 @@
 | hardened, dynamic slots | ('replace', 'bitpirate', 'restore') | 1655 | record: 2 | 2 | 1 | 4 |
 | hardened, fixed slots | ('replace', 'meshtastic', 'fresh') | 661 | record: 2 | 0 | 1 | 4 |
 | hardened, fixed slots | ('replace', 'bitpirate', 'restore') | 1109 | record: 2 | 0 | 1 | 4 |
+| hardened, fixed slots + barrier | ('replace', 'meshtastic', 'fresh') | 663 | record: 3 | 0 | 1 | 6 |
+| hardened, fixed slots + barrier | ('replace', 'bitpirate', 'restore') | 1111 | record: 3 | 0 | 1 | 6 |
 
 Model sectors other than the table, otadata and the record stand for 16 real sectors each (64 KiB). An install erases its image's whole footprint, taken as the package's slot size (within 64 KiB of the real images [I]); the data partitions are 448 KiB each.

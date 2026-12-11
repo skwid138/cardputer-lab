@@ -156,7 +156,7 @@ def main():
     print()
     print('| Design | Step | 4 KiB erases | Hottest region: erases per sector | Table erases | otadata erases | Record erases |')
     print('|---|---|---|---|---|---|---|')
-    for name, d in [('stock (delete + install)', lf.STOCK)] + list(DESIGNS.items())[:2]:
+    for name, d in [('stock (delete + install)', lf.STOCK)] + list(DESIGNS.items()):
         st = seq(lf.initial('C/S2', d), d, lf.MILESTONE[:1])
         steps = lf.MILESTONE[1:4] if d.hardened else ((('replace', 'meshtastic', 'fresh'),))
         for step in steps:

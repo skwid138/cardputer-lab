@@ -143,13 +143,14 @@ Flaws the model found in the first safeguard draft, each now a regression:
 
 ## Mutation checks
 
-`results/mutation-checks.txt`: **26 of 28 mutants killed**.
+`results/mutation-checks.txt`: **29 of 31 mutants killed** (including the M1+M2 double mutant).
 
 - **M1 (skip the read-back before the sidecar) — equivalent:** a generation is committed only when its file verifies
   against its sidecar at use (`gens()`), so a bad file is never used either way; with that check also removed (M1+M2) the
   tests fail.
 - **M3 (skip the verify after writing data) — equivalent under the modelled faults:** a write either completes or a cut
   ends the session; a non-crash program failure (a worn or failing cell) isn't modelled. The check stays in the contract.
-- Killed: every safeguard guard (M2, M4–M17), the modelled stock and boot behaviour the counterexamples rely on (S1–S7)
+- Killed: every safeguard guard (M2, M4–M17), the modelled stock and boot behaviour the counterexamples rely on (S1–S7),
+  the `bootToApp` and `autoBackup` settings (S8, S9)
   and the replay's overlap, renumbering and `spiffs`-survival rules (R1–R3). The first run exposed three untested paths
   and an ESP-IDF slot-indexing gap in the boot model; all four are fixed and covered.

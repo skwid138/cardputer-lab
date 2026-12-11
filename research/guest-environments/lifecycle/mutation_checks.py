@@ -9,7 +9,7 @@ safeguards, S* the stock and boot behaviour the counterexamples depend on, R* th
 Arguments: the repository root and the Python to run the tests with; optional name
 prefixes select mutants.  Equivalent mutants are explained in the lifecycle README.
 """
-import shutil, subprocess, sys, tempfile
+import datetime, hashlib, platform, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 WT = Path(sys.argv[1])
@@ -43,11 +43,18 @@ M = [
  ('S5 boot: no fallback to other slots', LF, "    for i in list(range(start, -1, -1)) + list(range(start + 1, count)):", "    for i in [start]:"),
  ('S6 compaction: no OTA renumbering', LF, "    rest = [(lbl, t, next(ota) if t == 0 and 0x10 <= s < 0x20 else s, o, z) for lbl, t, s, o, z in rest]", "    rest = list(rest)"),
  ('S7 moves erase their source too', LF, "            yield write_op(f'move-{tgt[0]}-{i}', ctx.st.fl, maddr(tgt[3]) + i * SECTOR, data)", "            yield write_op(f'move-{tgt[0]}-{i}', ctx.st.fl, maddr(tgt[3]) + i * SECTOR, data)\n            yield erase_op(f'unmove-{i}', maddr(src[3]) + i * SECTOR, model=True)"),
+ ('S8 countdown ignores bootToApp (model fidelity)', LF, "    if not design.boot_to_app or not listed_apps(st):", "    if not listed_apps(st):"),
+ ('S9 autoBackup ignored by delete (model fidelity)', LF, "    if ctx.d.auto_backup and num and ent and ent['data']:", "    if num and ent and ent['data']:"),
  ('R1 replay: overlap never reported', RP, "'overlaps_source': n + z > o})", "'overlaps_source': False})"),
  ('R2 replay: normalize_ota ignored', RP, "        if normalize_ota:\n", "        if False:\n"),
  ('R3 replay: spiffs-linked data erased on delete', RP, "        if linked_data and linked_data != 'spiffs':", "        if linked_data:"),
 ]
 only = sys.argv[3:]
+ver = subprocess.run([PY, '-c', 'import platform; print(platform.python_version())'], capture_output=True, text=True).stdout.strip()
+print(f'# Lifecycle mutation checks, {datetime.date.today().isoformat()}; tests run with CPython {ver}')
+for rel in (LF, RP):
+    print(f'# {rel} SHA-256 {hashlib.sha256((WT / rel).read_bytes()).hexdigest()}')
+print(f'# A mutant is KILLED when at least one of the lifecycle tests fails; equivalent survivors: see lifecycle/README.md')
 for name, rel, old, new, *more in M:
     if only and not any(name.startswith(o) for o in only):
         continue
