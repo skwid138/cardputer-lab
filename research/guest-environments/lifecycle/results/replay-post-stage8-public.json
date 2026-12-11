@@ -1,0 +1,640 @@
+{
+ "version": 1,
+ "inputs": {
+  "meshtastic": {
+   "file": "firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin",
+   "sha256": "fcac1774fa88b5bf44662bcefa74e33879a68c3e8b057b9bd441bec98f590959",
+   "app_slot": "0x220000",
+   "data": [
+    {
+     "label": "spiffs",
+     "subtype": "spiffs",
+     "size": "0x70000",
+     "payload_copied": false
+    }
+   ]
+  },
+  "bit_pirate": {
+   "file": "bit_pirate_18_cardputer-adv.bin",
+   "sha256": "822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab",
+   "app_slot": "0x3e0000",
+   "data": [
+    {
+     "label": "spiffs",
+     "subtype": "spiffs",
+     "size": "0x70000",
+     "payload_copied": false
+    }
+   ]
+  }
+ },
+ "steps": [
+  {
+   "arch": "C/S2",
+   "step": "1 install Meshtastic beside Bit Pirate (R4)",
+   "outcome": "layout-menu",
+   "free": "0x60000"
+  },
+  {
+   "arch": "C/S2",
+   "step": "2 delete Bit Pirate (s_bitpir = spiffs)",
+   "erased": [
+    "bitpir"
+   ],
+   "moves": [
+    {
+     "label": "spiffs",
+     "from": "0x730000",
+     "to": "0x350000",
+     "size": "0x70000",
+     "overlaps_source": false
+    }
+   ],
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "meshco",
+     "type": "app",
+     "subtype": "0x10",
+     "offset": "0x170000",
+     "size": "0x170000",
+     "end": "0x2e0000"
+    },
+    {
+     "label": "mcdata",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x2e0000",
+     "size": "0x70000",
+     "end": "0x350000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x350000",
+     "size": "0x70000",
+     "end": "0x3c0000"
+    }
+   ]
+  },
+  {
+   "arch": "C/S2",
+   "step": "3 install Meshtastic",
+   "outcome": "fits",
+   "order": "app-then-data",
+   "reused_data_labels": [
+    "spiffs"
+   ],
+   "created": [
+    {
+     "label": "mshtst",
+     "type": "app",
+     "subtype": "0x11",
+     "offset": "0x3c0000",
+     "size": "0x220000",
+     "end": "0x5e0000"
+    }
+   ],
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "meshco",
+     "type": "app",
+     "subtype": "0x10",
+     "offset": "0x170000",
+     "size": "0x170000",
+     "end": "0x2e0000"
+    },
+    {
+     "label": "mcdata",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x2e0000",
+     "size": "0x70000",
+     "end": "0x350000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x350000",
+     "size": "0x70000",
+     "end": "0x3c0000"
+    },
+    {
+     "label": "mshtst",
+     "type": "app",
+     "subtype": "0x11",
+     "offset": "0x3c0000",
+     "size": "0x220000",
+     "end": "0x5e0000"
+    }
+   ]
+  },
+  {
+   "arch": "C/S2",
+   "step": "4 delete Meshtastic",
+   "erased": [
+    "mshtst"
+   ],
+   "moves": [],
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "meshco",
+     "type": "app",
+     "subtype": "0x10",
+     "offset": "0x170000",
+     "size": "0x170000",
+     "end": "0x2e0000"
+    },
+    {
+     "label": "mcdata",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x2e0000",
+     "size": "0x70000",
+     "end": "0x350000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x350000",
+     "size": "0x70000",
+     "end": "0x3c0000"
+    }
+   ]
+  },
+  {
+   "arch": "C/S2",
+   "step": "5 reinstall Bit Pirate",
+   "outcome": "fits",
+   "order": "app-then-data",
+   "reused_data_labels": [
+    "spiffs"
+   ],
+   "created": [
+    {
+     "label": "bitpir",
+     "type": "app",
+     "subtype": "0x11",
+     "offset": "0x3c0000",
+     "size": "0x3e0000",
+     "end": "0x7a0000"
+    }
+   ],
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "meshco",
+     "type": "app",
+     "subtype": "0x10",
+     "offset": "0x170000",
+     "size": "0x170000",
+     "end": "0x2e0000"
+    },
+    {
+     "label": "mcdata",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x2e0000",
+     "size": "0x70000",
+     "end": "0x350000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x350000",
+     "size": "0x70000",
+     "end": "0x3c0000"
+    },
+    {
+     "label": "bitpir",
+     "type": "app",
+     "subtype": "0x11",
+     "offset": "0x3c0000",
+     "size": "0x3e0000",
+     "end": "0x7a0000"
+    }
+   ]
+  },
+  {
+   "arch": "R-data",
+   "step": "a delete MeshCore app after Bit Pirate (s_meshco = spiffs)",
+   "erased": [
+    "meshco"
+   ],
+   "moves": [
+    {
+     "label": "mcdata",
+     "from": "0x2e0000",
+     "to": "0x170000",
+     "size": "0x70000",
+     "overlaps_source": false
+    },
+    {
+     "label": "spiffs",
+     "from": "0x350000",
+     "to": "0x1e0000",
+     "size": "0x70000",
+     "overlaps_source": false
+    }
+   ],
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "mcdata",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x170000",
+     "size": "0x70000",
+     "end": "0x1e0000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x1e0000",
+     "size": "0x70000",
+     "end": "0x250000"
+    }
+   ]
+  },
+  {
+   "arch": "R-data",
+   "step": "a' delete MeshCore app first, Bit Pirate still installed",
+   "erased": [
+    "meshco"
+   ],
+   "moves": [
+    {
+     "label": "mcdata",
+     "from": "0x2e0000",
+     "to": "0x170000",
+     "size": "0x70000",
+     "overlaps_source": false
+    },
+    {
+     "label": "bitpir",
+     "from": "0x350000",
+     "to": "0x1e0000",
+     "size": "0x3e0000",
+     "overlaps_source": true
+    },
+    {
+     "label": "spiffs",
+     "from": "0x730000",
+     "to": "0x5c0000",
+     "size": "0x70000",
+     "overlaps_source": false
+    }
+   ],
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "mcdata",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x170000",
+     "size": "0x70000",
+     "end": "0x1e0000"
+    },
+    {
+     "label": "bitpir",
+     "type": "app",
+     "subtype": "0x11",
+     "offset": "0x1e0000",
+     "size": "0x3e0000",
+     "end": "0x5c0000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x5c0000",
+     "size": "0x70000",
+     "end": "0x630000"
+    }
+   ]
+  },
+  {
+   "arch": "R-data",
+   "step": "b free space with only Launcher + mcdata + spiffs",
+   "free": "0x5b0000",
+   "largest_app_with_existing_spiffs": "0x5b0000"
+  },
+  {
+   "arch": "R-data",
+   "step": "c install Meshtastic with MeshCore offloaded",
+   "outcome": "fits",
+   "order": "app-then-data",
+   "reused_data_labels": [
+    "spiffs"
+   ],
+   "created": [
+    {
+     "label": "mshtst",
+     "type": "app",
+     "subtype": "0x10",
+     "offset": "0x250000",
+     "size": "0x220000",
+     "end": "0x470000"
+    }
+   ],
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "mcdata",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x170000",
+     "size": "0x70000",
+     "end": "0x1e0000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x1e0000",
+     "size": "0x70000",
+     "end": "0x250000"
+    },
+    {
+     "label": "mshtst",
+     "type": "app",
+     "subtype": "0x10",
+     "offset": "0x250000",
+     "size": "0x220000",
+     "end": "0x470000"
+    }
+   ]
+  },
+  {
+   "arch": "D",
+   "step": "free space with only Launcher + one spiffs",
+   "layout": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "0x2",
+     "offset": "0x9000",
+     "size": "0x5000",
+     "end": "0xe000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "0x0",
+     "offset": "0xe000",
+     "size": "0x2000",
+     "end": "0x10000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "0x20",
+     "offset": "0x10000",
+     "size": "0x150000",
+     "end": "0x160000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "0x3",
+     "offset": "0x160000",
+     "size": "0x10000",
+     "end": "0x170000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "0x82",
+     "offset": "0x170000",
+     "size": "0x70000",
+     "end": "0x1e0000"
+    }
+   ],
+   "free": "0x620000"
+  }
+ ]
+}
