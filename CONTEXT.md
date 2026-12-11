@@ -122,7 +122,7 @@ Writing a flash image or partition image back to the same device it came from, a
 _Avoid_: reflash (implies a release binary)
 
 **Rollback image**:
-The verified flash image a full restore would write if something went wrong now; for the real migration, the fresh read taken just before it.
+The verified flash image a full restore would write if something went wrong now: for the real migration, the fresh read taken just before it; after it, the operational recovery point, a fresh read of the migrated configuration accepted against the migration's final read.
 _Avoid_: backup (unqualified), the latest read (a checkpoint read is not automatically one)
 
 **Recovery session**:
