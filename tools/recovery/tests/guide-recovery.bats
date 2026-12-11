@@ -53,7 +53,7 @@ setup() {
   : >"$CALLS"
   MAC_NOW="$FAKE_MAC"
   FLASH_NOW="$BATS_TEST_TMPDIR/flash-now.bin"
-  VERIFY_JSON="{\"version\": 1, \"passed\": true, \"checks\": [], \"guest\": {\"sha256\": \"$O1_GUEST\"}, \"data_partitions\": [{\"label\": \"mcdata\", \"files\": 15}]}"
+  VERIFY_JSON="{\"version\": 1, \"passed\": true, \"checks\": [{\"name\": \"identity_matches_source\", \"passed\": true}], \"guest\": {\"sha256\": \"$O1_GUEST\"}, \"data_partitions\": [{\"label\": \"mcdata\", \"files\": 15}]}"
   VERIFY_RC=0
   COMPARE_JSON="$(CHANGED_FILE=/msgs compare_json partition:mcdata partition:otadata partition:nvs partition:spiffs)"
   COMPARE_RC=0
@@ -96,9 +96,10 @@ def opt(args, name):
     return args[args.index(name) + 1] if name in args[:-1] else None
 
 
-def emit(variable, ok, rc_variable):
+def emit(variable, ok, rc_variable, extra=None):
     ok = ok and os.environ.get(rc_variable, "0") == "0"
     report = json.loads(os.environ[variable])
+    report.update(extra or {})
     if not ok:
         report["passed"] = False
     print(json.dumps(report))
@@ -129,9 +130,10 @@ if command == ["image", "verify"]:
               and opt(args, "--identity-source-partition") == {"S": "spiffs", "L": "mcdata"}[source_tag])
     emit("VERIFY_JSON", ok, "VERIFY_RC")
 if command == ["image", "compare"]:
-    tag_a, _ = image(args[0])
-    tag_b, _ = image(args[1])
-    emit("COMPARE_JSON", tag_a is not None and tag_a == tag_b and roles_ok(tag_a, args[2:]), "COMPARE_RC")
+    tag_a, blob_a = image(args[0])
+    tag_b, blob_b = image(args[1])
+    digests = {"a": {"sha256": hashlib.sha256(blob_a).hexdigest()}, "b": {"sha256": hashlib.sha256(blob_b).hexdigest()}}
+    emit("COMPARE_JSON", tag_a is not None and tag_a == tag_b and roles_ok(tag_a, args[2:]), "COMPARE_RC", digests)
 if command == ["image", "compare-unallocated"]:
     tag_a, _ = image(args[0])
     tag_b, _ = image(args[1])
@@ -1107,10 +1109,48 @@ accept_o1() {
 forge() {
   local names
   chmod u+w "$O1" "$O1"/* 2>/dev/null
-  printf '%s\n' "$2" >"$O1/$1"
+  if [ -n "$2" ]; then printf '%s\n' "$2" >"$O1/$1"; else : >"$O1/$1"; fi
   names="$(awk '{ print $2 }' "$O1/SHA256SUMS" | tr '\n' ' ')"
   # shellcheck disable=SC2086
   (cd "$O1" && shasum -a 256 $names >SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS)
+}
+
+ZEROS="0000000000000000000000000000000000000000000000000000000000000000"
+
+# forged_record CASE: one change to O1's recorded evidence, with SHA256SUMS regenerated so the record is consistent
+# (except "changed", which leaves it stale and "duplicate"/"incomplete", which change the list itself). Each case
+# differs from a good record in one respect only, so a block that misses it is missing exactly one re-check.
+forged_record() {
+  local line
+  case "$1" in
+    coredump) forge compare.json "$(jq -c '.regions += [{"name": "partition:coredump", "equal": false}]' "$O1/compare.json")" ;;
+    passed) forge compare.json "$(jq -c '.passed = false' "$O1/compare.json")" ;;
+    region) forge compare.json "$(jq -c '.regions += [{"name": "partition:bitpir", "equal": false}]' "$O1/compare.json")" ;;
+    pair) forge compare.json "$(jq -c --arg z "$ZEROS" '.a.sha256 = $z' "$O1/compare.json")" ;;
+    unallocated) forge unallocated.json '{"version": 1, "passed": false}' ;;
+    identity) forge verify.json "$(jq -c '(.checks[] | select(.name == "identity_matches_source") | .passed) = false' "$O1/verify.json")" ;;
+    verified) forge verify.json "$(jq -c '.passed = false' "$O1/verify.json")" ;;
+    baseline) forge verify.json "$(jq -c '.guest = {}' "$O1/verify.json")" ;;
+    review) forge accounting-review.txt "$(grep -v '^DIFF partition:spiffs' "$O1/accounting-review.txt")" ;;
+    empty)
+      forge accounting.txt ""
+      forge accounting-review.txt ""
+      ;;
+    duplicate)
+      chmod u+w "$O1/SHA256SUMS"
+      line="$(grep 'compare\.json$' "$O1/SHA256SUMS")"
+      printf '%s\n' "$line" >>"$O1/SHA256SUMS"
+      ;;
+    incomplete)
+      chmod u+w "$O1/SHA256SUMS"
+      grep -v 'guest-baseline\.txt$' "$O1/SHA256SUMS" >"$O1/SHA256SUMS.new"
+      mv "$O1/SHA256SUMS.new" "$O1/SHA256SUMS"
+      ;;
+    changed)
+      chmod u+w "$O1/accounting.txt"
+      printf '%s\n' 'DIFF partition:mcdata' >"$O1/accounting.txt"
+      ;;
+  esac
 }
 
 session_unchanged() { # the session still binds P1, and nothing was archived
@@ -1351,11 +1391,11 @@ session_unchanged() { # the session still binds P1, and nothing was archived
   [ "$(grep -c 'accounting-review\.txt$' "$O1/SHA256SUMS")" = 1 ]
 }
 
-@test "O1c (stale or forged comparison record): the reports are read again, and changed evidence is refused" {
+@test "O1c (stale or forged comparison record): the reports and verify.json are read again, and changed evidence is refused" {
   setup_operational
   run_o1a
-  local case_ line
-  for case_ in coredump passed unallocated changed duplicate baseline; do
+  local case_
+  for case_ in coredump passed region pair unallocated identity verified baseline empty duplicate changed; do
     chmod -R u+w "$O1"
     rm -f "$O1/compare.json" "$O1/unallocated.json" "$O1/accounting.txt" "$O1/o1-compared.txt" "$O1/accounting-review.txt" "$O1/guest-baseline.txt"
     (cd "$O1" && shasum -a 256 flash-current.bin verify.json mac.txt >SHA256SUMS)
@@ -1364,18 +1404,15 @@ session_unchanged() { # the session still binds P1, and nothing was archived
     run_o1b
     has O1-COMPARED
     review_all "$O1"
-    case "$case_" in
-      coredump) forge compare.json "$(compare_json partition:mcdata partition:coredump)" ;;
-      passed) forge compare.json "$(compare_json partition:mcdata | sed 's/"passed": true/"passed": false/')" ;;
-      unallocated) forge unallocated.json '{"version": 1, "passed": false}' ;;
-      changed) chmod u+w "$O1/accounting.txt" && printf '%s\n' 'DIFF partition:mcdata' >"$O1/accounting.txt" && review_all "$O1" ;;
-      duplicate) chmod u+w "$O1/SHA256SUMS" && line="$(grep 'compare\.json$' "$O1/SHA256SUMS")" && printf '%s\n' "$line" >>"$O1/SHA256SUMS" ;;
-      baseline) forge verify.json '{"version": 1, "passed": true, "guest": {}, "data_partitions": [{"label": "mcdata", "files": 15}]}' ;;
-    esac
-    (cd "$O1" && [ "$case_" = changed ] || shasum -a 256 -c SHA256SUMS >/dev/null) || {
-      echo "the forged record for $case_ doesn't verify" >&2
-      return 1
-    }
+    forged_record "$case_"
+    if [ "$case_" = changed ]; then
+      review_all "$O1"
+    else
+      (cd "$O1" && shasum -a 256 -c SHA256SUMS >/dev/null) || {
+        echo "the forged record for $case_ doesn't verify" >&2
+        return 1
+      }
+    fi
     run_o1c
     lacks O1-ACCEPTED || {
       echo "accepted with a stale or forged $case_" >&2
@@ -1383,6 +1420,18 @@ session_unchanged() { # the session still binds P1, and nothing was archived
     }
     refute_exists "$O1/o1-accepted.txt"
   done
+}
+
+@test "O1c: a review half-recorded by an interrupted run is refused, and never listed twice" {
+  setup_operational
+  run_o1a
+  run_o1b
+  review_all "$O1"
+  (cd "$O1" && shasum -a 256 accounting-review.txt >>SHA256SUMS)
+  run_o1c
+  lacks O1-ACCEPTED
+  refute_exists "$O1/o1-accepted.txt"
+  [ "$(grep -c 'accounting-review\.txt$' "$O1/SHA256SUMS")" = 1 ]
 }
 
 @test "O1d: binds O1 for operational, archives P1's binding byte for byte, and prints O1-BOUND-OPERATIONAL" {
@@ -1454,26 +1503,16 @@ session_unchanged() { # the session still binds P1, and nothing was archived
   session_unchanged
 }
 
-@test "O1d (stale or forged acceptance): checksums alone don't bind; the reports and the review are read again" {
+@test "O1d (stale or forged acceptance): checksums alone don't bind; the reports, verify.json and the review are read again" {
   setup_operational
   accept_o1
-  local saved="$BATS_TEST_TMPDIR/o1-saved" case_ line
+  local saved="$BATS_TEST_TMPDIR/o1-saved" case_
   cp -Rp "$O1" "$saved"
-  for case_ in coredump passed region unallocated review incomplete duplicate changed; do
-    chmod -R u+w "$O1" && rm -rf "$O1" && cp -Rp "$saved" "$O1"
-    case "$case_" in
-      coredump) forge compare.json "$(compare_json partition:mcdata partition:coredump)" ;;
-      passed) forge compare.json "$(compare_json partition:mcdata | sed 's/"passed": true/"passed": false/')" ;;
-      region) forge compare.json "$(compare_json partition:mcdata partition:bitpir)" ;;
-      unallocated) forge unallocated.json '{"version": 1, "passed": false}' ;;
-      review) forge accounting-review.txt "$(grep -v '^DIFF partition:spiffs' "$O1/accounting-review.txt")" ;;
-      incomplete)
-        chmod u+w "$O1/SHA256SUMS"
-        grep -v 'guest-baseline\.txt$' "$O1/SHA256SUMS" >"$O1/SHA256SUMS.new" && mv "$O1/SHA256SUMS.new" "$O1/SHA256SUMS"
-        ;;
-      duplicate) chmod u+w "$O1/SHA256SUMS" && line="$(grep 'accounting-review\.txt$' "$O1/SHA256SUMS")" && printf '%s\n' "$line" >>"$O1/SHA256SUMS" ;;
-      changed) chmod u+w "$O1/accounting.txt" && printf '%s\n' 'DIFF partition:mcdata' >"$O1/accounting.txt" ;;
-    esac
+  for case_ in coredump passed region pair unallocated identity verified review empty incomplete duplicate changed; do
+    chmod -R u+w "$O1"
+    rm -rf "$O1"
+    cp -Rp "$saved" "$O1"
+    forged_record "$case_"
     run_o1d
     lacks RBIND-OK || {
       echo "bound with a stale or forged $case_" >&2
