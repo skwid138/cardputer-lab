@@ -11,10 +11,10 @@ It passes the three ADR gates: it is hard to reverse (the real identity now live
 
 ## Decision
 
-The device runs this configuration, validated once in Stage 8 ([#5](https://github.com/skwid138/cardputer-lab/issues/5), [record](../research/m5launcher-stage-8-record.md)):
+The device runs this configuration, validated once in Stage 8, on one device and on success paths only ([#5](https://github.com/skwid138/cardputer-lab/issues/5), [record](../research/m5launcher-stage-8-record.md)):
 
 1. **Stock Launcher 3.0.0** in `app0`, unmodified.
-2. **A resident MeshCore that is never deleted,** in `meshco`, with its node data in a dedicated 448 KiB SPIFFS partition, **`mcdata`**. The partition was renamed from `spiffs` with Apply Changes, is the first and lowest-offset SPIFFS partition, and is linked to no app in Launcher's registry, so no delete can erase it.
+2. **A resident MeshCore that is never deleted,** in `meshco`, with its node data in a dedicated 448 KiB SPIFFS partition, **`mcdata`**. The partition was renamed from `spiffs` with Apply Changes, is the first and lowest-offset SPIFFS partition, and is linked to no app in Launcher's registry, so deleting an app can't erase it. Partition Manager can still format or remove it; the guide's rules forbid that without a reviewed plan.
 3. **The strict label mount:** the resident is the lab's build `0.5.0-lab.1+8f9fc03b` (zbruceli v0.5.0 with fork PRs #1 and #2), which mounts only the partition labelled `mcdata` and stops without changing anything if that is missing or ambiguous. The stock release's table-order rule stays enforced by the gates and checkpoints, for any stock MeshCore.
 4. **One guest at a time, with its own `spiffs`:** Bit Pirate v1.8 today. Only guests the [firmware catalog](../ecosystem/firmware-compatibility.md) classes compatible, or compatible with conditions, at their exact assets.
 5. **Recovery by full flash image,** bound by the recovery session, never by Launcher's `/bkp`.
