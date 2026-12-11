@@ -335,20 +335,20 @@ mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 # The emergency block stopped before it created a folder or touched the device.
 refused_early() {
   [ "$status" -ne 0 ] || { echo "the block succeeded: $output" >&2; return 1; }
-  lacks ROLLBACK-SOURCE
+  lacks ROLLBACK-SOURCE || return 1
   [ "$(folders emergency-restore)" = 0 ] || { echo "a folder was created" >&2; return 1; }
-  refute_grep '^esp ' "$CALLS"
+  refute_grep '^esp ' "$CALLS" || return 1
 }
 
 # The emergency block stopped in rgate's session check: after the safety read, before rgate's device checks.
 refused_at_session() {
-  [ "$status" -ne 0 ]
-  has ROLLBACK-SOURCE
-  lacks GATE-OK
-  lacks WRITE-COMPLETED
-  refute_grep 'write-flash' "$CALLS"
-  refute_grep 'read-mac' "$CALLS"
-  grep -q '^esp read-flash' "$CALLS"
+  [ "$status" -ne 0 ] || { echo "the block succeeded: $output" >&2; return 1; }
+  has ROLLBACK-SOURCE || return 1
+  lacks GATE-OK || return 1
+  lacks WRITE-COMPLETED || return 1
+  refute_grep 'write-flash' "$CALLS" || return 1
+  refute_grep 'read-mac' "$CALLS" || return 1
+  grep -q '^esp read-flash' "$CALLS" || { echo "no safety read" >&2; return 1; }
 }
 
 # Each run gets its own folder time (unless the test sets FAKE_DATE): the blocks' mkdir deliberately has no -p, so
@@ -626,7 +626,8 @@ precheck_line() { printf '%s\n' "$1" | grep -F 'echo SESSION-MATCHES-SELECTION';
   pre="$(printf '%s\n' "$twin" | grep -nF 'echo SESSION-MATCHES-SELECTION' | cut -d: -f1)"
   mk="$(printf '%s\n' "$twin" | grep -n 'mkdir' | cut -d: -f1)"
   rd="$(printf '%s\n' "$twin" | grep -n 'esp read-flash' | cut -d: -f1)"
-  [ "$pre" -lt "$mk" ] && [ "$pre" -lt "$rd" ]
+  [ "$pre" -lt "$mk" ]
+  [ "$pre" -lt "$rd" ]
   refute_grep_text 'esp ' "$(precheck_line "$twin")"
 }
 
@@ -644,7 +645,8 @@ precheck_line() { printf '%s\n' "$1" | grep -F 'echo SESSION-MATCHES-SELECTION';
   grep -q '^esp read-mac' "$CALLS"
   [ "$(shasum -a 256 "$FLASH_NOW")" = "$before" ]
   p="$(find "$BK" -maxdepth 1 -name '*-rollback-gate-only')"
-  [ -f "$p/flash-current.bin" ] && [ -f "$p/safety-read.sha256" ]
+  [ -f "$p/flash-current.bin" ]
+  [ -f "$p/safety-read.sha256" ]
   refute_exists "$p/write-flash.log"
   [ "$(folders emergency-restore)" = 0 ]
 }
@@ -698,10 +700,10 @@ STALE_CASES="phase folder image digest device session p1 r4"
     setup_bound_o1
     stale_selection "$case_"
     run_twin "$PHASE" "$FOLDER" "$IMAGE"
-    [ "$status" -ne 0 ] && lacks SESSION-MATCHES-SELECTION && lacks ROLLBACK-SOURCE || {
+    if [ "$status" -eq 0 ] || [[ "$output" == *SESSION-MATCHES-SELECTION* ]] || [[ "$output" == *ROLLBACK-SOURCE* ]]; then
       echo "the pre-check passed a stale selection ($case_): $output" >&2
       return 1
-    }
+    fi
     [ "$(folders rollback-gate-only)" = 0 ]
     refute_grep '^esp ' "$CALLS"
   done
@@ -784,8 +786,8 @@ restored_o1() {
 
 # No RESTORE-OK and no restore-ok.txt from the last run of 7c's Launcher variant.
 no_restore_ok() {
-  lacks RESTORE-OK
-  refute_exists "$BK"/*-postrestore/restore-ok.txt
+  lacks RESTORE-OK || return 1
+  refute_exists "$BK"/*-postrestore/restore-ok.txt || return 1
 }
 
 @test "7c Launcher variant: a flash that isn't the image, or a readback that differs by one byte, withholds RESTORE-OK" {
@@ -923,10 +925,22 @@ final_folder() { find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -
     run_final
     lacks NO-NEW-COREDUMP
     case "$case_" in
-      coredump) has COMPARE-OK && has UNALLOCATED-OK ;;
-      unallocated) has COMPARE-OK && lacks UNALLOCATED-OK ;;
-      report) lacks COMPARE-OK && grep -qx 'FILES image=15 final=null' "$(final_folder)/accounting.txt" ;;
-      device) lacks COMPARE-OK && refute_grep '^esp read-flash.*restored-final' "$CALLS" ;;
+      coredump)
+        has COMPARE-OK
+        has UNALLOCATED-OK
+        ;;
+      unallocated)
+        has COMPARE-OK
+        lacks UNALLOCATED-OK
+        ;;
+      report)
+        lacks COMPARE-OK
+        grep -qx 'FILES image=15 final=null' "$(final_folder)/accounting.txt"
+        ;;
+      device)
+        lacks COMPARE-OK
+        refute_grep '^esp read-flash.*restored-final' "$CALLS"
+        ;;
       *) lacks COMPARE-OK ;;
     esac
   done
@@ -1056,8 +1070,11 @@ forge() {
 }
 
 session_unchanged() { # the session still binds P1, and nothing was archived
-  jq -e --arg d "$(realpath "$P1")" '.phase == "migration" and .backup_dir == $d' "$BK/recovery-session.json" >/dev/null
-  refute_exists "$BK/recovery-session-history"
+  jq -e --arg d "$(realpath "$P1")" '.phase == "migration" and .backup_dir == $d' "$BK/recovery-session.json" >/dev/null || {
+    echo "the session no longer binds P1 for migration" >&2
+    return 1
+  }
+  refute_exists "$BK/recovery-session-history" || return 1
 }
 
 @test "O1a: a verified read with the roles and P1's identity, no guest digest, recorded read-only" {
@@ -1143,8 +1160,15 @@ session_unchanged() { # the session still binds P1, and nothing was archived
     lacks O1-COMPARED
     refute_exists "$O1/o1-compared.txt"
     case "$case_" in
-      coredump) has UNALLOCATED-OK && lacks NO-NEW-COREDUMP && grep -q '  accounting\.txt$' "$O1/SHA256SUMS" ;;
-      unallocated) has COMPARE-OK && lacks UNALLOCATED-OK ;;
+      coredump)
+        has UNALLOCATED-OK
+        lacks NO-NEW-COREDUMP
+        grep -q '  accounting\.txt$' "$O1/SHA256SUMS"
+        ;;
+      unallocated)
+        has COMPARE-OK
+        lacks UNALLOCATED-OK
+        ;;
       *) lacks COMPARE-OK ;;
     esac
   done
