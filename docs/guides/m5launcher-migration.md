@@ -629,24 +629,27 @@ grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 - **No `GATE-OK`:** nothing was written. If `rgate` names the recovery session (another source or phase, or none), check the binding ([recovery session](#recovery-session)); don't rebind without approval.
 - The write prints nothing while it runs (attempt 2: about 23 s for 8 MiB). **Don't interrupt it or unplug the device**; wait for the summary.
 
-**7c. Post-restore verification (read-only, before booting).** Its first line names the restored source as the restore did: for Stage 7, `RB` is `P0`'s folder and `RBIMG=flash.bin`; after an [emergency rollback](#emergency-rollback-write), the folder and image name that block selected. This block is for a **standalone** source (`P0`, `P1`); a Launcher-layout source (`O1`) uses its Launcher variant below.
+**7c. Post-restore verification (read-only, before booting).** Its first line names the restored source as the restore did, and the restore's folder: for Stage 7, `RB` is `P0`'s folder, `RBIMG=flash.bin`, and `RESTORE_DIR_NAME` the folder's name (the last part of the path) that 7b printed; after an [emergency rollback](#emergency-rollback-write), the folder, image name and folder that block selected and printed. Unedited placeholders stop the block before it touches the device. This block is for a **standalone** source (`P0`, `P1`); a Launcher-layout source (`O1`) uses its Launcher variant below.
 
 ```sh
-umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && IMG="$RB/$RBIMG" &&
-[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" &&
-mkdir -m 700 "$RV" && echo "$RV" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --identity-source "$IMG" --identity-source-partition spiffs > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
+umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && EP="$BK/RESTORE_DIR_NAME" && IMG="$RB/$RBIMG" &&
+[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && (cd "$RB" && shasum -a 256 -c SHA256SUMS) &&
+grep -q '^Hash of data verified' "$EP/write-flash.log" && [ "$IMG" -ef "$(jq -r .image "$EP/session-now.json")" ] && [ "$(jq -r .image_sha256 "$EP/session-now.json")" = "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" ] &&
+RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" && mkdir -m 700 "$RV" && echo "$RV" && echo "$EP" > "$RV/restore-folder.txt" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --identity-source "$IMG" --identity-source-partition spiffs > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
 ```
 
-- *Expect:* the folder path, two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, `compare` passing, and `RESTORE-OK` (also in `$RV/restore-ok.txt`, written only when every step before it passed).
+- *Expect:* the source's `…: OK` lines, the folder path, two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, `compare` passing, and `RESTORE-OK` (also in `$RV/restore-ok.txt`, written only when every step before it passed).
+- **Before it touches the device** it ties the check to the restore that ran: the source's `SHA256SUMS` still verifies; the restore's write log shows esptool's verified write; and the image is the file the restore's recorded session bound (`session-now.json`, which `rgate` wrote in that folder), with the bound SHA-256. So the image checked is the image written, as it was then. The restore's folder is recorded in `$RV/restore-folder.txt`.
 - That establishes the **exact restoration, before anything boots:** the same device with security off, the whole flash verifying against the image, and a fresh read **byte-identical** to it (`cmp`; byte equality is the criterion, `verify-flash` compares digests). The identity file is compared with the restored image's own (`--identity-source "$IMG"`): the bound snapshot's identity in its own layout, not a fixed expectation of `P1`'s.
 - **No `RESTORE-OK`: don't boot.** Keep the device in download mode and report ([if something goes wrong](#if-something-goes-wrong)).
 
 **7c, Launcher variant (a Launcher-layout source such as `O1`; read-only, before booting).** The same first line and checks, with the layout's roles: `mcdata` is the resident holding the identity, `spiffs` the guest's LittleFS.
 
 ```sh
-umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && IMG="$RB/$RBIMG" &&
-[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" &&
-mkdir -m 700 "$RV" && echo "$RV" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --identity-source "$IMG" --identity-source-partition mcdata > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
+umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && EP="$BK/RESTORE_DIR_NAME" && IMG="$RB/$RBIMG" &&
+[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && (cd "$RB" && shasum -a 256 -c SHA256SUMS) &&
+grep -q '^Hash of data verified' "$EP/write-flash.log" && [ "$IMG" -ef "$(jq -r .image "$EP/session-now.json")" ] && [ "$(jq -r .image_sha256 "$EP/session-now.json")" = "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" ] &&
+RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" && mkdir -m 700 "$RV" && echo "$RV" && echo "$EP" > "$RV/restore-folder.txt" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --identity-source "$IMG" --identity-source-partition mcdata > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
 ```
 
 - *Expect* as for 7c. A role-less `verify` or `compare` fails on this layout ([#44](https://github.com/skwid138/cardputer-lab/issues/44)), so the standalone block can never print `RESTORE-OK` here; and the Launcher variant fails on a standalone image (no `mcdata`). Running the wrong one writes nothing: run the other.
@@ -679,7 +682,9 @@ mkdir -m 700 "$RV" && echo "$RV" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt"
 
 ```sh
 umask 077 && PORT=/dev/cu.usbmodemXXXX && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && IMG="$RB/$RBIMG" && RV="$BK/RESTORE_VERIFICATION_DIR_NAME" &&
-[ "$(cat "$RV/restore-ok.txt")" = RESTORE-OK ] && cmp -s "$IMG" "$RV/flash-current.bin" &&
+[ "$(find "$BK" -maxdepth 1 -name '*-postrestore' | sort | tail -n 1)" = "$RV" ] && [ "$(cat "$RV/restore-ok.txt")" = RESTORE-OK ] && cmp -s "$IMG" "$RV/flash-current.bin" &&
+EP="$(find "$BK" -maxdepth 1 -name '*-emergency-restore' | sort | tail -n 1)" && [ "$(cat "$RV/restore-folder.txt")" = "$EP" ] && [ "$RV/flash-current.bin" -nt "$EP/write-flash.log" ] &&
+(cd "$RB" && shasum -a 256 -c SHA256SUMS) && [ "$IMG" -ef "$(jq -r .image "$EP/session-now.json")" ] && [ "$(jq -r .image_sha256 "$EP/session-now.json")" = "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" ] &&
 RF="$BK/$(date +%Y%m%d-%H%M%S)-restored-final" && mkdir -m 700 "$RF" && echo "$RF" && echo "$RV" > "$RF/restore-verification.txt" &&
 macrec "$RF/mac.txt" && cmp -s "$RB/mac.txt" "$RF/mac.txt" && security_ok "$RF/security.txt" && esp read-flash 0 ALL "$RF/flash-current.bin" && esp verify-flash 0x0 "$RF/flash-current.bin" &&
 cardlab image verify "$RF/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --identity-source "$IMG" --identity-source-partition mcdata > "$RF/verify.json" &&
@@ -694,8 +699,12 @@ cardlab image compare-unallocated "$IMG" "$RF/flash-current.bin" > "$RF/unalloca
 jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$RF/compare.json" > /dev/null && echo NO-NEW-COREDUMP
 ```
 
-- *Expect:* the folder path, `PASS identity_matches_source`, `PASS b_boots_expected_app`, the `DIFF`, `FILE` and `FILES` lines, `COMPARE-OK`, `UNALLOCATED-OK` and `NO-NEW-COREDUMP`.
-- **It starts only from a passed 7c:** the Launcher variant's `restore-ok.txt` must hold `RESTORE-OK`, and that read must still be byte-identical to the image. Otherwise it stops before the device is touched.
+- **Replace** `PORT`, `RB` and `RBIMG` as for the restore, and `RESTORE_VERIFICATION_DIR_NAME` with the folder's name (the last part of the path) that 7c's Launcher variant printed.
+- *Expect:* the source's `…: OK` lines, the folder path, `PASS identity_matches_source`, `PASS b_boots_expected_app`, the `DIFF`, `FILE` and `FILES` lines, `COMPARE-OK`, `UNALLOCATED-OK` and `NO-NEW-COREDUMP`.
+- **It starts only from the current restore's passed 7c,** and otherwise stops before the device is touched:
+  - the folder named is the newest `…-postrestore` folder, its `restore-ok.txt` holds `RESTORE-OK`, and its read is still byte-identical to the image;
+  - the restore it recorded is the newest `…-emergency-restore` folder, and 7c's read is newer than that restore's write log, so a later restore without its own 7c can't borrow an earlier one's record;
+  - the source's `SHA256SUMS` still verifies, and the image is the file that restore's session bound, with the bound SHA-256.
 - **What may change after boot:** `mcdata` (messages, contacts from adverts and their `/bl/…` blobs, settings changed during the checklist), `otadata` (the launches) and NVS (Launcher's bookkeeping, bond records, PHY calibration). The bootloader, the table, every app slot and the identity file must be identical to the image, the boot selection MeshCore's, and every unallocated byte unchanged. **The guest's `spiffs` is not in the allow-list:** it only launched to its first screen. A `coredump` change is recorded, then stops the chain before `NO-NEW-COREDUMP` (*Abnormal behaviour and the `coredump` region*, before 8a).
 - The reports are generated, printed and recorded in the chain, as in 8j (RT.51): a report that can't be generated stops it before `COMPARE-OK`, and the evidence is recorded read-only in `$RF/SHA256SUMS` once `COMPARE-OK` and `UNALLOCATED-OK` passed.
 - **Then account for every line** (the agent), as in 8j, into `$RF/accounting-review.txt` (the same line, `: `, its explanation). Then record it:
@@ -703,14 +712,14 @@ jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredum
   ```sh
   umask 077 && RF="$BK/RESTORED_FINAL_DIR_NAME" &&
   grep -q '  verify\.json$' "$RF/SHA256SUMS" && grep -q '  accounting\.txt$' "$RF/SHA256SUMS" && (cd "$RF" && shasum -a 256 -c SHA256SUMS) &&
-  jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$RF/compare.json" > /dev/null &&
+  jq -e '.passed == true and ([.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs"] == [])' "$RF/compare.json" > /dev/null && jq -e '.passed == true' "$RF/unallocated.json" > /dev/null &&
   python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$RF/accounting.txt" "$RF/accounting-review.txt" &&
   (cd "$RF" && shasum -a 256 accounting-review.txt >> SHA256SUMS) && chmod 400 "$RF/accounting-review.txt" "$RF/SHA256SUMS" &&
   echo RESTORED-STATE-OK | tee "$RF/restored-state-ok.txt"
   ```
 
   - **Replace `RESTORED_FINAL_DIR_NAME`** with the folder the comparison printed. *Expect:* `…: OK` lines, then `RESTORED-STATE-OK` (also in `$RF/restored-state-ok.txt`).
-  - It refuses, and records nothing, when the comparison didn't record its evidence (`accounting.txt` is listed only after `COMPARE-OK` and `UNALLOCATED-OK`), the evidence changed since, `coredump` changed, or a line has no explanation (`UNEXPLAINED …`).
+  - It refuses, and records nothing, when the comparison didn't record its evidence (`accounting.txt` is listed only after `COMPARE-OK` and `UNALLOCATED-OK`), the evidence changed since, or a line has no explanation (`UNEXPLAINED …`). Like O1c, it reads the reports again: the comparison passed with changes only in `mcdata`, `otadata` and NVS (so no `coredump` change), and the unallocated comparison passed.
 - **The rollback to a Launcher-layout source is complete only when all three passed:** 7c's `RESTORE-OK` (the exact restoration), 7d's checks on the device (the owner's observations) and `RESTORED-STATE-OK` (the runtime changes, each explained). Anything else: stop and report.
 
 ### Emergency rollback (WRITE)

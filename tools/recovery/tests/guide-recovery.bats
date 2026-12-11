@@ -344,6 +344,14 @@ setup_bound_o1() {
   export O1
 }
 
+# A fresh, empty BK for the next case of a loop.
+fresh_bk() {
+  chmod -R u+w "${BK:?}"
+  rm -rf "${BK:?}"
+  mkdir -m 700 "$BK"
+  : >"$CALLS"
+}
+
 # --- assertions ---
 
 # Fails the test when FILE has a line matching PATTERN (bats ignores a bare "! command").
@@ -686,7 +694,7 @@ precheck_line() { printf '%s\n' "$1" | grep -F 'echo SESSION-MATCHES-SELECTION';
   before="$(shasum -a 256 "$FLASH_NOW")"
   run_twin operational "$O1" flash-current.bin
   [ "$status" -eq 0 ]
-  [[ "$output" == SESSION-MATCHES-SELECTION$'\n'"$BK"/*-rollback-gate-only$'\n'"ROLLBACK-SOURCE $O1 IMAGE flash-current.bin PHASE operational"* ]]
+  [[ "$output" == SESSION-MATCHES-SELECTION$'\n'"${BK:?}"/*-rollback-gate-only$'\n'"ROLLBACK-SOURCE $O1 IMAGE flash-current.bin PHASE operational"* ]]
   has "bound for phase operational (launcher layout)"
   has GATE-OK
   lacks WRITE-COMPLETED
@@ -741,9 +749,7 @@ STALE_CASES="phase folder image digest device session p1 r4"
 @test "gate-only twin: a stale selection is refused offline, before any folder or device access" {
   local case_
   for case_ in $STALE_CASES; do
-    rm -rf "$BK"
-    mkdir -m 700 "$BK"
-    : >"$CALLS"
+    fresh_bk
     setup_p1
     setup_r4
     setup_bound_o1
@@ -762,9 +768,7 @@ STALE_CASES="phase folder image digest device session p1 r4"
   local case_ twin
   twin="$(block_text "$TWIN" | grep -vF 'echo SESSION-MATCHES-SELECTION')"
   for case_ in $STALE_CASES; do
-    rm -rf "$BK"
-    mkdir -m 700 "$BK"
-    : >"$CALLS"
+    fresh_bk
     setup_p1
     setup_r4
     setup_bound_o1
@@ -779,25 +783,55 @@ STALE_CASES="phase folder image digest device session p1 r4"
 
 # --- 7c: the exact restoration before boot ---
 
-run_restore_launcher() { # FOLDER IMAGE
-  run_block "$RESTORE_LAUNCHER" "SELECT_SOURCE_FOLDER=$1" "SELECT_IMAGE_NAME=$2"
+# restored launcher|standalone: an emergency rollback to O1 (7c's Launcher variant) or to P1 (7c), run by the guide's
+# own block. Sets SRC, NAME, MARK (7c's block) and EP (the restore's folder, its write log dated back to 2020 so a
+# later read is newer than it); the device then holds the restored image.
+restored() {
+  local phase
+  if [ "$1" = launcher ]; then
+    setup_bound_o1
+    SRC="$O1" NAME=flash-current.bin MARK="$RESTORE_LAUNCHER" phase=operational
+  else
+    setup_p1
+    bind migration "$P1" "$P1/flash.bin" standalone
+    make_image "$FLASH_NOW" L 9
+    SRC="$P1" NAME=flash.bin MARK="$RESTORE_STANDALONE" phase=migration
+  fi
+  FAKE_DATE=20261211-133000 run_emergency "$phase" "$SRC" "$NAME"
+  has WRITE-COMPLETED
+  EP="$BK/20261211-133000-emergency-restore"
+  touch -t 202001010000 "$EP/write-flash.log"
+  : >"$CALLS"
+  export SRC NAME MARK EP
 }
 
-# The device as an emergency rollback to O1 leaves it.
-restored_o1() {
-  setup_bound_o1
-  /bin/cp "$O1/flash-current.bin" "$FLASH_NOW"
-  chmod 600 "$FLASH_NOW"
+run_restore() { # [FOLDER IMAGE RESTORE_FOLDER]
+  run_block "$MARK" "SELECT_SOURCE_FOLDER=${1:-$SRC}" "SELECT_IMAGE_NAME=${2:-$NAME}" \
+    RESTORE_DIR_NAME="$(basename "${3:-$EP}")"
+}
+
+# The other of the two image names (a byte-identical copy under it is "another file" for -ef).
+other_name() { if [ "$1" = flash.bin ]; then echo flash-current.bin; else echo flash.bin; fi; }
+
+# Regenerates DIR's SHA256SUMS over the names it lists (and EXTRA names).
+resum() {
+  local dir="$1" names
+  shift
+  chmod u+w "$dir" "$dir/SHA256SUMS"
+  names="$(awk '{ print $2 }' "$dir/SHA256SUMS" | tr '\n' ' ') $*"
+  # shellcheck disable=SC2086
+  (cd "$dir" && shasum -a 256 $names >SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS)
 }
 
 @test "7c Launcher variant: RESTORE-OK after a byte-identical readback, with the roles and O1's own identity" {
   setup_p1
-  restored_o1
-  FAKE_DATE=20261211-140000 run_restore_launcher "$O1" flash-current.bin
+  restored launcher
+  FAKE_DATE=20261211-140000 run_restore
   [ "$status" -eq 0 ]
   has RESTORE-OK
   local rv="$BK/20261211-140000-postrestore"
   [ "$(cat "$rv/restore-ok.txt")" = RESTORE-OK ]
+  [ "$(cat "$rv/restore-folder.txt")" = "$EP" ]
   cmp -s "$O1/flash-current.bin" "$rv/flash-current.bin"
   grep -q "^cardlab image verify $rv/flash-current.bin $LAUNCHER_ROLES --identity-source $O1/flash-current.bin --identity-source-partition mcdata$" "$CALLS"
   grep -q "^cardlab image compare $O1/flash-current.bin $rv/flash-current.bin $LAUNCHER_ROLES$" "$CALLS"
@@ -806,102 +840,135 @@ restored_o1() {
 }
 
 @test "7c standalone: RESTORE-OK for P1 with no roles and P1's own identity" {
-  setup_p1
-  bind migration "$P1" "$P1/flash.bin" standalone
-  /bin/cp "$P1/flash.bin" "$FLASH_NOW"
-  chmod 600 "$FLASH_NOW"
-  FAKE_DATE=20261211-140000 run_block "$RESTORE_STANDALONE" "SELECT_SOURCE_FOLDER=$P1" SELECT_IMAGE_NAME=flash.bin
+  restored standalone
+  FAKE_DATE=20261211-140000 run_restore
   [ "$status" -eq 0 ]
   has RESTORE-OK
   local rv="$BK/20261211-140000-postrestore"
   [ "$(cat "$rv/restore-ok.txt")" = RESTORE-OK ]
+  [ "$(cat "$rv/restore-folder.txt")" = "$EP" ]
   grep -q "^cardlab image verify $rv/flash-current.bin --identity-source $P1/flash.bin --identity-source-partition spiffs$" "$CALLS"
   grep -q "^cardlab image compare $P1/flash.bin $rv/flash-current.bin$" "$CALLS"
 }
 
-@test "7c standalone: a readback that differs by one byte withholds RESTORE-OK, even when verify-flash passes" {
-  setup_p1
-  bind migration "$P1" "$P1/flash.bin" standalone
-  /bin/cp "$P1/flash.bin" "$FLASH_NOW"
-  chmod 600 "$FLASH_NOW"
-  poke "$FLASH_NOW" 0x200 0x00
-  VERIFY_FLASH_LIES=1
-  export VERIFY_FLASH_LIES
-  run_block "$RESTORE_STANDALONE" "SELECT_SOURCE_FOLDER=$P1" SELECT_IMAGE_NAME=flash.bin
-  lacks RESTORE-OK
-  refute_exists "$BK"/*-postrestore/restore-ok.txt
-  refute_grep '^cardlab' "$CALLS"
-}
-
-# No RESTORE-OK and no restore-ok.txt from the last run of 7c's Launcher variant.
+# No RESTORE-OK and no restore-ok.txt from the last run of 7c.
 no_restore_ok() {
   lacks RESTORE-OK || return 1
-  refute_exists "$BK"/*-postrestore/restore-ok.txt || return 1
+  refute_exists "${BK:?}"/*-postrestore/restore-ok.txt || return 1
 }
 
-@test "7c Launcher variant: a flash that isn't the image, or a readback that differs by one byte, withholds RESTORE-OK" {
-  restored_o1
-  poke "$FLASH_NOW" 0x200 0x00
-  run_restore_launcher "$O1" flash-current.bin
-  no_restore_ok
-  rm -rf "$BK"/*-postrestore
-  : >"$CALLS"
-  VERIFY_FLASH_LIES=1
-  export VERIFY_FLASH_LIES
-  run_restore_launcher "$O1" flash-current.bin
-  no_restore_ok
-  grep -q "^esp read-flash" "$CALLS"
-  refute_grep '^cardlab' "$CALLS"
-}
-
-@test "7c Launcher variant: a failed role-aware verify or compare, another device or enabled security withholds RESTORE-OK" {
-  restored_o1
-  local failure
-  for failure in verify compare mac security; do
-    rm -rf "$BK"/*-postrestore
-    VERIFY_RC=0 COMPARE_RC=0 MAC_NOW="$FAKE_MAC" SECURE_BOOT=Disabled
-    case "$failure" in
-      verify) VERIFY_RC=1 ;;
-      compare) COMPARE_RC=1 ;;
-      mac) MAC_NOW="$OTHER_MAC" ;;
-      security) SECURE_BOOT=Enabled ;;
-    esac
-    export VERIFY_RC COMPARE_RC MAC_NOW SECURE_BOOT
-    run_restore_launcher "$O1" flash-current.bin
-    no_restore_ok || {
-      echo "RESTORE-OK despite a failed $failure" >&2
-      return 1
-    }
+@test "7c (both variants): a flash or a readback that isn't the image withholds RESTORE-OK" {
+  local variant fault
+  for variant in launcher standalone; do
+    for fault in flash lying-verify stale-read read-fails; do
+      fresh_bk
+      restored "$variant"
+      VERIFY_FLASH_LIES="" READ_FROM="" READ_FAIL=""
+      case "$fault" in
+        flash) poke "$FLASH_NOW" 0x200 0x00 ;;
+        lying-verify)
+          poke "$FLASH_NOW" 0x200 0x00
+          VERIFY_FLASH_LIES=1
+          ;;
+        stale-read)
+          cp "$SRC/$NAME" "$BATS_TEST_TMPDIR/stale.bin"
+          READ_FROM="$BATS_TEST_TMPDIR/stale.bin"
+          poke "$FLASH_NOW" 0x200 0x00
+          ;;
+        read-fails) READ_FAIL=1 ;;
+      esac
+      export VERIFY_FLASH_LIES READ_FROM READ_FAIL
+      run_restore
+      no_restore_ok || {
+        echo "RESTORE-OK with $fault ($variant)" >&2
+        return 1
+      }
+      VERIFY_FLASH_LIES="" READ_FROM="" READ_FAIL=""
+      export VERIFY_FLASH_LIES READ_FROM READ_FAIL
+    done
   done
 }
 
-@test "7c (both variants): unedited placeholders, a missing image or a missing MAC record stop before the device" {
-  restored_o1
-  run_block "$RESTORE_LAUNCHER"
-  [ "$status" -ne 0 ]
-  run_block "$RESTORE_STANDALONE"
-  [ "$status" -ne 0 ]
-  run_restore_launcher "$O1" flash.bin
-  [ "$status" -ne 0 ]
-  mv "$O1/mac.txt" "$O1/mac.txt.away"
-  run_restore_launcher "$O1" flash-current.bin
-  [ "$status" -ne 0 ]
-  refute_grep '^esp ' "$CALLS"
-  [ "$(folders postrestore)" = 0 ]
+@test "7c (both variants): a failed role-aware verify or compare, another device or enabled security withholds RESTORE-OK" {
+  local variant failure
+  for variant in launcher standalone; do
+    for failure in verify compare mac security; do
+      fresh_bk
+      VERIFY_RC=0 COMPARE_RC=0 MAC_NOW="$FAKE_MAC" SECURE_BOOT=Disabled
+      export VERIFY_RC COMPARE_RC MAC_NOW SECURE_BOOT
+      restored "$variant"
+      case "$failure" in
+        verify) VERIFY_RC=1 ;;
+        compare) COMPARE_RC=1 ;;
+        mac) MAC_NOW="$OTHER_MAC" ;;
+        security) SECURE_BOOT=Enabled ;;
+      esac
+      export VERIFY_RC COMPARE_RC MAC_NOW SECURE_BOOT
+      run_restore
+      no_restore_ok || {
+        echo "RESTORE-OK despite a failed $failure ($variant)" >&2
+        return 1
+      }
+    done
+  done
+}
+
+@test "7c (both variants): before the device, it needs the source's SHA256SUMS, the restore's verified write and its bound image" {
+  local variant case_ other
+  for variant in launcher standalone; do
+    for case_ in placeholders missing-image missing-mac sums unverified-write no-restore other-file changed-image; do
+      fresh_bk
+      restored "$variant"
+      other="$(other_name "$NAME")"
+      case "$case_" in
+        placeholders) run_block "$MARK" ;;
+        missing-image) run_restore "$SRC" "$other" ;;
+        missing-mac)
+          mv "$SRC/mac.txt" "$SRC/mac.txt.away"
+          run_restore
+          ;;
+        sums)
+          chmod u+w "$SRC/SHA256SUMS"
+          sed -i.bak "1s/^[0-9a-f]\{8\}/00000000/" "$SRC/SHA256SUMS"
+          run_restore
+          ;;
+        unverified-write)
+          printf '%s\n' 'A fatal error occurred (synthetic)' >"$EP/write-flash.log"
+          run_restore
+          ;;
+        no-restore) run_restore "$SRC" "$NAME" "$BK/20261211-000000-emergency-restore" ;;
+        other-file)
+          /bin/cp "$SRC/$NAME" "$SRC/$other"
+          resum "$SRC" "$other"
+          run_restore "$SRC" "$other"
+          ;;
+        changed-image)
+          chmod u+w "$SRC/$NAME"
+          poke "$SRC/$NAME" 0x100 0x00
+          resum "$SRC"
+          run_restore
+          ;;
+      esac
+      if [ "$status" -eq 0 ] || [ "$(folders postrestore)" != 0 ] || grep -q '^esp ' "$CALLS"; then
+        echo "7c ($variant) went on with $case_: $output" >&2
+        return 1
+      fi
+    done
+  done
 }
 
 # --- 7e, Launcher variant: the runtime changes after boot, accounted ---
 
-# A passed 7c Launcher variant (RV), then the device after 7d's boots: allowed runtime changes. Sets RV.
+# A passed 7c Launcher variant (RV, at 14:00), then the device after 7d's boots: allowed runtime changes. Sets RV.
 booted_after_restore() {
-  restored_o1
-  FAKE_DATE=20261211-140000 run_restore_launcher "$O1" flash-current.bin
+  restored launcher
+  FAKE_DATE=20261211-140000 run_restore
   has RESTORE-OK
   RV="$BK/20261211-140000-postrestore"
   poke "$FLASH_NOW" 0x300000 0x00
   COMPARE_JSON="$(CHANGED_FILE=/msgs compare_json partition:mcdata partition:otadata partition:nvs)"
   VERIFY_JSON="{\"version\": 1, \"passed\": true, \"checks\": [], \"data_partitions\": [{\"label\": \"mcdata\", \"files\": 16}]}"
-  export COMPARE_JSON VERIFY_JSON
+  export COMPARE_JSON VERIFY_JSON RV
   : >"$CALLS"
 }
 
@@ -911,6 +978,11 @@ run_final() { # [FOLDER IMAGE]
 }
 
 final_folder() { find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -n 1; }
+
+forget_final() {
+  chmod -R u+w "${BK:?}"/*-restored-final 2>/dev/null || true
+  rm -rf "${BK:?}"/*-restored-final
+}
 
 @test "7e Launcher variant: allowed runtime changes are reported, recorded and pass up to NO-NEW-COREDUMP" {
   booted_after_restore
@@ -931,6 +1003,12 @@ final_folder() { find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -
   grep -q "^cardlab image compare-unallocated $O1/flash-current.bin $rf/flash-current.bin$" "$CALLS"
 }
 
+# The final read started nothing: no folder, no device access.
+no_final_read() {
+  [ "$(folders restored-final)" = 0 ] || { echo "a final read started" >&2; return 1; }
+  refute_grep '^esp ' "$CALLS" || return 1
+}
+
 @test "7e Launcher variant: it starts only from 7c's passed record for this image" {
   booted_after_restore
   local bad
@@ -939,28 +1017,80 @@ final_folder() { find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -
     printf '%s\n' "$bad" >"$RV/restore-ok.txt"
     run_final
     lacks COMPARE-OK
-    [ "$(folders restored-final)" = 0 ] || {
+    no_final_read || {
       echo "a final read started with a record holding '$bad'" >&2
       return 1
     }
   done
   rm "$RV/restore-ok.txt"
   run_final
-  [ "$(folders restored-final)" = 0 ]
+  no_final_read
   printf '%s\n' RESTORE-OK >"$RV/restore-ok.txt"
   setup_p1
   run_final "$P1" flash.bin
-  [ "$(folders restored-final)" = 0 ]
-  refute_grep '^esp ' "$CALLS"
+  no_final_read
 }
 
-@test "7e Launcher variant: a guest or code change, a crash dump or an unallocated change is a finding" {
+@test "7e Launcher variant: only the newest 7c, of the newest restore, read after that restore's write" {
+  local case_
+  for case_ in newer-7c later-restore read-before-write other-restore; do
+    fresh_bk
+    booted_after_restore
+    case "$case_" in
+      newer-7c) mkdir -m 700 "$BK/20261211-140500-postrestore" ;;
+      later-restore)
+        FAKE_DATE=20261211-141000 run_emergency operational "$O1" flash-current.bin
+        has WRITE-COMPLETED
+        : >"$CALLS"
+        ;;
+      read-before-write) touch -t 201901010000 "$RV/flash-current.bin" ;;
+      other-restore)
+        mkdir -m 700 "$BK/20261211-120000-emergency-restore"
+        printf '%s\n' "$BK/20261211-120000-emergency-restore" >"$RV/restore-folder.txt"
+        ;;
+    esac
+    run_final
+    lacks COMPARE-OK
+    no_final_read || {
+      echo "a final read started with $case_" >&2
+      return 1
+    }
+  done
+}
+
+@test "7e Launcher variant: it needs the source's SHA256SUMS and the image the restore bound" {
+  local case_
+  for case_ in sums other-file; do
+    fresh_bk
+    booted_after_restore
+    case "$case_" in
+      sums)
+        chmod u+w "$O1/SHA256SUMS"
+        sed -i.bak "1s/^[0-9a-f]\{8\}/00000000/" "$O1/SHA256SUMS"
+        run_final
+        ;;
+      other-file)
+        /bin/cp "$O1/flash-current.bin" "$O1/flash.bin"
+        resum "$O1" flash.bin
+        run_final "$O1" flash.bin
+        ;;
+    esac
+    lacks COMPARE-OK
+    no_final_read || {
+      echo "a final read started with $case_" >&2
+      return 1
+    }
+  done
+}
+
+@test "7e Launcher variant: a guest or code change, a crash dump, an unallocated change or a failed read or check is a finding" {
   booted_after_restore
   local case_
-  for case_ in guest code coredump unallocated report device; do
-    rm -rf "$BK"/*-restored-final
+  for case_ in guest code coredump unallocated report device security verify corrupt-read; do
+    forget_final
     : >"$CALLS"
-    COMPARE_JSON="$(CHANGED_FILE=/msgs compare_json partition:mcdata partition:otadata partition:nvs)" COMPARE_RC=0 UNALLOC_RC=0 MAC_NOW="$FAKE_MAC"
+    COMPARE_JSON="$(CHANGED_FILE=/msgs compare_json partition:mcdata partition:otadata partition:nvs)" COMPARE_RC=0 UNALLOC_RC=0
+    MAC_NOW="$FAKE_MAC" SECURE_BOOT=Disabled VERIFY_RC=0 READ_CORRUPT=""
     VERIFY_JSON="{\"version\": 1, \"passed\": true, \"checks\": [], \"data_partitions\": [{\"label\": \"mcdata\", \"files\": 16}]}"
     case "$case_" in
       guest) COMPARE_JSON="$(compare_json partition:mcdata partition:spiffs)" ;;
@@ -969,8 +1099,11 @@ final_folder() { find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -
       unallocated) UNALLOC_RC=1 ;;
       report) VERIFY_JSON='{"version": 1, "passed": true, "checks": [], "data_partitions": [{"label": "mcdata"}]}' ;;
       device) MAC_NOW="$OTHER_MAC" ;;
+      security) SECURE_BOOT=Enabled ;;
+      verify) VERIFY_RC=1 ;;
+      corrupt-read) READ_CORRUPT=1 ;;
     esac
-    export COMPARE_JSON COMPARE_RC UNALLOC_RC VERIFY_JSON MAC_NOW
+    export COMPARE_JSON COMPARE_RC UNALLOC_RC VERIFY_JSON MAC_NOW SECURE_BOOT VERIFY_RC READ_CORRUPT
     run_final
     lacks NO-NEW-COREDUMP
     case "$case_" in
@@ -986,9 +1119,13 @@ final_folder() { find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -
         lacks COMPARE-OK
         grep -qx 'FILES image=15 final=null' "$(final_folder)/accounting.txt"
         ;;
-      device)
+      device | security)
         lacks COMPARE-OK
         refute_grep '^esp read-flash.*restored-final' "$CALLS"
+        ;;
+      corrupt-read)
+        lacks COMPARE-OK
+        refute_grep '^cardlab' "$CALLS"
         ;;
       *) lacks COMPARE-OK ;;
     esac
@@ -1031,19 +1168,47 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
   lacks NO-NEW-COREDUMP
   local rf
   rf="$(final_folder)"
-  sed 's/$/: explained (synthetic)/' "$rf/accounting.txt" >"$rf/accounting-review.txt"
+  review_all "$rf"
   run_final_review "$rf"
   lacks RESTORED-STATE-OK
-  rm -rf "$BK"/*-restored-final
+  forget_final
   COMPARE_JSON="$(compare_json partition:mcdata partition:spiffs)"
   export COMPARE_JSON
   run_final
   lacks COMPARE-OK
   rf="$(final_folder)"
-  sed 's/$/: explained (synthetic)/' "$rf/accounting.txt" >"$rf/accounting-review.txt"
+  review_all "$rf"
   run_final_review "$rf"
   lacks RESTORED-STATE-OK
   refute_exists "$rf/restored-state-ok.txt"
+}
+
+@test "7e review (forged but consistent record): the reports are read again" {
+  local case_ rf
+  for case_ in passed region unallocated empty; do
+    fresh_bk
+    booted_after_restore
+    run_final
+    has NO-NEW-COREDUMP
+    rf="$(final_folder)"
+    review_all "$rf"
+    chmod u+w "$rf"/*
+    case "$case_" in
+      passed) jq -c '.passed = false' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
+      region) jq -c '.regions += [{"name": "partition:bitpir", "equal": false}]' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
+      unallocated) printf '%s\n' '{"version": 1, "passed": false}' >"$rf/unallocated.json" ;;
+      empty)
+        : >"$rf/accounting.txt"
+        : >"$rf/accounting-review.txt"
+        ;;
+    esac
+    resum "$rf"
+    run_final_review "$rf"
+    lacks RESTORED-STATE-OK || {
+      echo "recorded a success with a forged $case_" >&2
+      return 1
+    }
+  done
 }
 
 @test "7e review: a record that doesn't list verify.json or accounting.txt records no success" {
@@ -1513,7 +1678,7 @@ session_unchanged() { # the session still binds P1, and nothing was archived
   cp -Rp "$O1" "$saved"
   for case_ in coredump passed region pair unallocated identity verified review empty incomplete duplicate changed; do
     chmod -R u+w "$O1"
-    rm -rf "$O1"
+    rm -rf "${O1:?}"
     cp -Rp "$saved" "$O1"
     forged_record "$case_"
     run_o1d
@@ -1624,7 +1789,7 @@ $text"
   for fault in wrong-context other-device dropped other-image; do
     rm -f "$O1/flash-hardlink.bin"
     bind migration "$P1" "$P1/flash.bin" standalone
-    rm -rf "$BK/recovery-session-history" "$BK"/*-o1-bind-operational
+    rm -rf "${BK:?}/recovery-session-history" "${BK:?}"/*-o1-bind-operational
     run_text "functions -c rbind real_rbind
 rbind() { real_rbind \"\$@\" || return; ${faults[$fault]}; }
 FAKE_DATE=20261211-130000
