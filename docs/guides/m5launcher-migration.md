@@ -752,7 +752,27 @@ grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
   `RPHASE`, `RB` and `RBIMG` are set on the block's own first line, so they never inherit values left in the shell by an earlier step.
 - **Fails closed before any write:** a source, image or phase other than the bound one (for example `P1` with `RPHASE=migration` while `O1` is bound for `operational`, `R4`'s folder, or `flash.bin` named where the session binds `flash-current.bin`), an image whose SHA-256 differs from the bound one, or a missing or invalid session, stops `rgate` before its device checks. The safety read already taken is kept as evidence. Then its usual checks against the selected source ([Stage 1](#stage-1-install-launcher-write)): this device, security off, a complete safety read that matches the flash, and an image that verifies with the session's layout context.
 - **Checkpoint folders** (`C`, `F`, `R1`–`R4`, `R6`) hold `flash-current.bin`, and the block now accepts that name, but `rgate` accepts a folder only when the session binds it, with its layout context. This guide binds one Launcher-layout read, `O1`, after it has been validated and accepted ([operational recovery point](#operational-recovery-point-o1)); `R4` and the other checkpoints stay unbound.
-- **Gate-only twin.** The agent runs it first, read-only: the block with `rgate`'s trailing ` &&` and the three lines after it removed, so it ends at `rgate`. It writes nothing; its folder keeps the safety read and `rgate`'s records, with no `write-flash.log`. It's also the hardware check of a new binding (`O1`'s, below).
+- **Gate-only twin (read-only).** The agent runs it first, with the same first line, and it is also the hardware check of a new binding (`O1`'s, below). It is the block above up to `rgate`, with no write, plus one **offline pre-check** before any folder or device access: the typed phase, folder, image and device must be the ones the session binds, compared read-only with `jq`, with the image's SHA-256 equal to the bound one. A stale selection then stops with nothing created and the device untouched, so the agent can run it even before the device is connected. `rgate`'s own checks stay authoritative; the pre-check only makes the refusal earlier. The emergency block itself keeps its order: its session check is `rgate`'s, after the safety read.
+
+  ```sh
+  umask 077 && RPHASE=SELECT_PHASE && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME &&
+  { [ "$RPHASE" = rehearsal ] || [ "$RPHASE" = migration ] || [ "$RPHASE" = operational ]; } &&
+  { [ "$RBIMG" = flash.bin ] || [ "$RBIMG" = flash-current.bin ]; } &&
+  [ "${RB#/}" != "$RB" ] && [ -f "$RB/$RBIMG" ] && [ -s "$RB/mac.txt" ] && [ -f "$RB/SHA256SUMS" ] &&
+  python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$RB/SHA256SUMS" "$RBIMG" &&
+  SESSION="$BK/recovery-session.json" && [ "$(jq -r .phase "$SESSION")" = "$RPHASE" ] && [ "$RB" -ef "$(jq -r .backup_dir "$SESSION")" ] && [ "$RB/$RBIMG" -ef "$(jq -r .image "$SESSION")" ] && [ "$(jq -r .image_sha256 "$SESSION")" = "$(shasum -a 256 < "$RB/$RBIMG" | cut -d ' ' -f 1)" ] && [ "$(jq -r .device_mac "$SESSION")" = "$(cat "$RB/mac.txt")" ] && echo SESSION-MATCHES-SELECTION &&
+  B="$RB" && IMG="$B/$RBIMG" &&
+  P="$BK/$(date +%Y%m%d-%H%M%S)-rollback-gate-only" && mkdir -m 700 "$P" && echo "$P" &&
+  echo "$B" > "$P/rollback-source.txt" && echo "$RPHASE" > "$P/rollback-phase.txt" && echo "$RBIMG" > "$P/rollback-image.txt" &&
+  echo "ROLLBACK-SOURCE $B IMAGE $RBIMG PHASE $RPHASE" &&
+  (cd "$B" && shasum -a 256 -c SHA256SUMS) > "$P/rollback-sha256sums-check.txt" 2>&1 &&
+  esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
+  rgate
+  ```
+
+  - *Expect:* `SESSION-MATCHES-SELECTION`, the folder path (`…-rollback-gate-only`), `ROLLBACK-SOURCE …`, `rgate: rollback image …, bound for phase …` and `GATE-OK`. It writes nothing; its folder keeps the safety read and `rgate`'s records, with no `write-flash.log`.
+  - **No `SESSION-MATCHES-SELECTION`:** the typed selection isn't the bound one (or there is no session). No folder was created and nothing touched the device. Compare with the binding (read-only, [recovery session](#recovery-session)) and fix the typed values; never rebind to make it pass.
+  - The pre-check compares folders and images by file identity (`-ef`), as `rgate` does, and reads the session only to compare it with the typed values, never to supply them.
 - **Then, before anything boots,** 7c with the same `RB` and `RBIMG` (its Launcher variant for a Launcher-layout source such as `O1`), then 7d's boot checks and 7e's final read (their Launcher variants likewise). The rollback has succeeded only when 7c prints `RESTORE-OK` ([below](#if-something-goes-wrong)); for a Launcher-layout source it is complete only with 7e's `RESTORED-STATE-OK` as well.
 
 ## Real migration
@@ -1441,9 +1461,10 @@ python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); 
   - **`rbind` failed after moving `P1`'s binding** ("cannot put the new session in place; no session is bound now"), or a post-check failed: there may be **no active session**, so every gate refuses and nothing can be written (it fails closed). The last line names the exact history file that holds `P1`'s binding, byte-identical to `$W/session-before.json`. Show the session (read-only; the `jq` line in [recovery session](#recovery-session) fails if there is none) and report that file.
 
 **O1e. Gate-only hardware validation (the agent, read-only, its own approval, after the binding).** Download mode, Cap removed. Run the [emergency rollback](#emergency-rollback-write)'s gate-only twin with `RPHASE=operational`, `RB` = `O1`'s folder and `RBIMG=flash-current.bin`.
-- *Expect:* the folder path, `ROLLBACK-SOURCE … IMAGE flash-current.bin PHASE operational`, `rgate: rollback image …/flash-current.bin, bound for phase operational (launcher layout)` and `GATE-OK`. Nothing is written.
+- *Expect:* `SESSION-MATCHES-SELECTION`, the folder path, `ROLLBACK-SOURCE … IMAGE flash-current.bin PHASE operational`, `rgate: rollback image …/flash-current.bin, bound for phase operational (launcher layout)` and `GATE-OK`. Nothing is written.
 - That shows on the real device: the session binds `O1` for this device and phase; the MAC; security off; a safety read that matches the flash; `O1` verifying with its Launcher context; and the session and image unchanged at the end.
-- **The negative cases are covered offline** by the tests, all refused before any write: `RPHASE=migration` with `P1`'s folder, `R4`'s folder, `RBIMG=flash.bin` in `O1`'s folder, an unlisted phase, and a malformed or ambiguous `SHA256SUMS`.
+- **The negative cases are covered offline** by the tests, all refused before any write: `RPHASE=migration` with `P1`'s folder, `R4`'s folder, `RBIMG=flash.bin` in `O1`'s folder, an unlisted phase, and a malformed or ambiguous `SHA256SUMS`. The twin's pre-check refuses the stale ones before any folder or device access.
+- **Optionally, one refusal on the real session, with no device:** before connecting the device, run the twin once with `RPHASE=migration`, `RB` = `P1`'s folder and `RBIMG=flash.bin`. *Expect:* no `SESSION-MATCHES-SELECTION`, no folder path, and no device access.
 - A failure: before the device checks (a session message), fix the typed values; never rebind silently. A device check failing (MAC, security, safety read) or `O1` no longer verifying: stop and report; the binding stays. Rebinding `P1` (`rbind --replaces operational`) is its own approval.
 
 **`O1` is internal flash, not an SD backup.**

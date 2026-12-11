@@ -22,11 +22,12 @@ O1_GUEST="1111111111111111111111111111111111111111111111111111111111111111"
 LAUNCHER_ROLES="--resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs"
 
 # Markers: a string that occurs in exactly one block of the guide.
-EMERGENCY='echo "ROLLBACK-SOURCE $B IMAGE $RBIMG PHASE $RPHASE"'
+EMERGENCY='-emergency-restore" && mkdir'
 RESTORE_STANDALONE='--identity-source-partition spiffs > "$RV/verify.json"'
 RESTORE_LAUNCHER='--identity-source-partition mcdata > "$RV/verify.json"'
 FINAL_LAUNCHER='echo "$RV" > "$RF/restore-verification.txt"'
 FINAL_REVIEW='echo RESTORED-STATE-OK | tee'
+TWIN='echo SESSION-MATCHES-SELECTION'
 O1A='echo NEWEST-SNAPSHOT'
 O1B='echo O1-COMPARED | tee'
 O1C='echo O1-ACCEPTED | tee'
@@ -314,6 +315,14 @@ refute_exists() {
   done
 }
 
+# Fails the test when TEXT has a line matching PATTERN.
+refute_grep_text() {
+  if printf '%s\n' "$2" | grep -q -- "$1"; then
+    echo "unexpected match for $1 in: $2" >&2
+    return 1
+  fi
+}
+
 has() { [[ "$output" == *"$1"* ]] || { echo "not in the output: $1" >&2; return 1; }; }
 lacks() { [[ "$output" != *"$1"* ]] || { echo "unexpected in the output: $1" >&2; return 1; }; }
 
@@ -590,53 +599,131 @@ write_sums() {
   has "is for phase 'migration', not 'operational'"
 }
 
-# --- the gate-only twin (O1e) ---
-
-# The documented twin: the block up to rgate, with rgate's trailing " &&" and the lines after it removed.
-twin_text() {
-  printf '%s\n' "$1" | awk '$0 == "rgate &&" { print "rgate"; exit } { print }'
-}
+# --- the gate-only twin (the agent's preflight, O1e) ---
 
 run_twin() { # PHASE FOLDER IMAGE
   RUN_N=$((RUN_N + 1))
   FAKE_DATE="${FAKE_DATE:-$(printf '20261211-16%04d' "$RUN_N")}" \
-    run_text "$(twin_text "$(block_text "$EMERGENCY" "SELECT_PHASE=$1" "SELECT_SOURCE_FOLDER=$2" "SELECT_IMAGE_NAME=$3")")"
+    run_block "$TWIN" "SELECT_PHASE=$1" "SELECT_SOURCE_FOLDER=$2" "SELECT_IMAGE_NAME=$3"
 }
 
-@test "gate-only twin: exactly three lines follow rgate, and the twin passes O1 on the device without writing" {
+# The twin's offline pre-check: the line that prints SESSION-MATCHES-SELECTION.
+precheck_line() { printf '%s\n' "$1" | grep -F 'echo SESSION-MATCHES-SELECTION'; }
+
+@test "gate-only twin: it is the emergency block up to rgate, plus only the offline pre-check before any folder or device access" {
+  local emergency twin expected actual
+  emergency="$(block_text "$EMERGENCY")"
+  twin="$(block_text "$TWIN")"
+  [ "$(printf '%s\n' "$twin" | grep -cF 'echo SESSION-MATCHES-SELECTION')" = 1 ]
+  expected="$(printf '%s\n' "$emergency" | awk '$0 == "rgate &&" { print "rgate"; exit } { print }')"
+  actual="$(printf '%s\n' "$twin" | grep -vF 'echo SESSION-MATCHES-SELECTION' | sed 's/-rollback-gate-only"/-emergency-restore"/')"
+  [ "$actual" = "$expected" ] || {
+    diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2
+    return 1
+  }
+  [ "$(printf '%s\n' "$twin" | tail -n 1)" = rgate ]
+  local pre mk rd
+  pre="$(printf '%s\n' "$twin" | grep -nF 'echo SESSION-MATCHES-SELECTION' | cut -d: -f1)"
+  mk="$(printf '%s\n' "$twin" | grep -n 'mkdir' | cut -d: -f1)"
+  rd="$(printf '%s\n' "$twin" | grep -n 'esp read-flash' | cut -d: -f1)"
+  [ "$pre" -lt "$mk" ] && [ "$pre" -lt "$rd" ]
+  refute_grep_text 'esp ' "$(precheck_line "$twin")"
+}
+
+@test "gate-only twin: the bound O1 passes the pre-check, then rgate on the device, without writing" {
   setup_bound_o1
-  local block
-  block="$(block_text "$EMERGENCY")"
-  [ "$(printf '%s\n' "$block" | awk 'f { n++ } $0 == "rgate &&" { f = 1 } END { print n }')" = 3 ]
-  local before
+  local before p
   before="$(shasum -a 256 "$FLASH_NOW")"
   run_twin operational "$O1" flash-current.bin
   [ "$status" -eq 0 ]
-  has "ROLLBACK-SOURCE $O1 IMAGE flash-current.bin PHASE operational"
+  [[ "$output" == SESSION-MATCHES-SELECTION$'\n'"$BK"/*-rollback-gate-only$'\n'"ROLLBACK-SOURCE $O1 IMAGE flash-current.bin PHASE operational"* ]]
   has "bound for phase operational (launcher layout)"
   has GATE-OK
   lacks WRITE-COMPLETED
   refute_grep 'write-flash' "$CALLS"
   grep -q '^esp read-mac' "$CALLS"
   [ "$(shasum -a 256 "$FLASH_NOW")" = "$before" ]
-  local p
-  p="$(find "$BK" -maxdepth 1 -name '*-emergency-restore')"
+  p="$(find "$BK" -maxdepth 1 -name '*-rollback-gate-only')"
   [ -f "$p/flash-current.bin" ] && [ -f "$p/safety-read.sha256" ]
   refute_exists "$p/write-flash.log"
+  [ "$(folders emergency-restore)" = 0 ]
 }
 
-@test "gate-only twin: the negative cases are refused without a write" {
-  setup_p1
-  setup_r4
-  setup_bound_o1
-  run_twin migration "$P1" flash.bin
-  refused_at_session
-  has "is for phase 'operational', not 'migration'"
-  run_twin operational "$R4" flash-current.bin
-  refused_at_session
-  has "B is not the session's rollback source"
-  refute_grep 'write-flash' "$CALLS"
-  refute_grep 'read-mac' "$CALLS"
+# Stale selections while O1 is bound for operational, each differing from the binding in one respect only (or a
+# realistic mistake): CASE sets the typed PHASE, FOLDER and IMAGE.
+stale_selection() {
+  case "$1" in
+    phase) PHASE=migration FOLDER="$O1" IMAGE=flash-current.bin ;;
+    folder)
+      FOLDER="$BK/20261211-120001-operational-snapshot"
+      new_folder "$FOLDER"
+      ln "$O1/flash-current.bin" "$FOLDER/flash-current.bin"
+      cp "$O1/verify.json" "$FOLDER/"
+      (cd "$FOLDER" && shasum -a 256 flash-current.bin verify.json mac.txt >SHA256SUMS)
+      PHASE=operational IMAGE=flash-current.bin
+      ;;
+    image)
+      /bin/cp "$O1/flash-current.bin" "$O1/flash.bin"
+      (cd "$O1" && shasum -a 256 flash-current.bin flash.bin verify.json mac.txt >SHA256SUMS)
+      PHASE=operational FOLDER="$O1" IMAGE=flash.bin
+      ;;
+    digest)
+      poke "$O1/flash-current.bin" 0x100 0x00
+      (cd "$O1" && shasum -a 256 flash-current.bin verify.json mac.txt >SHA256SUMS)
+      PHASE=operational FOLDER="$O1" IMAGE=flash-current.bin
+      ;;
+    device)
+      bind operational "$O1" "$O1/flash-current.bin" launcher "$OTHER_MAC"
+      PHASE=operational FOLDER="$O1" IMAGE=flash-current.bin
+      ;;
+    session)
+      rm "$BK/recovery-session.json"
+      PHASE=operational FOLDER="$O1" IMAGE=flash-current.bin
+      ;;
+    p1) PHASE=migration FOLDER="$P1" IMAGE=flash.bin ;;
+    r4) PHASE=operational FOLDER="$R4" IMAGE=flash-current.bin ;;
+  esac
+}
+
+STALE_CASES="phase folder image digest device session p1 r4"
+
+@test "gate-only twin: a stale selection is refused offline, before any folder or device access" {
+  local case_
+  for case_ in $STALE_CASES; do
+    rm -rf "$BK"
+    mkdir -m 700 "$BK"
+    : >"$CALLS"
+    setup_p1
+    setup_r4
+    setup_bound_o1
+    stale_selection "$case_"
+    run_twin "$PHASE" "$FOLDER" "$IMAGE"
+    [ "$status" -ne 0 ] && lacks SESSION-MATCHES-SELECTION && lacks ROLLBACK-SOURCE || {
+      echo "the pre-check passed a stale selection ($case_): $output" >&2
+      return 1
+    }
+    [ "$(folders rollback-gate-only)" = 0 ]
+    refute_grep '^esp ' "$CALLS"
+  done
+}
+
+@test "gate-only twin: rgate stays authoritative; without the pre-check it refuses the same stale selections before its device checks" {
+  local case_ twin
+  twin="$(block_text "$TWIN" | grep -vF 'echo SESSION-MATCHES-SELECTION')"
+  for case_ in $STALE_CASES; do
+    rm -rf "$BK"
+    mkdir -m 700 "$BK"
+    : >"$CALLS"
+    setup_p1
+    setup_r4
+    setup_bound_o1
+    stale_selection "$case_"
+    run_text "$(printf '%s\n' "$twin" | sed -e "s|SELECT_PHASE|$PHASE|" -e "s|SELECT_SOURCE_FOLDER|$FOLDER|" -e "s|SELECT_IMAGE_NAME|$IMAGE|")"
+    refused_at_session || {
+      echo "rgate didn't refuse the stale selection ($case_)" >&2
+      return 1
+    }
+  done
 }
 
 # --- 7c: the exact restoration before boot ---
