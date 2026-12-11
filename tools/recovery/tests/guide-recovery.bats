@@ -1479,6 +1479,22 @@ session_unchanged() { # the session still binds P1, and nothing was archived
   refute_exists "$O1/SHA256SUMS"
 }
 
+@test "O1a: an unedited or malformed prefix stops before any folder or device access" {
+  setup_operational
+  local prefix
+  for prefix in XXXXXXXX ABCDEF0 ABCDEF012 ABCDEFGH; do
+    if [ "$prefix" = XXXXXXXX ]; then
+      FAKE_DATE=20261211-121500 run_block "$O1A"
+    else
+      FAKE_DATE=20261211-121500 run_block "$O1A" "XXXXXXXX=$prefix"
+    fi
+    [ "$status" -ne 0 ]
+    lacks NEWEST-SNAPSHOT
+    [ "$(folders operational-snapshot)" = 0 ]
+    refute_grep '^esp ' "$CALLS"
+  done
+}
+
 @test "O1a: a corrupt or failed read records nothing" {
   setup_operational
   local fault n=0

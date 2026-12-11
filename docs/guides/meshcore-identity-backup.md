@@ -360,9 +360,8 @@ umask 077 && RPHASE=restore && rgate && r2check && r2extract && esp write-flash 
 
 **After any restore:**
 - esptool v5 verifies every write automatically [V] [9].
-- `esp` leaves the chip in download mode, so power-cycle to boot.
-- Run the verification checklist below.
-- After a restore of a Launcher-layout image, run the migration guide's post-restore checks for that layout (7c–7e's Launcher variants) instead: the exact restoration before boot, then the boot checks, then a final read that accounts for every change after boot.
+- `esp` leaves the chip in download mode. For a standalone image, power-cycle to boot, then run the verification checklist below.
+- **For a Launcher-layout image, don't power-cycle yet.** First the migration guide's 7c Launcher variant, the exact restoration before boot; only after it prints `RESTORE-OK`, 7d's Launcher variant (the boot checks, with the checklist), then 7e's (a final read that accounts for every change after boot).
 - Never use `--encrypt`, `--force` or `erase-flash` as part of a restore.
 - An interrupted write is recoverable: the ROM is unaffected. Don't boot. Re-enter download mode and start again from the preamble, in a new folder: its new safety read becomes evidence of the partly written state, and the first folder keeps the pre-restore read. Another attempt is a new write with its own approval.
 
