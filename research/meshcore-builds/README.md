@@ -5,6 +5,7 @@ The MeshCore builds for the disposable hardware session: the stock control, the 
 - **Status:** implemented and automatically checked (offline builds, recipe and tree verification, image validity, version stamp, sizes, digests, reproducibility).
   - **Hardware-validated on disposable data** ([#51](https://github.com/skwid138/cardputer-lab/issues/51), 2026-12-06): the stock control passed S1, the fallback S2 and the target S3, each with a disposable identity.
   - **With the real identity:** since the real migration (Stage 8, [#5](https://github.com/skwid138/cardputer-lab/issues/5), 2026-12-10), the target `0.5.0-lab.1+8f9fc03b` is the device's resident, written by `fgate` from the exact binary that passed S3. That is evidence for this combined build only, never for either fork branch alone ([#29](https://github.com/skwid138/cardputer-lab/issues/29)).
+  - **Integration candidate `0.5.0-lab.2+1c0afb4a`** (2026-12-11, [below](#integration-candidate-82-79-80-built-2026-12-11)): built and automatically checked only. No hardware evidence, and not approved for deployment.
 - **Decisions (owner, 2026-12-03):**
   - **B3:** validate stock v0.5.0 (control) → the combined fork → the optimized combined fork, keeping each optimization attributable. No newlib-nano, LTO, NimBLE or rebuilt framework libraries at this stage.
   - **C1:** lightweight recipe-based integration builds from clean upstream mirrors, ordered independent contribution patches, pinned inputs and verified source trees.
@@ -48,6 +49,66 @@ Slot: Launcher's `meshco` app partition, 0x170000 = 1,507,328 B.
 - **The fallback has no prefix map** (no compiler changes, by B3), so its digests are specific to its build and core paths, like the earlier build 2. Rebuilt from a work directory of the same length but another name, it differed in exactly 64 bytes [V]. They are the embedded ELF SHA-256 (32 bytes at 0xb0) and the appended image SHA-256. Its size and code were unchanged. The table gives the retained build.
 - **The stock control is not rebuilt or stamped.** A `FW_VERSION` define would need no source patch, but a source build is not the release binary (build 1a below differs from it even without the define). So the control stays the unmodified release asset, the binary of record. It identifies itself as `v0.5.0`, distinct from both lab versions.
 - **Validate the versioned binaries, not the earlier unversioned ones.** On the device, Settings → Firmware shows `v0.5.0-lab.1+8f9fc03b` (target) or `v0.5.0-lab.1+12750f77` (fallback), and the serial boot line prints `MeshCore Cardputer v<version>, boot ok` [HW]. Give #48's `fgate` this exact `firmware.bin`; its read-only `fcheck` then confirms the slot holds exactly that artifact.
+
+## Integration candidate (#82, #79, #80; built 2026-12-11)
+
+The deployed combination plus the three newer fork branches, as one lab build: [`recipes/combined-opt-2.json`](recipes/combined-opt-2.json), with the target's flags.
+
+- **An integration candidate only.** It is implemented and automatically checked, with no hardware evidence. It is not a deployment approval: `"deployment_candidate": true` in its provenance says only that the script's checks passed with `--repo`. Writing it to a device needs its own owner approval and gates.
+- **Evidence about this combination only.** It validates no branch alone; each branch's evidence is in its own pull request ([#29](https://github.com/skwid138/cardputer-lab/issues/29)). Equally, the branches' evidence does not establish how they behave together on the device [HW].
+- **The deployed target's records above are unchanged.** It remains `0.5.0-lab.1+8f9fc03b`.
+
+| Recipe | Firmware version | `firmware.bin` | Free in slot | Static RAM | `firmware.bin` SHA-256 | `firmware.elf` SHA-256 |
+|---|---|---|---|---|---|---|
+| `combined-opt-2` | `v0.5.0-lab.2+1c0afb4a` | 1,424,176 | 83,152 | 115,996 | `85544ddbd71008b480c3f1654eeae7d198a23436a31ed622dfccb084bfd795e5` | `5b30c935fa9961afd99da91c6dc60b941fe3451ebe6da501545e97ca61cd009c` |
+
+- **Recipe digest:** `1c0afb4aedad6590a909d71f7c755c18ea9b604c9209f1415b874a5ce6d78034`.
+- **Source:** tree `f8687b8e568701518e8ac2e8e82f83020a80c53b`. Its tar (`--integrate`, epoch 1797026084) has SHA-256 `c2797fb1bb4f72cc20b4ed193d3c85a9e86aa0b0451f534fa3804678dd2bf7b0`.
+- **Against the deployed target [V]:** `firmware.bin` is 6,800 B larger and static RAM 272 B larger. cardlab's `slot plan` passes: the write would erase 0x170000–0x2cbfff, leaving 81,920 B of the slot unerased.
+- **Masked digest** (CI's masking, see [Build-only CI (C4)](#build-only-ci-c4)): `3fd60454dff99dd546dd33df0cc7b6c254df84162366b5171c35b8b94bb0fb5b`.
+
+**Inputs**, merged onto v0.5.0 (`a06ed3a`) in this order:
+
+| # | Patch | Branch @ commit | Lab issue |
+|---|---|---|---|
+| 1 | fork PR #1 | `fix/no-silent-format` @ `7f27c7d` | as deployed |
+| 2 | fork PR #2 | `feat/data-partition-by-label` @ `010cfcb` | as deployed |
+| 3 | fork PR #4, stacked on PR #3 | `feat/offline-radio-unavailable` @ `64c8db5`, which contains `feat/fast-no-cap-startup` @ `e413c87` | [#80](https://github.com/skwid138/cardputer-lab/issues/80) |
+| 4 | fork PR #5 | `feat/log-app-composed-sends` @ `5a1a380` | [#82](https://github.com/skwid138/cardputer-lab/issues/82) |
+| 5 | fork PR #6 | `feat/utf8-display-transliteration` @ `aa86321` | [#79](https://github.com/skwid138/cardputer-lab/issues/79) |
+
+- **Why PR #3 is not listed:** the script requires independent patches, so the stack enters through its head, PR #4.
+- **Epoch:** the latest of the patch heads' commit times (PR #4's).
+
+**Conflicts and their resolution.** The tracked resolution is [`resolutions/f8687b8e568701518e8ac2e8e82f83020a80c53b.patch`](resolutions/f8687b8e568701518e8ac2e8e82f83020a80c53b.patch), SHA-256 `1bf9252e…`.
+
+- **`README.md` and `src/main.cpp`** (PR #2 onto PR #1): the deployed tree's resolution, unchanged, at new offsets. Applying `resolutions/e34760b….patch` to the accumulated files gives the new `README.md` exactly, and the new `main.cpp` except for the composition below [V].
+- **`test/host/run.sh`** (add/add): PR #1 and #2 add blob `542a168`; PR #3–#6 add `6cce034`, which adds `-fno-sanitize-recover=all`. The resolution takes `6cce034`.
+- **`src/chat_client.h`** (PR #5 onto PR #4): both change the send declarations. The resolution keeps both: PR #4's `bool sendDM` and `shareContact`, then PR #5's `onAppSend`.
+- **`src/main.cpp`, semantic, with no textual conflict:** PR #4 and PR #5 each define a wrapper named `app_link` around the app's link. Merged as they are, it is defined twice and does not compile. The resolution nests them, gate inside and tap outside (lab decision): `static RadioGateSerial gate(interface_manager);` then `static AppSendTap<BaseSerialInterface> app_link(gate, appSent);`. A send the gate refuses never reaches the engine or the tap.
+- **Every other file both sides changed merged cleanly:** `chat_client.cpp`, `ui.cpp`, `ui.h`, `ui_screens.cpp` and, after PR #2, `README.md`. Beyond a read of the merged diffs, the build and the host suites below are their only checks.
+
+**Checks:**
+
+- **Host suites [V, host]:** `test/host/run.sh` (`6cce034`) on the integrated tree passes all seven suites: `confirm`, `data_guard`, `data_partition`, `companion_gate`, `radio_presence`, `sent_msgs` and `display_text`.
+  - The pinned MeshCore library was placed in the tree's `.pio/libdeps`, so `companion_gate_test`'s cross-check against the engine's command list ran.
+  - PR #1 and #2's runner (`542a168`) passes too. Each branch's own suite also passes at its own head.
+  - Toolchain: Apple clang 21.0.0, ASan and UBSan.
+- **The composition [V, host]:** a lab host check, kept privately with the build, nests the real gate and the real tap as the resolved `main.cpp` does. Its `RadioGateSerial` is extracted from that file.
+  - Without a radio, refused sends never reach the engine and are not reported; a local command passes. With the radio, each accepted send is reported once.
+  - Mutants that bypass the gate, drop the tap, or make the gate ignore the radio state are killed.
+  - The reversed nesting survives. It is observably equivalent: the tap logs nothing on an error reply, which PR #5's own `testComposed` covers.
+- **Reproducibility [V]:**
+  - **Source:** `--integrate` run twice from the fork clone, and once from a bare repository fetched by commit id from the public repositories (as CI does), wrote the same tar. An independent manual merge gave the same tree.
+  - **Build:** built from two tree paths (118 and 139 characters) with one PlatformIO core path, `firmware.bin` and `firmware.elf` are byte-identical.
+  - **Core path:** a lane-local APFS clone of the lab cache, not the deployed target's core path. So the exact digests are specific to that path, as described for the target; the masked digest is not. With this clone, `combined-opt` rebuilds to 1,417,376 B with the target's recorded masked digest (`abf10341…`).
+- **No fallback build.** The tree with the fallback's flags (`LAB` only; a legacy, experimental build) gives 1,513,312 B, 5,984 B more than the slot [V]. That size is path-dependent. So no `combined-2` recipe is produced.
+- **Version [V]:** `v0.5.0-lab.2+1c0afb4a` is 21 characters.
+  - PR #6 changes Settings' row layout (`rowText`, `src/display_text.cpp`): the value gets up to 30 columns and the label what is left, less one. So `Firmware` (8) stays whole.
+  - `FW_VERSION` appears at `src/ui.cpp:360`, `src/ui_screens.cpp:1608` and `src/main.cpp:509` (tree `f8687b8`).
+- **Interoperability-sensitive identifiers:** unchanged. No patch touches `platformio.ini` or the MeshCore pin, and the image still reports `cardputer-v0.5.0`. The branches do change what the app sees (for example, the refusal reply without a radio); their pull requests describe it.
+- **Not built by CI.** The `meshcore-builds` firmware job builds `combined-opt` and `combined` only. The bats suite checks this recipe's version and digest and its resolution's file list.
+- **Provenance:** 2026-12-11, macOS 26.7.3 arm64, git 2.56.1, jq 1.8.2. The recipe has the same pins and flags as `combined-opt`. cardlab ran on Python 3.12.15, and the script was unchanged from `main`.
 
 ## Recipe format
 
