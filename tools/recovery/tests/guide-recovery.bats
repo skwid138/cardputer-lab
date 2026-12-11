@@ -27,6 +27,11 @@ RESTORE_STANDALONE='--identity-source-partition spiffs > "$RV/verify.json"'
 RESTORE_LAUNCHER='--identity-source-partition mcdata > "$RV/verify.json"'
 FINAL_LAUNCHER='echo "$RV" > "$RF/restore-verification.txt"'
 FINAL_REVIEW='echo RESTORED-STATE-OK | tee'
+O1A='echo NEWEST-SNAPSHOT'
+O1B='echo O1-COMPARED | tee'
+O1C='echo O1-ACCEPTED | tee'
+O1D='echo O1-BOUND-OPERATIONAL | tee'
+DRYRUN='echo DRYRUN-READY'
 
 setup() {
   # A failing [[ ]] in mid-test fails a bats test only on bash 4.1 and later.
@@ -911,4 +916,536 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
   cp "$rf/SHA256SUMS.full" "$rf/SHA256SUMS"
   run_final_review "$rf"
   has RESTORED-STATE-OK
+}
+
+# --- O1: the operational recovery point ---
+
+# P1 bound for migration, R4, and the device holding the current state (FLASH_NOW).
+setup_operational() {
+  setup_p1
+  setup_r4
+  bind migration "$P1" "$P1/flash.bin" standalone
+  make_image "$FLASH_NOW" L 5
+}
+
+run_o1a() { # [TIME]: sets O1
+  FAKE_DATE="${1:-20261211-120000}"
+  export FAKE_DATE
+  run_block "$O1A" XXXXXXXX=ABCDEF01
+  unset FAKE_DATE
+  O1="$BK/${1:-20261211-120000}-operational-snapshot"
+  export O1
+}
+
+run_o1b() { run_block "$O1B" O1_DIR_NAME="$(basename "$O1")"; }
+run_o1c() { run_block "$O1C" O1_DIR_NAME="$(basename "$O1")"; }
+
+run_o1d() { # [TIME]
+  FAKE_DATE="${1:-20261211-130000}"
+  export FAKE_DATE
+  run_block "$O1D" O1_DIR_NAME="$(basename "$O1")"
+  unset FAKE_DATE
+}
+
+# O1 read, compared, reviewed and accepted by the guide's own blocks.
+accept_o1() {
+  run_o1a
+  has CHECKPOINT-OK
+  run_o1b
+  has O1-COMPARED
+  review_all "$O1"
+  run_o1c
+  has O1-ACCEPTED
+}
+
+# Rewrites FILE in O1 (TEXT) and regenerates O1's SHA256SUMS over the same names: a forged but consistent record.
+forge() {
+  local names
+  chmod u+w "$O1" "$O1"/* 2>/dev/null
+  printf '%s\n' "$2" >"$O1/$1"
+  names="$(awk '{ print $2 }' "$O1/SHA256SUMS" | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  (cd "$O1" && shasum -a 256 $names >SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS)
+}
+
+session_unchanged() { # the session still binds P1, and nothing was archived
+  jq -e --arg d "$(realpath "$P1")" '.phase == "migration" and .backup_dir == $d' "$BK/recovery-session.json" >/dev/null
+  refute_exists "$BK/recovery-session-history"
+}
+
+@test "O1a: a verified read with the roles and P1's identity, no guest digest, recorded read-only" {
+  setup_operational
+  run_o1a
+  [[ "$output" == "$O1"$'\n'NEWEST-SNAPSHOT$'\n'* ]]
+  has CHECKPOINT-OK
+  grep -q "^cardlab image verify $O1/flash-current.bin $LAUNCHER_ROLES --expect-pubkey-prefix ABCDEF01 --identity-source $P1/flash.bin --identity-source-partition spiffs$" "$CALLS"
+  refute_grep 'guest-sha256' "$CALLS"
+  [ "$(awk '{ print $2 }' "$O1/SHA256SUMS" | tr '\n' ' ')" = "flash-current.bin verify.json mac.txt " ]
+  (cd "$O1" && shasum -a 256 -c SHA256SUMS)
+  [ "$(mode_of "$O1/flash-current.bin")" = 400 ]
+  [ "$(mode_of "$O1/verify.json")" = 400 ]
+}
+
+@test "O1a: another device, enabled security, a failed verify or a changed P1 records nothing" {
+  setup_operational
+  local failure n=0
+  for failure in mac security verify p1; do
+    n=$((n + 1))
+    MAC_NOW="$FAKE_MAC" SECURE_BOOT=Disabled VERIFY_RC=0
+    case "$failure" in
+      mac) MAC_NOW="$OTHER_MAC" ;;
+      security) SECURE_BOOT=Enabled ;;
+      verify) VERIFY_RC=1 ;;
+      p1) chmod 600 "$P1/flash.bin" && poke "$P1/flash.bin" 0x100 0x00 ;;
+    esac
+    export MAC_NOW SECURE_BOOT VERIFY_RC
+    run_o1a "20261211-12000$n"
+    lacks CHECKPOINT-OK
+    refute_exists "$O1/SHA256SUMS"
+  done
+}
+
+@test "O1a: a clock behind an existing snapshot stops before the device" {
+  setup_operational
+  run_o1a 20261211-120005
+  has CHECKPOINT-OK
+  : >"$CALLS"
+  run_o1a 20261211-120001
+  lacks NEWEST-SNAPSHOT
+  refute_grep '^esp ' "$CALLS"
+  refute_exists "$O1/SHA256SUMS"
+}
+
+@test "O1b: changes in mcdata, otadata, nvs and the guest are reported and recorded; O1-COMPARED" {
+  setup_operational
+  run_o1a
+  run_o1b
+  [ "$status" -eq 0 ]
+  [[ "$output" == *COMPARE-OK*UNALLOCATED-OK*NO-NEW-COREDUMP*O1-COMPARED* ]]
+  has "DIFF partition:spiffs"
+  has "FILE /msgs in_r4=true in_o1=true"
+  has "FILES r4=14 o1=15"
+  [ "$(cat "$O1/o1-compared.txt")" = O1-COMPARED ]
+  grep -q "^cardlab image compare $R4/flash-current.bin $O1/flash-current.bin $LAUNCHER_ROLES --expect-boot-b meshco$" "$CALLS"
+  grep -q "^cardlab image compare-unallocated $R4/flash-current.bin $O1/flash-current.bin --expect-erased 0x730000:0xd0000$" "$CALLS"
+  local f
+  for f in compare.json unallocated.json accounting.txt; do
+    grep -q "  $f\$" "$O1/SHA256SUMS"
+    [ "$(mode_of "$O1/$f")" = 400 ]
+  done
+  (cd "$O1" && shasum -a 256 -c SHA256SUMS)
+}
+
+@test "O1b: a code change, another region, a crash dump, an unallocated change or a missing report writes no O1-COMPARED" {
+  setup_operational
+  run_o1a
+  local case_
+  for case_ in code region coredump unallocated report; do
+    chmod u+w "$O1" "$O1"/* && rm -f "$O1/compare.json" "$O1/unallocated.json" "$O1/accounting.txt" "$O1/o1-compared.txt"
+    (cd "$O1" && shasum -a 256 flash-current.bin verify.json mac.txt >SHA256SUMS)
+    COMPARE_JSON="$(compare_json partition:mcdata partition:spiffs)" COMPARE_RC=0 UNALLOC_RC=0
+    case "$case_" in
+      code) COMPARE_JSON="$(compare_json partition:mcdata partition:meshco)" COMPARE_RC=1 ;;
+      region) COMPARE_JSON="$(compare_json partition:mcdata partition:bitpir)" ;;
+      coredump) COMPARE_JSON="$(compare_json partition:mcdata partition:coredump)" ;;
+      unallocated) UNALLOC_RC=1 ;;
+      report) COMPARE_JSON='{"version": 1, "passed": true, "regions": [{"name": "partition:mcdata", "equal": false}]}' ;;
+    esac
+    export COMPARE_JSON COMPARE_RC UNALLOC_RC
+    run_o1b
+    lacks O1-COMPARED
+    refute_exists "$O1/o1-compared.txt"
+    case "$case_" in
+      coredump) has UNALLOCATED-OK && lacks NO-NEW-COREDUMP && grep -q '  accounting\.txt$' "$O1/SHA256SUMS" ;;
+      unallocated) has COMPARE-OK && lacks UNALLOCATED-OK ;;
+      *) lacks COMPARE-OK ;;
+    esac
+  done
+}
+
+@test "O1b: a read whose file count can't be reported writes no O1-COMPARED" {
+  setup_operational
+  VERIFY_JSON="{\"version\": 1, \"passed\": true, \"checks\": [], \"guest\": {\"sha256\": \"$O1_GUEST\"}, \"data_partitions\": [{\"label\": \"mcdata\"}]}"
+  export VERIFY_JSON
+  run_o1a
+  has CHECKPOINT-OK
+  run_o1b
+  lacks COMPARE-OK
+  grep -qx 'FILES r4=14 o1=null' "$O1/accounting.txt"
+  refute_exists "$O1/o1-compared.txt"
+}
+
+@test "O1b: a rerun after a failed comparison refuses before comparing, and keeps the failed run's output" {
+  setup_operational
+  run_o1a
+  COMPARE_JSON="$(compare_json partition:mcdata partition:meshco | sed 's/"passed": true/"passed": false/')" COMPARE_RC=1
+  export COMPARE_JSON COMPARE_RC
+  run_o1b
+  lacks COMPARE-OK
+  local failed
+  failed="$(shasum -a 256 "$O1/compare.json")"
+  COMPARE_JSON="$(compare_json partition:mcdata)" COMPARE_RC=0
+  export COMPARE_JSON COMPARE_RC
+  : >"$CALLS"
+  run_o1b
+  lacks COMPARE-OK
+  lacks O1-COMPARED
+  refute_grep '^cardlab' "$CALLS"
+  [ "$(shasum -a 256 "$O1/compare.json")" = "$failed" ]
+  refute_exists "$O1/o1-compared.txt"
+}
+
+@test "O1b: it needs O1's read record, R4's recorded review, both unchanged, the newest O1 and no earlier comparison" {
+  setup_operational
+  run_o1a
+  local before
+  before="$(cat "$O1/SHA256SUMS")"
+  chmod u+w "$O1/SHA256SUMS"
+  grep -v 'verify\.json$' "$O1/SHA256SUMS" >"$O1/SHA256SUMS.new" && mv "$O1/SHA256SUMS.new" "$O1/SHA256SUMS"
+  : >"$CALLS"
+  run_o1b
+  lacks COMPARE-OK
+  printf '%s\n' "$before" >"$O1/SHA256SUMS"
+  chmod u+w "$O1/verify.json" && printf '%s\n' '{}' >"$O1/verify.json"
+  run_o1b
+  lacks COMPARE-OK
+  printf '%s\n' "$VERIFY_JSON" >"$O1/verify.json"
+  (cd "$O1" && shasum -a 256 -c SHA256SUMS)
+  chmod u+w "$R4" "$R4/SHA256SUMS"
+  grep -v 'accounting-review\.txt$' "$R4/SHA256SUMS" >"$R4/SHA256SUMS.new" && mv "$R4/SHA256SUMS.new" "$R4/SHA256SUMS"
+  run_o1b
+  lacks COMPARE-OK
+  (cd "$R4" && shasum -a 256 flash-current.bin verify.json compare.json unallocated.json accounting.txt accounting-review.txt >SHA256SUMS)
+  chmod u+w "$R4/flash-current.bin" && poke "$R4/flash-current.bin" 0x100 0x00
+  run_o1b
+  lacks COMPARE-OK
+  refute_grep '^cardlab' "$CALLS"
+  poke "$R4/flash-current.bin" 0x100 "$(python3 -I -c 'print((0x100 * 7 + 4) % 251)')"
+  mkdir -m 700 "$BK/20261211-120009-operational-snapshot"
+  run_o1b
+  lacks COMPARE-OK
+  refute_grep '^cardlab' "$CALLS"
+  rmdir "$BK/20261211-120009-operational-snapshot"
+  run_o1b
+  has O1-COMPARED
+  run_o1b
+  lacks COMPARE-OK
+  [ "$(cat "$O1/o1-compared.txt")" = O1-COMPARED ]
+}
+
+@test "O1c: O1-ACCEPTED with every line explained; the guest baseline is recorded with the review" {
+  setup_operational
+  accept_o1
+  [ "$status" -eq 0 ]
+  [ "$(cat "$O1/o1-accepted.txt")" = O1-ACCEPTED ]
+  [ "$(cat "$O1/guest-baseline.txt")" = "$O1_GUEST" ]
+  grep -q '  accounting-review\.txt$' "$O1/SHA256SUMS"
+  grep -q '  guest-baseline\.txt$' "$O1/SHA256SUMS"
+  (cd "$O1" && shasum -a 256 -c SHA256SUMS)
+  local f
+  for f in accounting-review.txt guest-baseline.txt SHA256SUMS; do
+    [ "$(mode_of "$O1/$f")" = 400 ]
+  done
+}
+
+@test "O1c: a guest change that is only allow-listed, not explained, is refused" {
+  setup_operational
+  run_o1a
+  run_o1b
+  grep -v '^DIFF partition:spiffs' "$O1/accounting.txt" | sed 's/$/: explained (synthetic)/' >"$O1/accounting-review.txt"
+  run_o1c
+  lacks O1-ACCEPTED
+  has "UNEXPLAINED DIFF partition:spiffs"
+  refute_exists "$O1/o1-accepted.txt" "$O1/guest-baseline.txt"
+  sed 's/$/: /' "$O1/accounting.txt" >"$O1/accounting-review.txt"
+  run_o1c
+  lacks O1-ACCEPTED
+  rm "$O1/accounting-review.txt"
+  run_o1c
+  lacks O1-ACCEPTED
+  refute_exists "$O1/o1-accepted.txt"
+}
+
+@test "O1c: without O1-COMPARED, after acceptance, or with a newer snapshot, nothing is accepted" {
+  setup_operational
+  run_o1a
+  run_o1b
+  review_all "$O1"
+  local bad
+  for bad in "" FAILED "O1-COMPARED extra" O1-ACCEPTED; do
+    printf '%s\n' "$bad" >"$O1/o1-compared.txt"
+    run_o1c
+    lacks O1-ACCEPTED || {
+      echo "accepted with a comparison record holding '$bad'" >&2
+      return 1
+    }
+  done
+  rm "$O1/o1-compared.txt"
+  run_o1c
+  lacks O1-ACCEPTED
+  printf '%s\n' O1-COMPARED >"$O1/o1-compared.txt"
+  mkdir -m 700 "$BK/20261211-120009-operational-snapshot"
+  run_o1c
+  lacks O1-ACCEPTED
+  rmdir "$BK/20261211-120009-operational-snapshot"
+  run_o1c
+  has O1-ACCEPTED
+  chmod u+w "$O1/guest-baseline.txt" "$O1/SHA256SUMS"
+  run_o1c
+  lacks O1-ACCEPTED
+  [ "$(grep -c 'accounting-review\.txt$' "$O1/SHA256SUMS")" = 1 ]
+}
+
+@test "O1c (stale or forged comparison record): the reports are read again, and changed evidence is refused" {
+  setup_operational
+  run_o1a
+  local case_ line
+  for case_ in coredump passed unallocated changed duplicate baseline; do
+    chmod -R u+w "$O1"
+    rm -f "$O1/compare.json" "$O1/unallocated.json" "$O1/accounting.txt" "$O1/o1-compared.txt" "$O1/accounting-review.txt" "$O1/guest-baseline.txt"
+    (cd "$O1" && shasum -a 256 flash-current.bin verify.json mac.txt >SHA256SUMS)
+    COMPARE_JSON="$(compare_json partition:mcdata partition:spiffs)"
+    export COMPARE_JSON
+    run_o1b
+    has O1-COMPARED
+    review_all "$O1"
+    case "$case_" in
+      coredump) forge compare.json "$(compare_json partition:mcdata partition:coredump)" ;;
+      passed) forge compare.json "$(compare_json partition:mcdata | sed 's/"passed": true/"passed": false/')" ;;
+      unallocated) forge unallocated.json '{"version": 1, "passed": false}' ;;
+      changed) chmod u+w "$O1/accounting.txt" && printf '%s\n' 'DIFF partition:mcdata' >"$O1/accounting.txt" && review_all "$O1" ;;
+      duplicate) chmod u+w "$O1/SHA256SUMS" && line="$(grep 'compare\.json$' "$O1/SHA256SUMS")" && printf '%s\n' "$line" >>"$O1/SHA256SUMS" ;;
+      baseline) forge verify.json '{"version": 1, "passed": true, "guest": {}, "data_partitions": [{"label": "mcdata", "files": 15}]}' ;;
+    esac
+    (cd "$O1" && [ "$case_" = changed ] || shasum -a 256 -c SHA256SUMS >/dev/null) || {
+      echo "the forged record for $case_ doesn't verify" >&2
+      return 1
+    }
+    run_o1c
+    lacks O1-ACCEPTED || {
+      echo "accepted with a stale or forged $case_" >&2
+      return 1
+    }
+    refute_exists "$O1/o1-accepted.txt"
+  done
+}
+
+@test "O1d: binds O1 for operational, archives P1's binding byte for byte, and prints O1-BOUND-OPERATIONAL" {
+  setup_operational
+  accept_o1
+  cp "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/p1-session.json"
+  run_o1d
+  [ "$status" -eq 0 ]
+  has "rbind: replaced the binding for phase migration ($(realpath "$P1/flash.bin"))"
+  has "RBIND-OK phase operational: launcher rollback image $(realpath "$O1/flash-current.bin")"
+  has O1-BOUND-OPERATIONAL
+  jq -e --arg d "$(realpath "$O1")" '.phase == "operational" and .layout == "launcher" and .backup_dir == $d and .resident == "mcdata" and .guest_filesystem == "littlefs"' "$BK/recovery-session.json" >/dev/null
+  local w="$BK/20261211-130000-o1-bind-operational" h
+  [ "$(cat "$w/o1-bound.txt")" = O1-BOUND-OPERATIONAL ]
+  h="$(cat "$w/history-file.txt")"
+  [ "$(find "$BK/recovery-session-history" -type f | wc -l | tr -d ' ')" = 1 ]
+  cmp -s "$h" "$BATS_TEST_TMPDIR/p1-session.json"
+  cmp -s "$w/session-before.json" "$BATS_TEST_TMPDIR/p1-session.json"
+  cmp -s "$w/session-after.json" "$BK/recovery-session.json"
+  has "HELD IN $h"
+  (cd "$P1" && shasum -a 256 -c SHA256SUMS)
+  (cd "$R4" && shasum -a 256 -c SHA256SUMS)
+  cp "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/o1-session.json"
+  run_o1d 20261211-130001
+  lacks RBIND-OK
+  lacks O1-BOUND-OPERATIONAL
+  cmp -s "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/o1-session.json"
+  [ "$(folders o1-bind-operational)" = 1 ]
+}
+
+@test "O1d then the emergency block: the bound O1 passes rgate, and P1 for migration is refused" {
+  setup_operational
+  accept_o1
+  run_o1d
+  has O1-BOUND-OPERATIONAL
+  make_image "$FLASH_NOW" L 9
+  : >"$CALLS"
+  run_emergency migration "$P1" flash.bin
+  refused_at_session
+  run_twin operational "$O1" flash-current.bin
+  has GATE-OK
+  refute_grep 'write-flash' "$CALLS"
+}
+
+@test "O1d: an acceptance record that isn't O1-ACCEPTED, or a newer snapshot, binds nothing" {
+  setup_operational
+  accept_o1
+  local bad
+  for bad in "" O1-COMPARED "O1-ACCEPTED extra" o1-accepted; do
+    chmod 600 "$O1/o1-accepted.txt"
+    printf '%s\n' "$bad" >"$O1/o1-accepted.txt"
+    run_o1d
+    lacks RBIND-OK || {
+      echo "bound with a record holding '$bad'" >&2
+      return 1
+    }
+  done
+  rm "$O1/o1-accepted.txt"
+  run_o1d
+  lacks RBIND-OK
+  printf '%s\n' O1-ACCEPTED >"$O1/o1-accepted.txt"
+  mkdir -m 700 "$BK/20261211-120009-operational-snapshot"
+  run_o1d
+  lacks RBIND-OK
+  session_unchanged
+  [ "$(folders o1-bind-operational)" = 0 ]
+  run_block "$O1D"
+  lacks RBIND-OK
+  session_unchanged
+}
+
+@test "O1d (stale or forged acceptance): checksums alone don't bind; the reports and the review are read again" {
+  setup_operational
+  accept_o1
+  local saved="$BATS_TEST_TMPDIR/o1-saved" case_ line
+  cp -Rp "$O1" "$saved"
+  for case_ in coredump passed region unallocated review incomplete duplicate changed; do
+    chmod -R u+w "$O1" && rm -rf "$O1" && cp -Rp "$saved" "$O1"
+    case "$case_" in
+      coredump) forge compare.json "$(compare_json partition:mcdata partition:coredump)" ;;
+      passed) forge compare.json "$(compare_json partition:mcdata | sed 's/"passed": true/"passed": false/')" ;;
+      region) forge compare.json "$(compare_json partition:mcdata partition:bitpir)" ;;
+      unallocated) forge unallocated.json '{"version": 1, "passed": false}' ;;
+      review) forge accounting-review.txt "$(grep -v '^DIFF partition:spiffs' "$O1/accounting-review.txt")" ;;
+      incomplete)
+        chmod u+w "$O1/SHA256SUMS"
+        grep -v 'guest-baseline\.txt$' "$O1/SHA256SUMS" >"$O1/SHA256SUMS.new" && mv "$O1/SHA256SUMS.new" "$O1/SHA256SUMS"
+        ;;
+      duplicate) chmod u+w "$O1/SHA256SUMS" && line="$(grep 'accounting-review\.txt$' "$O1/SHA256SUMS")" && printf '%s\n' "$line" >>"$O1/SHA256SUMS" ;;
+      changed) chmod u+w "$O1/accounting.txt" && printf '%s\n' 'DIFF partition:mcdata' >"$O1/accounting.txt" ;;
+    esac
+    run_o1d
+    lacks RBIND-OK || {
+      echo "bound with a stale or forged $case_" >&2
+      return 1
+    }
+    session_unchanged
+  done
+  [ "$(folders o1-bind-operational)" = 0 ]
+}
+
+@test "O1d: another device's record, a changed P1 or R4, or a session that isn't P1's for migration binds nothing" {
+  setup_operational
+  accept_o1
+  local case_
+  for case_ in mac p1 r4 phase source copy digest; do
+    session_unchanged
+    case "$case_" in
+      mac) chmod u+w "$O1/mac.txt" && printf '%s\n' "$OTHER_MAC" >"$O1/mac.txt" && (cd "$O1" && chmod u+w SHA256SUMS && sed -i.bak "s/^[0-9a-f]*  mac\.txt$/$(shasum -a 256 mac.txt | cut -d' ' -f1)  mac.txt/" SHA256SUMS && rm SHA256SUMS.bak) ;;
+      p1) chmod u+w "$P1/SHA256SUMS" && cp "$P1/SHA256SUMS" "$BK/p1-sums" && printf '%s\n' "0000000000000000000000000000000000000000000000000000000000000000  flash.bin" >"$P1/SHA256SUMS" ;;
+      r4) chmod u+w "$R4/verify.json" && printf '%s\n' '{}' >"$R4/verify.json" ;;
+      phase) bind restore "$P1" "$P1/flash.bin" standalone ;;
+      source)
+        backup_folder "$BK/p0" 1
+        bind migration "$BK/p0" "$BK/p0/flash.bin" standalone
+        ;;
+      copy)
+        new_folder "$BK/p1-copy"
+        /bin/cp "$P1/flash.bin" "$P1/SHA256SUMS" "$BK/p1-copy/"
+        bind migration "$BK/p1-copy" "$BK/p1-copy/flash.bin" standalone
+        ;;
+      digest) jq '.image_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"' "$BK/recovery-session.json" >"$BK/s.json" && mv "$BK/s.json" "$BK/recovery-session.json" ;;
+    esac
+    cp "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/before.json"
+    run_o1d
+    lacks RBIND-OK || {
+      echo "bound despite $case_" >&2
+      return 1
+    }
+    cmp -s "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/before.json"
+    refute_exists "$BK/recovery-session-history"
+    case "$case_" in
+      mac) (cd "$O1" && printf '%s\n' "$FAKE_MAC" >mac.txt && sed -i.bak "s/^[0-9a-f]*  mac\.txt$/$(shasum -a 256 mac.txt | cut -d' ' -f1)  mac.txt/" SHA256SUMS && rm SHA256SUMS.bak) ;;
+      p1) cp "$BK/p1-sums" "$P1/SHA256SUMS" ;;
+      r4) printf '%s\n' '{"version": 1, "passed": true, "data_partitions": [{"label": "mcdata", "files": 14}]}' >"$R4/verify.json" ;;
+      *) bind migration "$P1" "$P1/flash.bin" standalone ;;
+    esac
+  done
+  run_o1d
+  has O1-BOUND-OPERATIONAL
+}
+
+@test "O1d (failed transition): rbind failing after moving P1's binding stops, names the exact history file, retries nothing" {
+  setup_operational
+  accept_o1
+  cp "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/p1-session.json"
+  local text
+  text="$(block_text "$O1D" O1_DIR_NAME="$(basename "$O1")")"
+  run_text "mv() { case \"\$2\" in */recovery-session.json) return 1 ;; *) command mv \"\$@\" ;; esac; }
+FAKE_DATE=20261211-130000
+$text"
+  [ "$status" -eq 0 ]
+  has "no session is bound now"
+  lacks O1-BOUND-OPERATIONAL
+  refute_exists "$BK/recovery-session.json"
+  local h
+  h="$(find "$BK/recovery-session-history" -type f)"
+  [ "$(printf '%s\n' "$h" | wc -l | tr -d ' ')" = 1 ]
+  cmp -s "$h" "$BATS_TEST_TMPDIR/p1-session.json"
+  cmp -s "$h" "$BK/20261211-130000-o1-bind-operational/session-before.json"
+  has "HELD IN $h"
+  refute_exists "$BK/20261211-130000-o1-bind-operational/o1-bound.txt"
+}
+
+@test "O1d (failed transition): rbind refusing before the move leaves P1 bound and archives nothing" {
+  setup_operational
+  accept_o1
+  ROLLBACK_VERIFY_RC=1
+  export ROLLBACK_VERIFY_RC
+  run_o1d
+  has "nothing was bound"
+  lacks RBIND-OK
+  lacks O1-BOUND-OPERATIONAL
+  lacks "HELD IN"
+  session_unchanged
+}
+
+@test "O1d (fault injection): an rbind that reports success but binds something else, or drops the old binding, gets no marker" {
+  setup_operational
+  accept_o1
+  local text fault
+  text="$(block_text "$O1D" O1_DIR_NAME="$(basename "$O1")")"
+  # Each fault breaks exactly one post-check: the real rbind runs, then the fault changes what it left behind.
+  local -A faults=(
+    [wrong-context]="jq '.guest_filesystem = \"spiffs\"' \"\$BK/recovery-session.json\" >\"\$BK/s.json\" && command mv \"\$BK/s.json\" \"\$BK/recovery-session.json\""
+    [other-device]="jq '.device_mac = \"$OTHER_MAC\"' \"\$BK/recovery-session.json\" >\"\$BK/s.json\" && command mv \"\$BK/s.json\" \"\$BK/recovery-session.json\""
+    [dropped]="command rm -f \"\$BK\"/recovery-session-history/*"
+  )
+  for fault in wrong-context other-device dropped; do
+    bind migration "$P1" "$P1/flash.bin" standalone
+    rm -rf "$BK/recovery-session-history" "$BK"/*-o1-bind-operational
+    run_text "functions -c rbind real_rbind
+rbind() { real_rbind \"\$@\" || return; ${faults[$fault]}; }
+FAKE_DATE=20261211-130000
+$text"
+    has "RBIND-OK phase operational"
+    lacks O1-BOUND-OPERATIONAL || {
+      echo "marker printed with a faulty rbind ($fault)" >&2
+      return 1
+    }
+    refute_exists "$BK/20261211-130000-o1-bind-operational/o1-bound.txt"
+  done
+}
+
+@test "O1d scratch rehearsal: the dry run binds only inside its scratch folder; the real binding and history are unchanged" {
+  setup_operational
+  accept_o1
+  cp "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/p1-session.json"
+  FAKE_DATE=20261211-125900 run_block "$DRYRUN" O1_DIR_NAME="$(basename "$O1")"
+  [ "$status" -eq 0 ]
+  has DRYRUN-READY
+  local dry="$BK/20261211-125900-o1-bind-dryrun"
+  [ -d "$dry/$(basename "$O1")" ]
+  FAKE_DATE=20261211-130000 run_block "$O1D" O1_DIR_NAME="$(basename "$O1")" 'umask 077 && O1==>umask 077 && BK="'"$dry"'" && O1='
+  has O1-BOUND-OPERATIONAL
+  jq -e --arg d "$(realpath "$dry/$(basename "$O1")")" '.phase == "operational" and .backup_dir == $d' "$dry/recovery-session.json" >/dev/null
+  cmp -s "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/p1-session.json"
+  refute_exists "$BK/recovery-session-history"
+  [ -f "$dry/20261211-130000-o1-bind-operational/o1-bound.txt" ]
+  [ "$(folders o1-bind-operational)" = 0 ]
 }
