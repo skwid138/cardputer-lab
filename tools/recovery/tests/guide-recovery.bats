@@ -677,7 +677,7 @@ precheck_line() { printf '%s\n' "$1" | grep -F 'echo SESSION-MATCHES-SELECTION';
   twin="$(block_text "$TWIN")"
   [ "$(printf '%s\n' "$twin" | grep -cF 'echo SESSION-MATCHES-SELECTION')" = 1 ]
   expected="$(printf '%s\n' "$emergency" | awk '$0 == "rgate &&" { print "rgate"; exit } { print }')"
-  actual="$(printf '%s\n' "$twin" | grep -vF 'echo SESSION-MATCHES-SELECTION' | sed 's/-rollback-gate-only"/-emergency-restore"/')"
+  actual="$(printf '%s\n' "$twin" | grep -vF 'echo SESSION-MATCHES-SELECTION' | sed "s/-rollback-gate-only\"/-emergency-restore\"/; s/-rollback-gate-only'/-emergency-restore'/")"
   [ "$actual" = "$expected" ] || {
     diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2
     return 1
@@ -698,7 +698,7 @@ precheck_line() { printf '%s\n' "$1" | grep -F 'echo SESSION-MATCHES-SELECTION';
   before="$(shasum -a 256 "$FLASH_NOW")"
   run_twin operational "$O1" flash-current.bin
   [ "$status" -eq 0 ]
-  [[ "$output" == SESSION-MATCHES-SELECTION$'\n'"${BK:?}"/*-rollback-gate-only$'\n'"ROLLBACK-SOURCE $O1 IMAGE flash-current.bin PHASE operational"* ]]
+  [[ "$output" == SESSION-MATCHES-SELECTION$'\n'"${BK:?}"/*-rollback-gate-only$'\n'NEWEST-ROLLBACK-FOLDER$'\n'"ROLLBACK-SOURCE $O1 IMAGE flash-current.bin PHASE operational"* ]]
   has "bound for phase operational (launcher layout)"
   has GATE-OK
   lacks WRITE-COMPLETED
@@ -872,6 +872,37 @@ STALE_CASES="phase folder image digest device session p1 r4"
     lacks ROLLBACK-SOURCE
     refute_grep '^esp ' "$CALLS"
     [ "$(cat "$BK"/*-{emergency-restore,rollback-gate-only}/*.txt 2>/dev/null | shasum -a 256)" = "$before" ]
+  done
+}
+
+@test "emergency and twin: a clock behind an existing folder of its kind stops after mkdir, before the device, writing nothing" {
+  local block before
+  for block in emergency twin; do
+    fresh_bk
+    setup_bound_o1
+    if [ "$block" = emergency ]; then
+      FAKE_DATE=20261211-170000 run_emergency operational "$O1" flash-current.bin
+      has WRITE-COMPLETED
+    else
+      FAKE_DATE=20261211-170000 run_twin operational "$O1" flash-current.bin
+      has GATE-OK
+    fi
+    has NEWEST-ROLLBACK-FOLDER
+    poke "$FLASH_NOW" 0x200 0x00
+    before="$(shasum -a 256 <"$FLASH_NOW")"
+    : >"$CALLS"
+    if [ "$block" = emergency ]; then
+      FAKE_DATE=20261211-165900 run_emergency operational "$O1" flash-current.bin
+    else
+      FAKE_DATE=20261211-165900 run_twin operational "$O1" flash-current.bin
+    fi
+    [ "$status" -ne 0 ]
+    has 20261211-165900-
+    lacks NEWEST-ROLLBACK-FOLDER
+    lacks ROLLBACK-SOURCE
+    refute_grep '^esp ' "$CALLS"
+    [ "$(shasum -a 256 <"$FLASH_NOW")" = "$before" ]
+    [ -z "$(ls -A "$BK"/20261211-165900-*)" ]
   done
 }
 
@@ -1062,6 +1093,32 @@ no_restore_ok() {
         echo "7c ($variant) went on with $case_: $output" >&2
         return 1
       fi
+    done
+  done
+}
+
+@test "7c (both variants): a rerun in the same second, or a clock behind an existing 7c folder, stops before the device" {
+  local variant when first before
+  for variant in launcher standalone; do
+    for when in 20261211-140000 20261211-135900; do
+      fresh_bk
+      restored "$variant"
+      FAKE_DATE=20261211-140000 run_restore
+      has NEWEST-RESTORE-VERIFICATION
+      has RESTORE-OK
+      first="$BK/20261211-140000-postrestore"
+      before="$(cat "$first"/*.txt | shasum -a 256)"
+      : >"$CALLS"
+      FAKE_DATE="$when" run_restore
+      [ "$status" -ne 0 ]
+      lacks NEWEST-RESTORE-VERIFICATION
+      lacks RESTORE-OK
+      refute_grep '^esp ' "$CALLS" || {
+        echo "7c ($variant) touched the device at $when" >&2
+        return 1
+      }
+      if [ "$when" = 20261211-140000 ]; then has mkdir:; else refute_exists "$BK/$when-postrestore/restore-folder.txt"; fi
+      [ "$(cat "$first"/*.txt | shasum -a 256)" = "$before" ]
     done
   done
 }
@@ -1382,11 +1439,10 @@ review_refused() {
   [ "$(cat "$RF/SHA256SUMS")" = "$SUMS" ] || { echo "RF's SHA256SUMS changed" >&2; return 1; }
 }
 
-# Each case leaves the 15:00 read otherwise valid. later-restore-dated-earlier: the later restore's write log predates
-# 7c's read (a clock behind when it ran), so only the restore 7c recorded, not the time order, retires the read.
+# Each case leaves the 15:00 read otherwise valid.
 @test "7e review: only the newest final read, of the newest passed 7c, of the newest restore, records a success" {
   local case_
-  for case_ in none newer-final-failed newer-7c-failed later-restore later-restore-dated-earlier second-rollback restore-ok read-before-write; do
+  for case_ in none newer-final-failed newer-7c-failed later-restore second-rollback restore-ok read-before-write; do
     fresh_bk
     booted_after_restore
     reviewable_final
@@ -1403,11 +1459,6 @@ review_refused() {
       later-restore)
         FAKE_DATE=20261211-151000 run_emergency operational "$O1" flash-current.bin
         has WRITE-COMPLETED
-        ;;
-      later-restore-dated-earlier)
-        FAKE_DATE=20261211-151000 run_emergency operational "$O1" flash-current.bin
-        has WRITE-COMPLETED
-        touch -t 202001010000 "$BK/20261211-151000-emergency-restore/write-flash.log"
         ;;
       second-rollback)
         FAKE_DATE=20261211-151000 run_emergency operational "$O1" flash-current.bin
@@ -1436,6 +1487,32 @@ review_refused() {
       echo "the review of the earlier read went on with $case_" >&2
       return 1
     }
+  done
+}
+
+@test "7e review: a later restore or 7c whose clock is behind stops before the device, and the final read's records stay" {
+  local case_
+  for case_ in restore 7c; do
+    fresh_bk
+    booted_after_restore
+    reviewable_final
+    : >"$CALLS"
+    if [ "$case_" = restore ]; then
+      FAKE_DATE=20261211-120000 run_emergency operational "$O1" flash-current.bin
+      lacks NEWEST-ROLLBACK-FOLDER
+      lacks WRITE-COMPLETED
+    else
+      FAKE_DATE=20261211-135000 run_restore
+      lacks NEWEST-RESTORE-VERIFICATION
+      lacks RESTORE-OK
+    fi
+    [ "$status" -ne 0 ]
+    refute_grep '^esp ' "$CALLS" || {
+      echo "a $case_ behind the clock touched the device" >&2
+      return 1
+    }
+    [ "$(cat "$RF/SHA256SUMS")" = "$SUMS" ]
+    refute_exists "$RF/restored-state-ok.txt"
   done
 }
 
