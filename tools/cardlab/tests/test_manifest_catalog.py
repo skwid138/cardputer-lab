@@ -2,6 +2,9 @@
 
 The catalog (``docs/ecosystem/firmware-compatibility.md``) is the reviewed source of every class
 under policy A2; the manifest must not drift from it. To stay robust without parsing prose:
+- the class and level vocabularies are the catalog's definition tables: each bold name, spelled
+  in lower case with hyphens, is the manifest's value, in the same order, and the classes whose
+  "In the daily-use library?" cell starts with "Yes" are exactly the manifest's daily-use classes;
 - a catalog row is found by the pinned SHA-256 prefix in its first cell (exactly one row);
 - only the leading bold class and the leading validation level of a row are read;
 - a compatible-with-conditions entry's conditions must equal the catalog's text after the class,
@@ -21,7 +24,14 @@ from typing import Any
 import pytest
 
 from cardlab import launcher
-from cardlab.manifest import Firmware, Manifest, load
+from cardlab.manifest import (
+    CLASSES,
+    DAILY_USE_CLASSES,
+    VALIDATION_LEVELS,
+    Firmware,
+    Manifest,
+    load,
+)
 
 from firmware_builders import MANIFEST_SOURCE, entry, manifest, merged_blob, sha256, write_manifest
 
@@ -38,11 +48,6 @@ COLUMNS = [
     "Class and conditions",
     "Validation",
 ]
-CLASSES = {
-    "Compatible": "compatible",
-    "Compatible with conditions": "compatible-with-conditions",
-    "Incompatible": "incompatible",
-}
 LEVELS = {
     "Source-assessed": "source-assessed",
     "Binary-inspected": "binary-inspected",
@@ -54,6 +59,77 @@ _LEVEL_CELL = re.compile(r"\**(?P<name>Source-assessed|Binary-inspected|Hardware
 
 def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _definitions(text: str, header: str) -> list[list[str]]:
+    """The rows of the catalog's definition table that starts with ``header``."""
+    lines = text.splitlines()
+    start = lines.index(header)
+    rows = []
+    for line in lines[start + 2 :]:
+        if not line.startswith("|"):
+            break
+        rows.append(_cells(line))
+    assert rows, f"the definition table {header!r} is empty"
+    return rows
+
+
+def _spelled(name: str) -> str:
+    """A catalog name as the manifest spells it: Compatible with conditions is
+    compatible-with-conditions."""
+    return name.lower().replace(" ", "-")
+
+
+def _value(cell: str) -> str:
+    """The bold name a definition row starts with, as the manifest spells it. Text after the
+    bold name, such as "(scope)", is not part of it."""
+    name = re.match(r"\*\*(?P<name>[^*]+)\*\*", cell)
+    assert name is not None, f"no bold name in {cell!r}"
+    return _spelled(name["name"])
+
+
+def taxonomy_problems(text: str) -> list[str]:
+    """Every way the catalog's class and level definitions differ from the manifest's."""
+    problems = []
+    classes = _definitions(text, "| Class | Meaning | In the daily-use library? |")
+    defined = [_value(row[0]) for row in classes]
+    if defined != list(CLASSES):
+        problems.append(f"classes: catalog {defined}, manifest {list(CLASSES)}")
+    daily = [_value(row[0]) for row in classes if row[2].startswith("Yes")]
+    if daily != list(DAILY_USE_CLASSES):
+        problems.append(f"daily-use classes: catalog {daily}, manifest {list(DAILY_USE_CLASSES)}")
+    levels = [_value(row[0]) for row in _definitions(text, "| Level | Meaning |")]
+    if ["none", *levels] != list(VALIDATION_LEVELS):
+        problems.append(f"levels: catalog {levels}, manifest {list(VALIDATION_LEVELS)}")
+    return problems
+
+
+def test_the_catalogs_classes_and_levels_are_the_manifests() -> None:
+    assert taxonomy_problems(CATALOG.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        # A class the catalog defines and the manifest doesn't know.
+        (
+            "| **Incompatible** | Automatic",
+            "| **Quarantined** | Synthetic | No |\n| **Incompatible** | Automatic",
+            "classes:",
+        ),
+        # The daily-use column flipped for a class.
+        ("| Yes, at that exact asset |", "| No |", "daily-use classes:"),
+        # A level renamed.
+        ("| **Binary-inspected** |", "| **Image-inspected** |", "levels:"),
+    ],
+)
+def test_the_taxonomy_check_catches_a_catalog_that_disagrees(
+    old: str, new: str, expected: str
+) -> None:
+    text = CATALOG.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    problems = taxonomy_problems(text.replace(old, new))
+    assert [p[: len(expected)] for p in problems] == [expected], problems
 
 
 def guest_table() -> list[list[str]]:
@@ -96,7 +172,7 @@ def class_disagreements(manifest: Manifest, rows: list[list[str]]) -> list[str]:
         if cell is None:
             problems.append(f"{guest.key}: no bold class in {row[5]!r}")
             continue
-        if CLASSES.get(cell["name"]) != klass:
+        if _spelled(cell["name"]) != klass:
             problems.append(f"{guest.key}: class {klass}, catalog {cell['name']}")
         elif klass == "compatible-with-conditions":
             named = cell["rest"].removeprefix(": ").split("; ")
