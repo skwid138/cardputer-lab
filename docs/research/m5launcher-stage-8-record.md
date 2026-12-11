@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-10; accepted by the owner the same day. **Tracking:** [#5](https://github.com/skwid138/cardputer-lab/issues/5) (migration), [#9](https://github.com/skwid138/cardputer-lab/issues/9) (multi-firmware storage and lifecycle).
 > **Procedure:** the [migration guide](../guides/m5launcher-migration.md#real-migration)'s Stage 8 (8a–8j) as merged in [#72](https://github.com/skwid138/cardputer-lab/pull/72) (`main` `8d2dc7b`).
-> **Evidence:** every checkpoint is a full read-only flash read, verified against the device (`verify-flash` digest matched; same device MAC; secure boot and flash encryption disabled), kept privately outside this repository with checksums and notes. Identity prefixes, the MAC, digests of private images, private folder and script names, contact data, positions and message contents are deliberately omitted here.
+> **Evidence:** every checkpoint is a full read-only flash read, verified against the device (`verify-flash` digest matched), kept privately outside this repository with checksums and notes. The reads whose chain checks them (all but 8e's `R2` and 8f's post-write read `V`) also confirmed the same device MAC and secure boot and flash encryption disabled, and every gate checked both before its write. Identity prefixes, the MAC, digests of private images, private folder and script names, contact data, positions and message contents are deliberately omitted here.
 > **Predecessors:** [rehearsal attempt 2](m5launcher-rehearsal-attempt-2.md) (2026-12-02) and the disposable hardware session [#51](https://github.com/skwid138/cardputer-lab/issues/51) (S1–S7, accepted 2026-12-08).
 
 Labels: **[V]** verified against the cited source · **[HW✓]** observed on the device or in a device read · **[HW]** needs physical validation · **[I]** inference · **[?]** unresolved.
@@ -67,7 +67,7 @@ Labels: **[V]** verified against the cited source · **[HW✓]** observed on the
   - **After each write or erase** (8c, 8e2, 8e3, 8f): the guide's byte-range check against the previous read: only the planned range changed. After 8e2, 8e3 and 8f, `cardlab image verify` with the resident and guest roles, and `compare-unallocated`, also ran.
   - **Across the layout rebuild** (8d, 8e): `cardlab image verify` at checkpoint `A` and at `R2`, and a byte comparison of the `coredump` range against 8c's post-write read.
   - **From the first real boot on** (8g–8j): `cardlab image compare` with the roles and `--expect-boot-b`, each step's allow-list of the regions that may differ, and `compare-unallocated`.
-  - **Agent's independent checks at each step:** changed-sector counts and ranges, the device MAC (compared, never printed) and the security state.
+  - **Agent's independent checks:** changed-sector counts and ranges between consecutive reads and, at the checkpoints that checked them, the device MAC (compared, never printed) and the security state.
 
 ## Approval record
 
@@ -80,7 +80,7 @@ Labels: **[V]** verified against the cited source · **[HW✓]** observed on the
   The owner accepted these as recorded on 2026-12-10 (8e3 before 8f; 8d's steps with the formal acceptance). That is a retrospective acceptance of the results, not supplied approval wording. Nothing was repeated.
 - **Deviations, accepted as recorded:**
   - **8g:** the owner also looked at the channel screen; the guide's step names only the inbox and Settings → Firmware. `R3` showed `mcdata` byte-identical, so nothing was saved.
-  - **8h:** apps were mostly launched with Launcher's digit keys instead of the tile's Launch; the reload used the tile. The two start an app through the same function [V Launcher 3.0.0 `main.cpp:431-441`, `app_registry.cpp:376-400`, `591`], and no persistent difference was observed.
+  - **8h:** apps were mostly launched with Launcher's digit keys instead of the tile's Launch; the reload used the tile. The two start an app through the same function [V Launcher 3.0.0 `main.cpp:431-441`, `app_registry.cpp:376-400`, `591`], and the reads showed no persistent difference attributable to the launch method [I].
 - **Limitation:** 8d step 1's screen question was never answered: whether any restore prompt or layout menu appeared before onboarding. The owner reported that everything went as expected, with no screen-by-screen detail. Checkpoint `A` and `R2` are the device evidence for that step.
 - No unplanned install, table edit, retry, erase, repair or rollback happened.
 
@@ -88,7 +88,7 @@ Labels: **[V]** verified against the cited source · **[HW✓]** observed on the
 
 | Step | What happened | Checks |
 |---|---|---|
-| 8a | A fresh full read, `P1`, in download mode; the device hadn't booted since S7's final read. Verified against that read, accounted for, accepted, then bound as the migration's rollback image (phase `migration`, standalone), replacing S0's binding | 15/15 `image verify` checks with the real prefix; `P1-VERIFIED` in one attempt (`P1` byte-identical to S7's final read over all 8 MiB); one accounting line, explained; `P1-ACCEPTED`; `RBIND-OK` |
+| 8a | A fresh full read, `P1`, in download mode. It is byte-identical to S7's final read, so nothing was written in between; that the device didn't boot in between is [I]. Verified against that read, accounted for, accepted, then bound as the migration's rollback image (phase `migration`, standalone), replacing S0's binding | 15/15 `image verify` checks with the real prefix; `P1-VERIFIED` in one attempt (`P1` byte-identical to S7's final read over all 8 MiB); one accounting line, explained; `P1-ACCEPTED`; `RBIND-OK` |
 | 8b | The real data volume extracted from `P1` and repacked into 0x70000 with `spiffsgen.py` (owner) | `matches_source: true`; `spiffs verify`: every file equal, identity present, key pair consistent and equal to `P1`'s; `PACK-OK`; the agent's independent `spiffs verify` passed too |
 | 8c | Launcher 3.0.0 (1,431,680 bytes) written at 0x0 behind `rgate` | Safety read equal to `P1`; `GATE-OK`; esptool erased 0x0–0x15DFFF and verified the write; `ONLY-LAUNCHER-CHANGED`. Agent: the copy byte for byte at 0x0, the rest of its last sector `0xFF`, every byte from 0x15E000 equal to `P1` |
 | 8d step 1 | Stock MeshCore v0.5.0 installed from SD, booted once to onboarding, not completed | Covered by `A` |
@@ -106,7 +106,7 @@ Labels: **[V]** verified against the cited source · **[HW✓]** observed on the
 ## 8i: on the mesh
 
 - **Setup:** the Cap with a 915 MHz antenna, attached while unpowered; the frequency confirmed inside 902–928 MHz (the US preset) and unchanged; the real My ID throughout.
-- **Bluetooth [HW✓]:** the phone first hung on its old bond. The owner removed the bond in iOS's Bluetooth settings and paired again with the PIN; the Cardputer showed the connection, and the app loaded its data only after an app restart and a refresh of its device list. Many later disconnects and reconnects worked at once.
+- **Bluetooth [HW✓]:** the phone first hung on its old bond. The owner removed the bond in iOS's Bluetooth settings and paired again with the PIN; the Cardputer showed the connection, and the app loaded its data only after an app restart and a refresh of its device list. *(Later, after `R4`, the owner added that many disconnects and reconnects had since worked at once: a clarification, not part of 8i's evidence.)*
 - **Round 1 [HW✓]:** a direct message each way, both shown as delivered. The advert reached the peer node, which added no new or duplicate contact.
 - **Round 2 [HW✓]:** the private channel at its usual index and name, and one message each way on it.
 - **Passed:** radio delivery and Bluetooth function.
