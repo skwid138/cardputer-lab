@@ -1,0 +1,176 @@
+# Alternative layouts R-data and D [model]
+
+- Python 3.12.15
+- alt_layouts.py SHA-256 042638ccead4c17d66798f9817f971d2a2ea7387744033bd4e5b4d85bc52ac1b
+- launcher_flows.py SHA-256 745c3ce17a94ec46ccbdba3b72d94868f4e719c7f32dd8807bb36226412bfe6a
+- NOR faults: program ('prefix', 'bits'), erase ('partial', 'preprog') (solid only); SD: torn writes, optional SD-REVERT of the session's writes at the cut
+- Next boot: power-on class (PO) or software class (SW); then nobody touches the device (auto) or the owner opens Launcher and resumes (owner). Deterministic: no seeds except section 5
+- Designs: Stage 0's hardened contract with fixed slots, magic-byte gate and a dedicated record; "barrier" re-verifies a capture after a reboot; "mark" records each app's newest committed generation in the record
+
+## 1. Capacity on Stage 0's equal assumptions
+
+| Layout | Managed app slot | Data | Record reservation |
+|---|---|---|---|
+| R-data-fixed | 0x5A0000 at 0x250000 | `mcdata` 0x70000, `spiffs` 0x70000 | 0x10000 at the end |
+| D-fixed | 0x610000 at 0x1E0000 | `spiffs` 0x70000 | 0x10000 at the end |
+
+Packages modelled: meshcore 0x170000, bitpirate 0x3E0000, meshtastic 0x220000; all fit both slots.
+
+## 2. R-data's one-time migration from C/S2, one power cut per schedule
+
+- Stage 0 reference: stock delete of MeshCore's app (Launcher 3.0.0): 1492 cut schedules; findings: {'INV2:meshcore-flash-unlisted': 720, 'STUCK:brick': 56}
+    first INV2:meshcore-flash-unlisted: op #47 move-bitpir-16 [torn0:partial] next boot PO, owner auto -> auto:bitpirate
+    first STUCK:brick: op #100 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
+- managed, copy-first (copy + verify, one table write), then MeshCore and Bit Pirate back: 588 cut schedules; findings: {'STUCK:brick': 56}
+    first STUCK:brick: op #19 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
+- managed, table written before the copies, then MeshCore and Bit Pirate back: 588 cut schedules; findings: {'INV2:bitpirate-flash-unlisted': 84, 'INV2:meshcore-flash-unlisted': 84, 'STUCK:brick': 56}
+    first INV2:bitpirate-flash-unlisted: op #13 copy-spiffs-0 [before] next boot PO, owner auto -> launcher:L
+    first INV2:meshcore-flash-unlisted: op #6 copy-mcdata-0 [before] next boot PO, owner auto -> launcher:L
+    first STUCK:brick: op #5 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
+
+## 3. One managed slot, one power cut per schedule, over the rotation
+
+Rotation: use:meshcore / switch:bitpirate:restore / use:bitpirate / switch:meshtastic:fresh / use:meshtastic / switch:meshcore:restore / use:meshcore / switch:bitpirate:restore / use:bitpirate
+
+- R-data-fixed, fixed: switch:bitpirate:restore: 1008 cut schedules; findings: none
+- R-data-fixed, fixed: switch:bitpirate:restore + SD-REVERT: 1008 cut schedules; findings: none
+- R-data-fixed, fixed: switch:meshtastic:fresh: 772 cut schedules; findings: none
+- R-data-fixed, fixed: switch:meshtastic:fresh + SD-REVERT: 1480 cut schedules; findings: {'INV2:bitpirate-lost': 424}
+    first INV2:bitpirate-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- R-data-fixed, fixed: switch:meshcore:restore: 540 cut schedules; findings: none
+- R-data-fixed, fixed: switch:meshcore:restore + SD-REVERT: 540 cut schedules; findings: none
+- R-data-fixed, fixed: switch:bitpirate:restore: 1216 cut schedules; findings: none
+- R-data-fixed, fixed: switch:bitpirate:restore + SD-REVERT: 2368 cut schedules; findings: {'INV2:meshtastic-lost': 688}
+    first INV2:meshtastic-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- R-data-fixed, fixed + barrier: switch:bitpirate:restore: 1008 cut schedules; findings: none
+- R-data-fixed, fixed + barrier: switch:bitpirate:restore + SD-REVERT: 1008 cut schedules; findings: none
+- R-data-fixed, fixed + barrier: switch:meshtastic:fresh: 880 cut schedules; findings: none
+- R-data-fixed, fixed + barrier: switch:meshtastic:fresh + SD-REVERT: 940 cut schedules; findings: none
+- R-data-fixed, fixed + barrier: switch:meshcore:restore: 540 cut schedules; findings: none
+- R-data-fixed, fixed + barrier: switch:meshcore:restore + SD-REVERT: 540 cut schedules; findings: none
+- R-data-fixed, fixed + barrier: switch:bitpirate:restore: 1324 cut schedules; findings: none
+- R-data-fixed, fixed + barrier: switch:bitpirate:restore + SD-REVERT: 1396 cut schedules; findings: none
+- R-data-fixed, fixed + mark: switch:bitpirate:restore: 1044 cut schedules; findings: none
+- R-data-fixed, fixed + mark: switch:bitpirate:restore + SD-REVERT: 1044 cut schedules; findings: none
+- R-data-fixed, fixed + mark: switch:meshtastic:fresh: 820 cut schedules; findings: none
+- R-data-fixed, fixed + mark: switch:meshtastic:fresh + SD-REVERT: 1564 cut schedules; findings: {'INV2:bitpirate-lost': 448}
+    first INV2:bitpirate-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- R-data-fixed, fixed + mark: switch:meshcore:restore: 588 cut schedules; findings: none
+- R-data-fixed, fixed + mark: switch:meshcore:restore + SD-REVERT: 588 cut schedules; findings: none
+- R-data-fixed, fixed + mark: switch:bitpirate:restore: 1264 cut schedules; findings: none
+- R-data-fixed, fixed + mark: switch:bitpirate:restore + SD-REVERT: 2452 cut schedules; findings: {'INV2:meshtastic-lost': 712}
+    first INV2:meshtastic-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- R-data-fixed, fixed + barrier + mark: switch:bitpirate:restore: 1044 cut schedules; findings: none
+- R-data-fixed, fixed + barrier + mark: switch:bitpirate:restore + SD-REVERT: 1044 cut schedules; findings: none
+- R-data-fixed, fixed + barrier + mark: switch:meshtastic:fresh: 940 cut schedules; findings: none
+- R-data-fixed, fixed + barrier + mark: switch:meshtastic:fresh + SD-REVERT: 1012 cut schedules; findings: none
+- R-data-fixed, fixed + barrier + mark: switch:meshcore:restore: 588 cut schedules; findings: none
+- R-data-fixed, fixed + barrier + mark: switch:meshcore:restore + SD-REVERT: 588 cut schedules; findings: none
+- R-data-fixed, fixed + barrier + mark: switch:bitpirate:restore: 1408 cut schedules; findings: none
+- R-data-fixed, fixed + barrier + mark: switch:bitpirate:restore + SD-REVERT: 1492 cut schedules; findings: none
+- D-fixed, fixed: switch:bitpirate:restore: 1192 cut schedules; findings: none
+- D-fixed, fixed: switch:bitpirate:restore + SD-REVERT: 2320 cut schedules; findings: {'INV2:meshcore-lost': 676}
+    first INV2:meshcore-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- D-fixed, fixed: switch:meshtastic:fresh: 772 cut schedules; findings: none
+- D-fixed, fixed: switch:meshtastic:fresh + SD-REVERT: 1480 cut schedules; findings: {'INV1:bitpirate-ran-on-stale-version': 324, 'INV2:bitpirate-lost': 100}
+    first INV1:bitpirate-ran-on-stale-version: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+    first INV2:bitpirate-lost: op #40 fresh-spiffs-0 [torn0:partial+sd-revert] next boot PO, owner auto -> launcher:L
+- D-fixed, fixed: switch:meshcore:restore: 724 cut schedules; findings: none
+- D-fixed, fixed: switch:meshcore:restore + SD-REVERT: 1384 cut schedules; findings: {'INV2:meshtastic-lost': 442}
+    first INV2:meshtastic-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- D-fixed, fixed: switch:bitpirate:restore: 1192 cut schedules; findings: none
+- D-fixed, fixed: switch:bitpirate:restore + SD-REVERT: 2320 cut schedules; findings: {'INV2:meshcore-lost': 676}
+    first INV2:meshcore-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- D-fixed, fixed + barrier: switch:bitpirate:restore: 1288 cut schedules; findings: none
+- D-fixed, fixed + barrier: switch:bitpirate:restore + SD-REVERT: 1348 cut schedules; findings: none
+- D-fixed, fixed + barrier: switch:meshtastic:fresh: 868 cut schedules; findings: none
+- D-fixed, fixed + barrier: switch:meshtastic:fresh + SD-REVERT: 928 cut schedules; findings: none
+- D-fixed, fixed + barrier: switch:meshcore:restore: 820 cut schedules; findings: none
+- D-fixed, fixed + barrier: switch:meshcore:restore + SD-REVERT: 880 cut schedules; findings: none
+- D-fixed, fixed + barrier: switch:bitpirate:restore: 1288 cut schedules; findings: none
+- D-fixed, fixed + barrier: switch:bitpirate:restore + SD-REVERT: 1348 cut schedules; findings: none
+- D-fixed, fixed + mark: switch:bitpirate:restore: 1252 cut schedules; findings: none
+- D-fixed, fixed + mark: switch:bitpirate:restore + SD-REVERT: 2428 cut schedules; findings: {'INV2:meshcore-lost': 712}
+    first INV2:meshcore-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- D-fixed, fixed + mark: switch:meshtastic:fresh: 820 cut schedules; findings: none
+- D-fixed, fixed + mark: switch:meshtastic:fresh + SD-REVERT: 1564 cut schedules; findings: {'INV2:bitpirate-lost': 448}
+    first INV2:bitpirate-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- D-fixed, fixed + mark: switch:meshcore:restore: 808 cut schedules; findings: none
+- D-fixed, fixed + mark: switch:meshcore:restore + SD-REVERT: 1540 cut schedules; findings: {'INV2:meshtastic-lost': 490}
+    first INV2:meshtastic-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- D-fixed, fixed + mark: switch:bitpirate:restore: 1288 cut schedules; findings: none
+- D-fixed, fixed + mark: switch:bitpirate:restore + SD-REVERT: 2488 cut schedules; findings: {'INV2:meshcore-lost': 724}
+    first INV2:meshcore-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+- D-fixed, fixed + barrier + mark: switch:bitpirate:restore: 1372 cut schedules; findings: none
+- D-fixed, fixed + barrier + mark: switch:bitpirate:restore + SD-REVERT: 1444 cut schedules; findings: none
+- D-fixed, fixed + barrier + mark: switch:meshtastic:fresh: 940 cut schedules; findings: none
+- D-fixed, fixed + barrier + mark: switch:meshtastic:fresh + SD-REVERT: 1012 cut schedules; findings: none
+- D-fixed, fixed + barrier + mark: switch:meshcore:restore: 952 cut schedules; findings: none
+- D-fixed, fixed + barrier + mark: switch:meshcore:restore + SD-REVERT: 1036 cut schedules; findings: none
+- D-fixed, fixed + barrier + mark: switch:bitpirate:restore: 1432 cut schedules; findings: none
+- D-fixed, fixed + barrier + mark: switch:bitpirate:restore + SD-REVERT: 1516 cut schedules; findings: none
+
+## 4. Cross-check on Stage 0's C/S2 contract (launcher_flows.py, unchanged)
+
+The milestone extended by one more restore of Bit Pirate, so that an older generation exists when its newest capture is reverted; one cut during the third replace.
+
+- C/S2 fixed: replace:meshtastic:restore + SD-REVERT: 1732 cut schedules; findings: {'INV1:bitpirate-ran-on-stale-version': 210, 'INV2:bitpirate-lost': 210}
+    first INV1:bitpirate-ran-on-stale-version: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
+    first INV2:bitpirate-lost: op #40 restore-spiffs-0 [torn0:partial+sd-revert] next boot PO, owner auto -> launcher:L
+- C/S2 fixed + barrier: replace:meshtastic:restore + SD-REVERT: 1096 cut schedules; findings: none
+
+## 5. Seeded random schedules over the rotation (1,000 runs, seed 7, up to 4 cuts per run)
+
+- R-data-fixed, fixed: {'ok:converged': 994, 'ok:stopped-safely': 6}
+- R-data-fixed, fixed + SD-REVERT: {'INV2:bitpirate-lost': 225, 'INV2:meshtastic-lost': 170, 'ok:converged': 600, 'ok:stopped-safely': 5}
+    e.g. INV2:bitpirate-lost: run 3: use / switch:install-app-21:torn0:partial:PO:auto / recover:replaced / use / switch:install-app-head:before+sd-revert:SW:owner / use / switch / use / switch / use
+    e.g. INV2:meshtastic-lost: run 0: use / switch / use / switch / use / switch:rec-data:torn2:bits:PO:owner / use / switch:install-app-59:before+sd-revert:SW:owner / use
+- R-data-fixed, fixed + barrier: {'ok:converged': 982, 'ok:stopped-safely': 18}
+- R-data-fixed, fixed + barrier + SD-REVERT: {'ok:converged': 985, 'ok:stopped-safely': 15}
+- R-data-fixed, fixed + mark: {'ok:converged': 995, 'ok:stopped-safely': 5}
+- R-data-fixed, fixed + mark + SD-REVERT: {'INV2:bitpirate-lost': 224, 'INV2:meshtastic-lost': 171, 'ok:converged': 602, 'ok:stopped-safely': 3}
+    e.g. INV2:bitpirate-lost: run 3: use / switch:install-app-21:torn0:partial:PO:auto / recover:replaced / use / switch:install-app-head:before+sd-revert:SW:owner / use / switch / use / switch / use
+    e.g. INV2:meshtastic-lost: run 0: use / switch / use / switch / use / switch:rec-data:torn4:prefix:PO:owner / use / switch:install-app-59:before+sd-revert:SW:owner / use
+- R-data-fixed, fixed + barrier + mark: {'ok:converged': 987, 'ok:stopped-safely': 13}
+- R-data-fixed, fixed + barrier + mark + SD-REVERT: {'ok:converged': 985, 'ok:stopped-safely': 15}
+- D-fixed, fixed: {'ok:converged': 993, 'ok:stopped-safely': 7}
+- D-fixed, fixed + SD-REVERT: {'INV1:bitpirate-ran-on-stale-version': 241, 'INV2:bitpirate-lost': 1, 'INV2:meshcore-lost': 311, 'INV2:meshtastic-lost': 102, 'ok:converged': 341, 'ok:stopped-safely': 4}
+    e.g. INV1:bitpirate-ran-on-stale-version: run 14: use / switch / use / switch:install-app-head:torn0:prefix+sd-revert:SW:owner / use / switch:restore-spiffs-1:before+sd-revert:SW:owner / use / switch
+    e.g. INV2:bitpirate-lost: run 845: use / switch / use / switch:fresh-spiffs-4:torn0:preprog+sd-revert:PO:owner / use / switch / use / switch:rec-leaving:cut2:PO:owner / use
+- D-fixed, fixed + barrier: {'ok:converged': 991, 'ok:stopped-safely': 9}
+- D-fixed, fixed + barrier + SD-REVERT: {'ok:converged': 988, 'ok:stopped-safely': 12}
+- D-fixed, fixed + mark: {'ok:converged': 984, 'ok:stopped-safely': 16}
+- D-fixed, fixed + mark + SD-REVERT: {'INV2:bitpirate-lost': 185, 'INV2:meshcore-lost': 367, 'INV2:meshtastic-lost': 99, 'ok:converged': 343, 'ok:stopped-safely': 6}
+    e.g. INV2:bitpirate-lost: run 14: use / switch / use / switch:install-app-head:torn0:prefix+sd-revert:SW:owner / use / switch:restore-spiffs-1:before+sd-revert:SW:owner / use / switch / use
+    e.g. INV2:meshcore-lost: run 2: use / switch:install-app-10:before:PO:owner / use / switch / use / switch / use / switch:install-app-12:torn0:partial+sd-revert:PO:owner / use
+- D-fixed, fixed + barrier + mark: {'ok:converged': 984, 'ok:stopped-safely': 16}
+- D-fixed, fixed + barrier + mark + SD-REVERT: {'ok:converged': 985, 'ok:stopped-safely': 15}
+
+## 6. Costs per switch (uninterrupted, fixed + barrier)
+
+Erases are of each real 4 KiB sector; "identity" is the partition holding MeshCore's data (`mcdata`; in D the shared slot). A capture is one 448 KiB partition image on SD.
+
+| Layout | Step | Sessions | Table erases | Record erases | Identity sector erases | SD captures (identity) | MeshCore's data afterwards |
+|---|---|---|---|---|---|---|---|
+| C/S2 | replace:meshtastic:fresh | 2 | 0 | 6 | 0 | 1 (0) | flash |
+| C/S2 | launch:meshco | 1 | 0 | 0 | 0 | 0 (0) | flash |
+| C/S2 | launch:bitpir | 1 | 0 | 0 | 0 | 0 (0) | flash |
+| C/S2 | replace:bitpirate:restore | 2 | 0 | 6 | 0 | 1 (0) | flash |
+| R-data-fixed | switch:bitpirate:restore | 1 | 0 | 4 | 0 | 0 (0) | flash |
+| R-data-fixed | switch:meshtastic:fresh | 2 | 0 | 6 | 0 | 1 (0) | flash |
+| R-data-fixed | switch:meshcore:restore | 1 | 0 | 4 | 0 | 0 (0) | flash |
+| R-data-fixed | switch:bitpirate:restore | 2 | 0 | 6 | 0 | 1 (0) | flash |
+| D-fixed | switch:bitpirate:restore | 2 | 0 | 6 | 1 | 1 (1) | sd |
+| D-fixed | switch:meshtastic:fresh | 2 | 0 | 6 | 1 | 1 (0) | sd |
+| D-fixed | switch:meshcore:restore | 2 | 0 | 6 | 1 | 1 (0) | flash |
+| D-fixed | switch:bitpirate:restore | 2 | 0 | 6 | 1 | 1 (1) | sd |
+
+## 7. D keeping MeshCore's strict `mcdata` label: a relabel per MeshCore switch
+
+- One relabel is one partition-table write: 14 of its 15 cut points leave no valid table (USB recovery, #24). Two per MeshCore round trip; fixed D with a shared label needs none.
+
+## 8. What MeshCore needs to come back (fixed, after switching to Bit Pirate)
+
+- C/S2: no card -> launched; MeshCore's data is in flash; its SD generation rotted -> n/a (never on SD)
+- R-data-fixed: no card -> refused:no-sd; MeshCore's data is in flash; its SD generation rotted -> replaced
+- D-fixed: no card -> refused:no-sd; MeshCore's data is in sd; its SD generation rotted -> refused:no-verified-generation
