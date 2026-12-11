@@ -5,7 +5,7 @@ The MeshCore builds for the disposable hardware session: the stock control, the 
 - **Status:** implemented and automatically checked (offline builds, recipe and tree verification, image validity, version stamp, sizes, digests, reproducibility).
   - **Hardware-validated on disposable data** ([#51](https://github.com/skwid138/cardputer-lab/issues/51), 2026-12-06): the stock control passed S1, the fallback S2 and the target S3, each with a disposable identity.
   - **With the real identity:** since the real migration (Stage 8, [#5](https://github.com/skwid138/cardputer-lab/issues/5), 2026-12-10), the target `0.5.0-lab.1+8f9fc03b` is the device's resident, written by `fgate` from the exact binary that passed S3. That is evidence for this combined build only, never for either fork branch alone ([#29](https://github.com/skwid138/cardputer-lab/issues/29)).
-  - **Integration candidate `0.5.0-lab.2+1c0afb4a`** (2026-12-11, [below](#integration-candidate-82-79-80-built-2026-12-11)): built and automatically checked only. No hardware evidence, and not approved for deployment.
+  - **Integration candidate `0.5.0-lab.2+253aacb5`** (2026-12-11, [below](#integration-candidate-82-79-80-built-2026-12-11)): built and automatically checked only. No hardware evidence, and not approved for deployment.
 - **Decisions (owner, 2026-12-03):**
   - **B3:** validate stock v0.5.0 (control) → the combined fork → the optimized combined fork, keeping each optimization attributable. No newlib-nano, LTO, NimBLE or rebuilt framework libraries at this stage.
   - **C1:** lightweight recipe-based integration builds from clean upstream mirrors, ordered independent contribution patches, pinned inputs and verified source trees.
@@ -60,12 +60,13 @@ The deployed combination plus the three newer fork branches, as one lab build: [
 
 | Recipe | Firmware version | `firmware.bin` | Free in slot | Static RAM | `firmware.bin` SHA-256 | `firmware.elf` SHA-256 |
 |---|---|---|---|---|---|---|
-| `combined-opt-2` | `v0.5.0-lab.2+1c0afb4a` | 1,424,176 | 83,152 | 115,996 | `85544ddbd71008b480c3f1654eeae7d198a23436a31ed622dfccb084bfd795e5` | `5b30c935fa9961afd99da91c6dc60b941fe3451ebe6da501545e97ca61cd009c` |
+| `combined-opt-2` | `v0.5.0-lab.2+253aacb5` | 1,424,176 | 83,152 | 115,996 | `44939498be88472a543903cf4923fe140ffdad202cea6f2cda20afa3a0494cc1` | `94f006cdb052751197751fb835294a4775efa994b4efa06c005d877ea23b5488` |
 
-- **Recipe digest:** `1c0afb4aedad6590a909d71f7c755c18ea9b604c9209f1415b874a5ce6d78034`.
-- **Source:** tree `f8687b8e568701518e8ac2e8e82f83020a80c53b`. Its tar (`--integrate`, epoch 1797026084) has SHA-256 `c2797fb1bb4f72cc20b4ed193d3c85a9e86aa0b0451f534fa3804678dd2bf7b0`.
+- **Recipe digest:** `253aacb5ce87dea0d95147baa7f434172b1de55970f9c641eea1636d23dacd55`.
+- **Source:** tree `d7a66a6599ffd196d2052d8e9fc6d9580a2508f4`. Its tar (`--integrate`, epoch 1797026084) has SHA-256 `a49fcfeab387916ecca715152a9c85aa758643a4db3a22ff7ed3490dc6ca7831`.
 - **Against the deployed target [V]:** `firmware.bin` is 6,800 B larger and static RAM 272 B larger. cardlab's `slot plan` passes: the write would erase 0x170000–0x2cbfff, leaving 81,920 B of the slot unerased.
-- **Masked digest** (CI's masking, see [Build-only CI (C4)](#build-only-ci-c4)): `3fd60454dff99dd546dd33df0cc7b6c254df84162366b5171c35b8b94bb0fb5b`.
+- **Masked digest** (CI's masking, see [Build-only CI (C4)](#build-only-ci-c4)): `5b06fca18374db2659665980f4b57fa716c084b571dee1d5a732a48644f3a004`.
+- **History:** the first build of this recipe, the same day, was `0.5.0-lab.2+1c0afb4a` (tree `f8687b8e`). An independent review then changed the resolution (`onAppSend`'s place and three comments, below). That changed the tree, the recipe digest and the version, but not the code size. The first build is superseded.
 
 **Inputs**, merged onto v0.5.0 (`a06ed3a`) in this order:
 
@@ -80,12 +81,16 @@ The deployed combination plus the three newer fork branches, as one lab build: [
 - **Why PR #3 is not listed:** the script requires independent patches, so the stack enters through its head, PR #4.
 - **Epoch:** the latest of the patch heads' commit times (PR #4's).
 
-**Conflicts and their resolution.** The tracked resolution is [`resolutions/f8687b8e568701518e8ac2e8e82f83020a80c53b.patch`](resolutions/f8687b8e568701518e8ac2e8e82f83020a80c53b.patch), SHA-256 `1bf9252e…`.
+**Conflicts and their resolution.** The tracked resolution is [`resolutions/d7a66a6599ffd196d2052d8e9fc6d9580a2508f4.patch`](resolutions/d7a66a6599ffd196d2052d8e9fc6d9580a2508f4.patch), SHA-256 `c88611f1…`.
 
 - **`README.md` and `src/main.cpp`** (PR #2 onto PR #1): the deployed tree's resolution, unchanged, at new offsets. Applying `resolutions/e34760b….patch` to the accumulated files gives the new `README.md` exactly, and the new `main.cpp` except for the composition below [V].
 - **`test/host/run.sh`** (add/add): PR #1 and #2 add blob `542a168`; PR #3–#6 add `6cce034`, which adds `-fno-sanitize-recover=all`. The resolution takes `6cce034`.
-- **`src/chat_client.h`** (PR #5 onto PR #4): both change the send declarations. The resolution keeps both: PR #4's `bool sendDM` and `shareContact`, then PR #5's `onAppSend`.
-- **`src/main.cpp`, semantic, with no textual conflict:** PR #4 and PR #5 each define a wrapper named `app_link` around the app's link. Merged as they are, it is defined twice and does not compile. The resolution nests them, gate inside and tap outside (lab decision): `static RadioGateSerial gate(interface_manager);` then `static AppSendTap<BaseSerialInterface> app_link(gate, appSent);`. A send the gate refuses never reaches the engine or the tap.
+- **`src/chat_client.h`** (PR #5 onto PR #4): both change the send declarations, and the resolution keeps both.
+  - PR #4's `bool sendDM` and `shareContact` stay under PR #4's comment, which says that without a radio each send is refused at once, with nothing logged or queued.
+  - PR #5's `onAppSend` goes just above that comment: it is a logging callback that the comment's contract does not describe. In this build it is reached only through the gate.
+- **`src/main.cpp`, semantic, with no textual conflict:** PR #4 and PR #5 each define a wrapper named `app_link` around the app's link. Merged as they are, it is defined twice and does not compile.
+  - The resolution nests them, gate inside and tap outside (lab decision): `static RadioGateSerial gate(interface_manager);` then `static AppSendTap<BaseSerialInterface> app_link(gate, appSent);`. A send the gate refuses never reaches the engine or the tap.
+  - Three comments are adjusted to this nesting: the gate's ("inside the tap below"), the tap's (it passes every frame to and from the gate), and the loop's (the refusal is the gate's).
 - **Every other file both sides changed merged cleanly:** `chat_client.cpp`, `ui.cpp`, `ui.h`, `ui_screens.cpp` and, after PR #2, `README.md`. Beyond a read of the merged diffs, the build and the host suites below are their only checks.
 
 **Checks:**
@@ -94,21 +99,37 @@ The deployed combination plus the three newer fork branches, as one lab build: [
   - The pinned MeshCore library was placed in the tree's `.pio/libdeps`, so `companion_gate_test`'s cross-check against the engine's command list ran.
   - PR #1 and #2's runner (`542a168`) passes too. Each branch's own suite also passes at its own head.
   - Toolchain: Apple clang 21.0.0, ASan and UBSan.
-- **The composition [V, host]:** a lab host check, kept privately with the build, nests the real gate and the real tap as the resolved `main.cpp` does. Its `RadioGateSerial` is extracted from that file.
-  - Without a radio, refused sends never reach the engine and are not reported; a local command passes. With the radio, each accepted send is reported once.
-  - Mutants that bypass the gate, drop the tap, or make the gate ignore the radio state are killed.
-  - The reversed nesting survives. It is observably equivalent: the tap logs nothing on an error reply, which PR #5's own `testComposed` covers.
+- **The composition [V, host]:** [`app-link-check.sh`](app-link-check.sh) checks it in any tree that has both wrappers. It reads only the tree.
+  - **Static checks on `main.cpp`:** one `RadioGateSerial` class and instance, one `appSent()`, and one `app_link`, which is the `AppSendTap`. There is exactly one `startInterface()` call, `the_mesh.startInterface(app_link)`, and none passes `interface_manager`.
+  - **Then it runs the composition on the host:** [`app-link-check.cpp`](app-link-check.cpp) compiles the class and the three declarations, copied verbatim from `main.cpp`, with the tree's own `companion_gate.cpp` and `sent_msgs.cpp`. Only the app's link, the radio state, the chat client and the engine are fakes.
+  - **What it requires:** without a radio, text sends never reach the engine or the chat client, and the app gets the protocol's refusal; a local command passes. With the radio, each accepted send reaches the chat client once.
+  - **Tests:** [`tests/app-link-check.bats`](tests/app-link-check.bats) runs the check on every published recipe's `--integrate` tar. Only this recipe has both wrappers, and it passes.
+  - **Mutants:** seven edits applied to the integrated tree's `main.cpp` must each fail. The check runs on the edited tree itself, not a copy of the declarations. The edits:
+    - the tap wraps `interface_manager`, bypassing the gate;
+    - reversed nesting (gate outside, engine on the gate);
+    - the engine started on `interface_manager`;
+    - the tap dropped (PR #4's own wiring);
+    - both wrappers named `app_link` (the plain merge);
+    - the gate ignoring the radio state;
+    - `appSent` not reaching the chat client.
+  - **Mutants of the check itself:** a scratch copy of `app-link-check.sh` had five of its own guards broken one at a time, and each was caught by a failing test. The guards were the static gate, the behaviour verdict, the `startInterface(app_link)` match, the single-definition rule and the applicability test.
 - **Reproducibility [V]:**
   - **Source:** `--integrate` run twice from the fork clone, and once from a bare repository fetched by commit id from the public repositories (as CI does), wrote the same tar. An independent manual merge gave the same tree.
   - **Build:** built from two tree paths (118 and 139 characters) with one PlatformIO core path, `firmware.bin` and `firmware.elf` are byte-identical.
   - **Core path:** a lane-local APFS clone of the lab cache, not the deployed target's core path. So the exact digests are specific to that path, as described for the target; the masked digest is not. With this clone, `combined-opt` rebuilds to 1,417,376 B with the target's recorded masked digest (`abf10341…`).
 - **No fallback build.** The tree with the fallback's flags (`LAB` only; a legacy, experimental build) gives 1,513,312 B, 5,984 B more than the slot [V]. That size is path-dependent. So no `combined-2` recipe is produced.
-- **Version [V]:** `v0.5.0-lab.2+1c0afb4a` is 21 characters.
+- **Version [V]:** `v0.5.0-lab.2+253aacb5` is 21 characters.
   - PR #6 changes Settings' row layout (`rowText`, `src/display_text.cpp`): the value gets up to 30 columns and the label what is left, less one. So `Firmware` (8) stays whole.
-  - `FW_VERSION` appears at `src/ui.cpp:360`, `src/ui_screens.cpp:1608` and `src/main.cpp:509` (tree `f8687b8`).
+  - `FW_VERSION` appears at `src/ui.cpp:360`, `src/ui_screens.cpp:1608` and `src/main.cpp:509` (tree `d7a66a65`).
+  - **The splash cannot tell the versions apart [I].** As for the target, it is expected to show only `MeshCore Cardputer v0.5.0-lab`, the same for `lab.1` and `lab.2`; use Settings or the serial line.
+  - **The serial boot line changes** with PR #4 to `MeshCore Cardputer v<version>, boot ok at <ms> ms, free heap …`. Its `… v<version>, boot ok` prefix still matches what is described above for the target.
 - **Interoperability-sensitive identifiers:** unchanged. No patch touches `platformio.ini` or the MeshCore pin, and the image still reports `cardputer-v0.5.0`. The branches do change what the app sees (for example, the refusal reply without a radio); their pull requests describe it.
-- **Not built by CI.** The `meshcore-builds` firmware job builds `combined-opt` and `combined` only. The bats suite checks this recipe's version and digest and its resolution's file list.
-- **Provenance:** 2026-12-11, macOS 26.7.3 arm64, git 2.56.1, jq 1.8.2. The recipe has the same pins and flags as `combined-opt`. cardlab ran on Python 3.12.15, and the script was unchanged from `main`.
+- **CI builds no firmware from this recipe.** The `meshcore-builds` firmware job builds `combined-opt` and `combined` only. The suite job does cover it [V, locally]:
+  - it fetches every recipe's commits;
+  - its bats suite reconstructs every recipe and checks each tar against the recorded one;
+  - it runs the composition check and its mutants;
+  - it checks this recipe's version and digest.
+- **Provenance:** 2026-12-11, macOS 26.7.3 arm64, git 2.56.1, jq 1.8.2. The recipe has the same pins and flags as `combined-opt`. cardlab ran on Python 3.12.15, and `mc-test-build.sh` was unchanged from `main`.
 
 ## Recipe format
 
@@ -354,7 +375,7 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
   - `SHA256SUMS` over all of them.
 - `--repo` and `--integrate` only read the clone (`cat-file`, `rev-parse`, `merge-base`, and objects through alternates).
 - **The app description cardlab reports is the framework's** (`arduino-lib-builder`, `esp-idf: v4.4.7 38eeba213a`), not the lab version [V]. The lab version is in the splash string.
-- **Tests:** `bats research/meshcore-builds/tests` (66 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`, and git ≥ 2.45). CI runs them on Linux and macOS ([Build-only CI (C4)](#build-only-ci-c4)). They cover:
+- **Tests:** `bats research/meshcore-builds/tests` (80 tests; needs uv's Python 3.12 or `CARDLAB_PYTHON`, and git ≥ 2.45). CI runs them on Linux and macOS ([Build-only CI (C4)](#build-only-ci-c4)). They cover:
   - argument and recipe validation, digest properties, and input checks against a fixture repository;
   - integration from a fixture repository, clean and with a tracked resolution. They check the clone is untouched and every refusal: unlisted conflicts, listed non-conflicts, a missing resolution, one touching other files, one giving another tree, and one for a recipe without conflicts;
   - recipe builds against a fake cache. Its `pio` ([`tests/fixtures/pio`](tests/fixtures/pio)) writes a structurally valid ESP32-S3 app made with cardlab's own test builders ([`tests/fixtures/make-app-image.py`](tests/fixtures/make-app-image.py)), and the log lines the script checks;
@@ -373,7 +394,12 @@ cmp <w>/r3-out/firmware.elf <w>/r3b-out/firmware.elf
     - the in-build reconstruction: with a resolution, refusing a tree the commits do not produce, and refusing a wrong resolution;
     - a symlink in the seeded copy before and after compilation;
   - reproducibility: the stub, like the compiler, keeps the build path unless a prefix map maps it. So the second-directory comparison can see a path leak, and the test shows it does without the map;
-  - legacy mode's labelling and snapshot.
+  - legacy mode's labelling and snapshot;
+  - `app-link-check.sh` ([Integration candidate](#integration-candidate-82-79-80-built-2026-12-11)), in `tests/app-link-check.bats`: its usage, applicability and static refusals on synthetic trees. Nine more of its tests need the recipes' commits:
+    - set `MC_FORK_REPO` to a repository that holds them, either a fork clone with upstream fetched or a bare repository fetched by commit id. They skip without it; with `REQUIRE_MC_FORK_REPO=1`, as in CI, they fail instead;
+    - they reconstruct every published recipe and check its tar against the recorded one;
+    - they run the check on each integrated tree and on seven `main.cpp` mutants;
+    - they also need perl and a C++17 compiler with ASan and UBSan.
 - **Targeted mutation checks (2026-12-03):** each guarded condition was broken in turn in a scratch copy.
   - **First pass (28 guards):** tree, `.git`, pins, log, stamp, app version, version base, stamp order, recipe validation, input checks and digest. 6 gaps were closed with stub knobs and tests.
     - **Correction:** the independent review later showed the stamp-presence guard still survived. The test's knob also tripped the stock-splash check, and the test matched only "version". The knob now embeds an unrelated version, the test matches the guard's own message, and the mutant is killed.
@@ -391,6 +417,8 @@ The [`meshcore-builds`](../../.github/workflows/meshcore-builds.yml) workflow ru
 
 - **Triggers:** manual dispatch, plus pull requests and pushes to `main` that change this folder, `tools/cardlab/src`, `manifests/firmware.toml` or the workflow.
 - **Build tooling** (ubuntu-latest and macos-latest): shellcheck (`-S warning`), shfmt (`-i 2 -ci`, bats dialect for the suite) and `bats research/meshcore-builds/tests`.
+  - Before bats, the job fetches every recipe's base and patch commits by id from the public repositories, as the firmware job does.
+  - bats runs with `MC_FORK_REPO` set and `REQUIRE_MC_FORK_REPO=1`, so the reconstruction and app-link tests never skip there. This covers recipes the firmware job does not build, such as `combined-opt-2`.
 - **Firmware builds:** always on ubuntu-latest. On macos-latest only on manual dispatch, when this folder or the workflow changes, or on a push of several commits, which the scope check does not diff. Only those files can change the firmware bytes; cardlab and the manifest decide only the checks. Each run:
   1. fetches the recipes' base and patch commits by id from the public repositories into a scratch bare repository;
   2. runs `--describe --repo` and `--integrate` for each recipe;
