@@ -51,7 +51,7 @@
       "src/main.cpp",
       "test/host/run.sh"
     ],
-    "tree": "f8687b8e568701518e8ac2e8e82f83020a80c53b"
+    "tree": "d7a66a6599ffd196d2052d8e9fc6d9580a2508f4"
   },
   "build": {
     "env": "cardputer_adv_lora1262",

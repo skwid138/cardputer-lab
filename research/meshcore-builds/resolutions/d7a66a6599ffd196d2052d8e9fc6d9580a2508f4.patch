@@ -16,7 +16,7 @@ index 9be3e43..af5c70f 100644
  error), MeshCore shows what it found and formats only after you press **F** twice, as two separate presses (keys held
  or pressed before the screen appears don't count); any other key powers off and keeps everything. A blank partition (a
 diff --git a/src/chat_client.h b/src/chat_client.h
-index ef439fe..3216141 100644
+index ef439fe..58a0a2d 100644
 --- a/src/chat_client.h
 +++ b/src/chat_client.h
 @@ -7,6 +7,7 @@
@@ -51,16 +51,17 @@ index ef439fe..3216141 100644
    RptSnr rpt_snr[MAX_RPT_SNR];
    int rpt_snr_next = 0;
    PktLog pkt_log[PKT_LOG_SIZE];
-@@ -149,6 +142,7 @@ public:
-   bool sendChannel(int channel_idx, const char* text);
-   bool sendDM(ContactInfo& to, const char* text);
-   bool shareContact(ContactInfo& c);   // false also when no advert of it is stored
-+  void onAppSend(const AppSend& s);   // the phone app sent a text message through us (AppSendTap)
+@@ -143,6 +136,8 @@ public:
+   void setAddMode(int mode, bool overwrite);
+   bool overwrite() { return node().autoadd_config & 0x01; }   // AUTO_ADD_OVERWRITE_OLDEST
  
-   int  joinChannel(const char* name, const uint8_t* secret, int secret_len);   // index, or -1 if full
-   void leaveChannel(int idx);
++  void onAppSend(const AppSend& s);   // the phone app sent a text message through us (AppSendTap)
++
+   // Sends, and discovery, tests and traces below: without a radio (radio_status) each is refused at once (false),
+   // with nothing logged or queued.
+   bool sendAdvert(bool flood);
 diff --git a/src/main.cpp b/src/main.cpp
-index 9357001..8f9aedc 100644
+index 9357001..c729dcd 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -14,6 +14,7 @@
@@ -71,7 +72,7 @@ index 9357001..8f9aedc 100644
  
  // Same objects and setup order as MeshCore's companion_radio main.cpp: the official engine serves the phone app
  // over Bluetooth, and the device UI (ChatClient + ui) is its listener. MeshCore's store reaches the data volume
-@@ -25,9 +26,6 @@ SimpleMeshTables tables;
+@@ -25,15 +26,12 @@ SimpleMeshTables tables;
  MyMesh the_mesh(radio_driver, fast_rng, rtc_clock, tables, store);
  MultiSerialInterface interface_manager;
  SerialBLEInterface bluetooth_interface;
@@ -81,14 +82,22 @@ index 9357001..8f9aedc 100644
  
  bool radio_ok = false;
  uint32_t loop_max_ms = 0;
+ 
+-// The phone app's link as the engine sees it. Without a radio, a command that would transmit is answered here with
+-// the protocol's error reply and never reaches the engine (companion_gate.h); everything else passes untouched.
++// The gate on the phone app's link, inside the tap below. Without a radio, a command that would transmit is answered
++// here with the protocol's error reply and never reaches the tap or the engine (companion_gate.h); the rest passes.
+ class RadioGateSerial : public BaseSerialInterface {
+   BaseSerialInterface& link;
+ public:
 @@ -47,7 +45,11 @@ public:
    size_t writeFrame(const uint8_t src[], size_t len) override { return link.writeFrame(src, len); }
    size_t checkRecvFrame(uint8_t dest[]) override { return gateRecvFrame(link, radio_status.ready(), dest); }
  };
 -static RadioGateSerial app_link(interface_manager);
 +static RadioGateSerial gate(interface_manager);
-+// The engine talks to the app through this: it passes everything through and logs the app's text sends (sent_msgs.h)
-+// The gate is inside the tap: a send it refuses never reaches the engine, so the tap neither sees nor logs it.
++// The engine talks to the app through this tap: it passes every frame to and from the gate unchanged and logs the
++// app's text sends (sent_msgs.h). A send the gate refuses never reaches the engine; the tap neither sees nor logs it.
 +static void appSent(const AppSend& s) { client.onAppSend(s); }
 +static AppSendTap<BaseSerialInterface> app_link(gate, appSent);
  
@@ -100,7 +109,8 @@ index 9357001..8f9aedc 100644
  
 -// ---- data partition and identity: never wiped without the owner ----
 +// ---- which partition holds the node's data (data_partition.h) ----
-+
+ 
+-// What the label-less SPIFFS.begin() mounts: ESP-IDF takes the first SPIFFS-subtype partition in the table.
 +#ifndef DATA_PARTITION
 +  #define DATA_PARTITION "meshcore"   // build flag: -D DATA_PARTITION='"name"'
 +#endif
@@ -109,8 +119,7 @@ index 9357001..8f9aedc 100644
 +#endif
 +static_assert(sizeof(DATA_PARTITION) <= 17, "partition labels are at most 16 characters");
 +#define MAX_DATA_PARTS 32
- 
--// What the label-less SPIFFS.begin() mounts: ESP-IDF takes the first SPIFFS-subtype partition in the table.
++
 +// The chosen partition. SPIFFS.begin(), the format after a failed mount and SPIFFS.format() (factory reset, also
 +// the phone app's) all reach it through its label.
  static const esp_partition_t* data_part;
@@ -215,6 +224,15 @@ index 9357001..8f9aedc 100644
    data_volume.identityWritable(identityWritable(id_step));
    store.begin();
    the_mesh.begin();
+@@ -452,7 +514,7 @@ void loop() {
+   uint32_t loop_start = millis();
+   // Nothing is received or transmitted until onboarding has picked a legal region. Without a radio the engine
+   // still runs, for the phone app and the device's own data; nothing can transmit: the radio wrapper refuses every
+-  // send (target.cpp), the app's link refuses commands that would (app_link), and so does the chat client.
++  // send (target.cpp), the app's link refuses commands that would (gate), and so does the chat client.
+   if (prefs.onboarded) {
+     the_mesh.loop();
+     interface_manager.loop();
 diff --git a/test/host/run.sh b/test/host/run.sh
 index 542a168..6cce034 100755
 --- a/test/host/run.sh
