@@ -1274,7 +1274,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 - Every checkpoint read printed `CHECKPOINT-OK`. *Met in Stage 8 (2026-12-10).*
 - **The rollback was exercised for real** (Stage 7) and restored the real identity. *Met in rehearsal attempt 2 (2026-12-02): byte-identical to `P0`, verified on the mesh.* Stage 8 ran no restore; `P1` stays bound ([#76](https://github.com/skwid138/cardputer-lab/issues/76)).
 - No secret material was printed, committed or written inside the repository. *Met in Stage 8 (2026-12-10): reports printed check names, sizes and counts; the MAC and the identity prefix were compared, not printed; the reads and scripts stay outside the repository.*
-- Any co-install policy is recorded (as an ADR only if it passes the three gates).
+- Any co-install policy is recorded (as an ADR only if it passes the three gates). *Met in Stage 8's close-out (2026-12-10): [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md).*
 
 ## If something goes wrong
 

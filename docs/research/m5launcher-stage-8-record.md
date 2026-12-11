@@ -26,6 +26,7 @@ Labels: **[V]** verified against the cited source · **[HW✓]** observed on the
 - **Stock Launcher 3.0.0,** the upstream release binary.
 - **The combined lab build `0.5.0-lab.1+8f9fc03b`:** zbruceli MeshCore v0.5.0 (`a06ed3a`) with the owner's fork PRs #1 (`fix/no-silent-format`) and #2 (`feat/data-partition-by-label`) combined, built with `DATA_PARTITION="mcdata"` in strict mode ([build recipes](../../research/meshcore-builds/README.md)). It is never evidence for either fork branch alone ([#29](https://github.com/skwid138/cardputer-lab/issues/29)), nor for the stock release as the resident (8d ran the stock release only until 8e3 replaced it).
 - **Bit Pirate v1.8,** the pinned release.
+- **The co-install decision** this validates is [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md), scoped the same way.
 - **One device, one run, success paths only.** No step failed and nothing was retried. Every failure path in the guide's blocks is stub-tested only (`tools/recovery/tests/guide-stage8.bats`).
 
 ## Tested versions
