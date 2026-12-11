@@ -238,7 +238,7 @@ block_text() {
 # Runs TEXT under zsh -f after the stubs.
 run_text() {
   { cat "$STUBS"; printf '%s\n' "$1"; } >"$BATS_TEST_TMPDIR/block.zsh"
-  run env -u PORT -u REPO zsh -f "$BATS_TEST_TMPDIR/block.zsh"
+  run env -u PORT -u REPO -u RV -u EP -u RF -u SUMS zsh -f "$BATS_TEST_TMPDIR/block.zsh"
 }
 
 run_block() {
@@ -1185,8 +1185,7 @@ no_final_read() {
     chmod 600 "$RV/restore-ok.txt"
     printf '%s\n' "$bad" >"$RV/restore-ok.txt"
     run_final
-    lacks COMPARE-OK
-    no_final_read || {
+    { lacks COMPARE-OK && no_final_read; } || {
       echo "a final read started with a record holding '$bad'" >&2
       return 1
     }
@@ -1220,8 +1219,7 @@ no_final_read() {
         ;;
     esac
     run_final
-    lacks COMPARE-OK
-    no_final_read || {
+    { lacks COMPARE-OK && no_final_read; } || {
       echo "a final read started with $case_" >&2
       return 1
     }
@@ -1245,8 +1243,7 @@ no_final_read() {
         run_final "$O1" flash.bin
         ;;
     esac
-    lacks COMPARE-OK
-    no_final_read || {
+    { lacks COMPARE-OK && no_final_read; } || {
       echo "a final read started with $case_" >&2
       return 1
     }
@@ -1326,6 +1323,25 @@ no_final_read() {
 
 run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basename "$1")"; }
 
+# A passed 7e final read at TIME (default 15:00) with a review explaining every line. Sets RF and SUMS (RF's
+# SHA256SUMS as the read recorded it).
+reviewable_final() {
+  FAKE_DATE="${1:-20261211-150000}" run_final
+  has NO-NEW-COREDUMP || return 1
+  RF="$BK/${1:-20261211-150000}-restored-final"
+  review_all "$RF"
+  SUMS="$(cat "$RF/SHA256SUMS")"
+  export RF SUMS
+}
+
+# The review of RF was refused and recorded nothing: no success, no record of it, RF's evidence list unchanged.
+review_refused() {
+  [ "$status" -ne 0 ] || { echo "the review succeeded: $output" >&2; return 1; }
+  lacks RESTORED-STATE-OK || return 1
+  refute_exists "$RF/restored-state-ok.txt" || return 1
+  [ "$(cat "$RF/SHA256SUMS")" = "$SUMS" ] || { echo "RF's SHA256SUMS changed" >&2; return 1; }
+}
+
 @test "7e review: RESTORED-STATE-OK only when every line is explained and nothing changed since" {
   booted_after_restore
   run_final
@@ -1337,6 +1353,12 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
   lacks RESTORED-STATE-OK
   has "UNEXPLAINED DIFF partition:nvs"
   refute_exists "$rf/restored-state-ok.txt"
+  sed 's/$/:   /' "$rf/accounting.txt" >"$rf/accounting-review.txt"
+  RF="$rf"
+  SUMS="$(cat "$rf/SHA256SUMS")"
+  run_final_review "$rf"
+  review_refused
+  has "UNEXPLAINED DIFF partition:nvs"
   sed 's/$/: explained (synthetic)/' "$rf/accounting.txt" >"$rf/accounting-review.txt"
   chmod 600 "$rf/verify.json"
   printf '%s\n' '{"changed": true}' >"$rf/verify.json"
@@ -1361,26 +1383,27 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
   run_final
   has COMPARE-OK
   lacks NO-NEW-COREDUMP
-  local rf
-  rf="$(final_folder)"
-  review_all "$rf"
-  run_final_review "$rf"
-  lacks RESTORED-STATE-OK
+  RF="$(final_folder)"
+  SUMS="$(cat "$RF/SHA256SUMS")"
+  review_all "$RF"
+  run_final_review "$RF"
+  review_refused
   forget_final
   COMPARE_JSON="$(compare_json partition:mcdata partition:spiffs)"
   export COMPARE_JSON
   run_final
   lacks COMPARE-OK
-  rf="$(final_folder)"
-  review_all "$rf"
-  run_final_review "$rf"
-  lacks RESTORED-STATE-OK
-  refute_exists "$rf/restored-state-ok.txt"
+  RF="$(final_folder)"
+  SUMS=""
+  refute_exists "$RF/SHA256SUMS"
+  review_all "$RF"
+  run_final_review "$RF"
+  review_refused
 }
 
 @test "7e review (stale or forged record): the reports, verify.json and 7c's folder are read again, and changed evidence is refused" {
   local case_ rf
-  for case_ in passed region unallocated empty verified identity image final record changed; do
+  for case_ in passed region guest unallocated empty verified identity unchecked image final record restore-record changed; do
     fresh_bk
     booted_after_restore
     run_final
@@ -1391,6 +1414,7 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
     case "$case_" in
       passed) jq -c '.passed = false' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
       region) jq -c '.regions += [{"name": "partition:bitpir", "equal": false}]' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
+      guest) jq -c '(.regions[] | select(.name == "partition:spiffs") | .equal) = false' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
       unallocated) printf '%s\n' '{"version": 1, "passed": false}' >"$rf/unallocated.json" ;;
       empty)
         : >"$rf/accounting.txt"
@@ -1398,9 +1422,14 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
         ;;
       verified) jq -c '.passed = false' "$rf/verify.json" >"$rf/v.json" && mv "$rf/v.json" "$rf/verify.json" ;;
       identity) jq -c '(.checks[] | select(.name == "identity_matches_source") | .passed) = false' "$rf/verify.json" >"$rf/v.json" && mv "$rf/v.json" "$rf/verify.json" ;;
+      unchecked) jq -c '.checks = []' "$rf/verify.json" >"$rf/v.json" && mv "$rf/v.json" "$rf/verify.json" ;;
       image) jq -c --arg z "$ZEROS" '.a.sha256 = $z' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
       final) jq -c --arg z "$ZEROS" '.b.sha256 = $z' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
       record) printf '%s\n' "$BK/20261211-135900-postrestore" >"$rf/restore-verification.txt" ;;
+      restore-record)
+        mkdir -m 700 "$BK/20261211-120000-emergency-restore"
+        printf '%s\n' "$BK/20261211-120000-emergency-restore" >"$RV/restore-folder.txt"
+        ;;
       changed) jq -c . "$rf/verify.json" >"$rf/v.json" && mv "$rf/v.json" "$rf/verify.json" ;;
     esac
     if [ "$case_" = changed ]; then
@@ -1412,31 +1441,13 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
         return 1
       }
     fi
+    RF="$rf" SUMS="$(cat "$rf/SHA256SUMS")"
     run_final_review "$rf"
-    lacks RESTORED-STATE-OK || {
-      echo "recorded a success with a forged $case_" >&2
+    review_refused || {
+      echo "the review went on with a forged $case_" >&2
       return 1
     }
   done
-}
-
-# A passed 7e final read at TIME (default 15:00) with a review explaining every line. Sets RF and SUMS (RF's
-# SHA256SUMS as the read recorded it).
-reviewable_final() {
-  FAKE_DATE="${1:-20261211-150000}" run_final
-  has NO-NEW-COREDUMP || return 1
-  RF="$BK/${1:-20261211-150000}-restored-final"
-  review_all "$RF"
-  SUMS="$(cat "$RF/SHA256SUMS")"
-  export RF SUMS
-}
-
-# The review of RF was refused and recorded nothing: no success, no record of it, RF's evidence list unchanged.
-review_refused() {
-  [ "$status" -ne 0 ] || { echo "the review succeeded: $output" >&2; return 1; }
-  lacks RESTORED-STATE-OK || return 1
-  refute_exists "$RF/restored-state-ok.txt" || return 1
-  [ "$(cat "$RF/SHA256SUMS")" = "$SUMS" ] || { echo "RF's SHA256SUMS changed" >&2; return 1; }
 }
 
 # Each case leaves the 15:00 read otherwise valid.
@@ -1513,6 +1524,36 @@ review_refused() {
     }
     [ "$(cat "$RF/SHA256SUMS")" = "$SUMS" ]
     refute_exists "$RF/restored-state-ok.txt"
+  done
+}
+
+@test "7e review: the current cycle stays reviewable: a passing final read after a failed one, and a second rollback's own records" {
+  local case_
+  for case_ in retry second-rollback; do
+    fresh_bk
+    booted_after_restore
+    if [ "$case_" = retry ]; then
+      UNALLOC_RC=1 FAKE_DATE=20261211-150000 run_final
+      has NEWEST-FINAL-READ
+      lacks UNALLOCATED-OK
+      reviewable_final 20261211-151000
+    else
+      reviewable_final
+      FAKE_DATE=20261211-151000 run_emergency operational "$O1" flash-current.bin
+      has WRITE-COMPLETED
+      touch -t 202001010000 "$BK/20261211-151000-emergency-restore/write-flash.log"
+      EP="$BK/20261211-151000-emergency-restore" FAKE_DATE=20261211-151500 run_restore
+      has RESTORE-OK
+      poke "$FLASH_NOW" 0x300000 0x00
+      RV="$BK/20261211-151500-postrestore"
+      reviewable_final 20261211-152000
+    fi
+    run_final_review "$RF"
+    [ "$status" -eq 0 ] && has RESTORED-STATE-OK || {
+      echo "the current cycle's review was refused ($case_): $output" >&2
+      return 1
+    }
+    [ "$(cat "$RF/restored-state-ok.txt")" = RESTORED-STATE-OK ]
   done
 }
 
