@@ -628,16 +628,30 @@ grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 - **No `GATE-OK`:** nothing was written. If `rgate` names the recovery session (another source or phase, or none), check the binding ([recovery session](#recovery-session)); don't rebind without approval.
 - The write prints nothing while it runs (attempt 2: about 23 s for 8 MiB). **Don't interrupt it or unplug the device**; wait for the summary.
 
-**7c. Post-restore verification (read-only, before booting):**
+**7c. Post-restore verification (read-only, before booting).** Its first line names the restored source as the restore did: for Stage 7, `RB` is `P0`'s folder and `RBIMG=flash.bin`; after an [emergency rollback](#emergency-rollback-write), the folder and image name that block selected. This block is for a **standalone** source (`P0`, `P1`); a Launcher-layout source (`O1`) uses its Launcher variant below.
 
 ```sh
-umask 077 && V="$BK/$(date +%Y%m%d-%H%M%S)-stage7-postwrite" &&
-mkdir -m 700 "$V" && macrec "$V/mac.txt" && cmp -s "$P0/mac.txt" "$V/mac.txt" && security_ok "$V/security.txt" && esp verify-flash 0x0 "$P0/flash.bin" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cmp "$P0/flash.bin" "$V/flash-current.bin" && cardlab image compare "$P0/flash.bin" "$V/flash-current.bin" > "$V/compare.json" && echo RESTORE-OK
+umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && IMG="$RB/$RBIMG" &&
+[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" &&
+mkdir -m 700 "$RV" && echo "$RV" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --identity-source "$IMG" --identity-source-partition spiffs > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
 ```
 
-- *Expect:* `RESTORE-OK`: the whole flash verifies against `P0`, and a fresh read is byte-identical to it (`compare` reports `identical: true`).
+- *Expect:* the folder path, two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, `compare` passing, and `RESTORE-OK` (also in `$RV/restore-ok.txt`, written only when every step before it passed).
+- That establishes the **exact restoration, before anything boots:** the same device with security off, the whole flash verifying against the image, and a fresh read **byte-identical** to it (`cmp`; byte equality is the criterion, `verify-flash` compares digests). The identity file is compared with the restored image's own (`--identity-source "$IMG"`): the bound snapshot's identity in its own layout, not a fixed expectation of `P1`'s.
+- **No `RESTORE-OK`: don't boot.** Keep the device in download mode and report ([if something goes wrong](#if-something-goes-wrong)).
 
-**7d. Boot and verify [HW].**
+**7c, Launcher variant (a Launcher-layout source such as `O1`; read-only, before booting).** The same first line and checks, with the layout's roles: `mcdata` is the resident holding the identity, `spiffs` the guest's LittleFS.
+
+```sh
+umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && IMG="$RB/$RBIMG" &&
+[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" &&
+mkdir -m 700 "$RV" && echo "$RV" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --identity-source "$IMG" --identity-source-partition mcdata > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
+```
+
+- *Expect* as for 7c. A role-less `verify` or `compare` fails on this layout ([#44](https://github.com/skwid138/cardputer-lab/issues/44)), so the standalone block can never print `RESTORE-OK` here; and the Launcher variant fails on a standalone image (no `mcdata`). Running the wrong one writes nothing: run the other.
+- Nothing has booted, so `compare` keeps strict boot-slot equality (no `--expect-boot-b`).
+
+**7d. Boot and verify [HW].** For a standalone source (Stage 7, or an emergency rollback to `P1`):
 - **Power-cycle** (Cap still removed). *Expect:* standalone MeshCore **without Launcher**, with the **real** My ID, the original contacts, channels and settings, and no onboarding. If onboarding appears, don't complete it; power off and report.
 - **Prepare the radio:** switch off and unplug, attach the Cap with an antenna, then power on. Confirm the frequency is inside 902–928 MHz (see [Radio, Cap and antenna](#radio-cap-and-antenna)).
 - **Check Bluetooth now, with the Cap fitted:** the companion app connects and synchronises without re-pairing (the restore brings back the original bond).
@@ -647,10 +661,56 @@ mkdir -m 700 "$V" && macrec "$V/mac.txt" && cmp -s "$P0/mac.txt" "$V/mac.txt" &&
   - the private channel works [HW].
 - **Then** switch off, unplug, and remove the Cap.
 
-**7e. Final restored-state read (read-only).** Download mode; runbook L1 into a new directory, then `cardlab image verify` with the **real** prefix and `cardlab image compare "$P0/flash.bin" <new read>`.
+**7d, Launcher variant [HW]** (after 7c's Launcher variant printed `RESTORE-OK`). The restore brings back the snapshot exactly, including its boot selection (MeshCore, launched last before `O1`'s read) and its Bluetooth bonds. Stop conditions are 8d's: onboarding, an unexpected restart, freeze, boot loop, prompt or layout menu means stop interacting, power off at a safe boundary and report.
+1. **Power-cycle** (Cap removed). *Expect:* Launcher's start screen, then MeshCore (started automatically after the countdown), with the **real** My ID, no onboarding, and the contacts and channels as of the snapshot. If onboarding appears, don't complete it; power off and report. Power off.
+2. **The guest launches:** power on, press Enter at Launcher's start screen, then Bit Pirate's tile → **Launch**. *Expect:* its first screen. Don't use its storage features or the Wi-Fi web terminal, so its partition stays exactly as restored (7e checks that). Power off.
+3. **Prepare the radio:** unpowered, attach the Cap with an antenna; power on, press Enter, then MeshCore's tile → **Launch** (Bit Pirate was launched last, so the countdown would start it). Confirm the frequency is inside 902–928 MHz.
+4. **Bluetooth, with the Cap fitted.** The bonds are the snapshot's. If the phone paired with the Cardputer again after the snapshot was read, the phone's bond is newer than the restored one: remove the Cardputer from the phone's Bluetooth settings first, then re-pair (as in 8i). *Expect:* the companion app connects and synchronises.
+5. **Run the runbook's [verification checklist](meshcore-identity-backup.md#verification-checklist-after-any-restore-or-migration) with the T114**, in full, as in 8i: the real My ID, settings, contact count, the private channel each way, a direct message each way shown as delivered, and no new or duplicate contact after an advert [HW].
+6. Switch off, unplug, and remove the Cap. MeshCore was launched last.
+
+**7e. Final restored-state read (read-only).** For a standalone source: download mode; runbook L1 into a new directory, then `cardlab image verify` of the new read with the **real** prefix and `--identity-source "$RB/$RBIMG"`, and `cardlab image compare "$RB/$RBIMG" <new read>`.
 - *Expect:* `verify` passes and `compare` **passes**, with `DIFF` only in data partitions: new messages, contacts auto-added from received adverts, and their advert blobs (`/bl/…`). Bootloader, table, apps and the identity file are identical.
 - Any other difference: stop and report.
 - Attempt 2: only the SPIFFS data partition changed; NVS stayed identical.
+
+**7e, Launcher variant (read-only).** After 7d's Launcher variant; download mode, Cap removed. It separates the two kinds of change: 7c showed the **exact restoration** before boot; this read accounts for the **runtime changes** that booting and 7d's checks may make. Replace `RESTORE_VERIFICATION_DIR_NAME` with the folder 7c's Launcher variant printed:
+
+```sh
+umask 077 && PORT=/dev/cu.usbmodemXXXX && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && IMG="$RB/$RBIMG" && RV="$BK/RESTORE_VERIFICATION_DIR_NAME" &&
+[ "$(cat "$RV/restore-ok.txt")" = RESTORE-OK ] && cmp -s "$IMG" "$RV/flash-current.bin" &&
+RF="$BK/$(date +%Y%m%d-%H%M%S)-restored-final" && mkdir -m 700 "$RF" && echo "$RF" && echo "$RV" > "$RF/restore-verification.txt" &&
+macrec "$RF/mac.txt" && cmp -s "$RB/mac.txt" "$RF/mac.txt" && security_ok "$RF/security.txt" && esp read-flash 0 ALL "$RF/flash-current.bin" && esp verify-flash 0x0 "$RF/flash-current.bin" &&
+cardlab image verify "$RF/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --identity-source "$IMG" --identity-source-partition mcdata > "$RF/verify.json" &&
+cardlab image compare "$IMG" "$RF/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$RF/compare.json" &&
+jq -r '.regions[] | select(.equal == false) | "DIFF \(.name)"' "$RF/compare.json" > "$RF/accounting.txt" &&
+jq -r '.meshcore_files[] | select(.equal == false) | "FILE \(.name) in_image=\(.in_a) in_final=\(.in_b)"' "$RF/compare.json" >> "$RF/accounting.txt" &&
+jq -rn --slurpfile a "$RV/verify.json" --slurpfile b "$RF/verify.json" '"FILES image=\([$a[0].data_partitions[] | select(.label == "mcdata") | .files][0]) final=\([$b[0].data_partitions[] | select(.label == "mcdata") | .files][0])"' >> "$RF/accounting.txt" &&
+grep -Eq '^FILES image=[0-9]+ final=[0-9]+$' "$RF/accounting.txt" && cat "$RF/accounting.txt" &&
+jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:coredump"] == []' "$RF/compare.json" > /dev/null && echo COMPARE-OK &&
+cardlab image compare-unallocated "$IMG" "$RF/flash-current.bin" > "$RF/unallocated.json" && echo UNALLOCATED-OK &&
+(cd "$RF" && shasum -a 256 flash-current.bin verify.json compare.json unallocated.json accounting.txt > SHA256SUMS) && chmod 400 "$RF/flash-current.bin" "$RF/verify.json" "$RF/compare.json" "$RF/unallocated.json" "$RF/accounting.txt" &&
+jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$RF/compare.json" > /dev/null && echo NO-NEW-COREDUMP
+```
+
+- *Expect:* the folder path, `PASS identity_matches_source`, `PASS b_boots_expected_app`, the `DIFF`, `FILE` and `FILES` lines, `COMPARE-OK`, `UNALLOCATED-OK` and `NO-NEW-COREDUMP`.
+- **It starts only from a passed 7c:** the Launcher variant's `restore-ok.txt` must hold `RESTORE-OK`, and that read must still be byte-identical to the image. Otherwise it stops before the device is touched.
+- **What may change after boot:** `mcdata` (messages, contacts from adverts and their `/bl/…` blobs, settings changed during the checklist), `otadata` (the launches) and NVS (Launcher's bookkeeping, bond records, PHY calibration). The bootloader, the table, every app slot and the identity file must be identical to the image, the boot selection MeshCore's, and every unallocated byte unchanged. **The guest's `spiffs` is not in the allow-list:** it only launched to its first screen. A `coredump` change is recorded, then stops the chain before `NO-NEW-COREDUMP` (*Abnormal behaviour and the `coredump` region*, before 8a).
+- The reports are generated, printed and recorded in the chain, as in 8j (RT.51): a report that can't be generated stops it before `COMPARE-OK`, and the evidence is recorded read-only in `$RF/SHA256SUMS` once `COMPARE-OK` and `UNALLOCATED-OK` passed.
+- **Then account for every line** (the agent), as in 8j, into `$RF/accounting-review.txt` (the same line, `: `, its explanation). Then record it:
+
+  ```sh
+  umask 077 && RF="$BK/RESTORED_FINAL_DIR_NAME" &&
+  grep -q '  verify\.json$' "$RF/SHA256SUMS" && grep -q '  accounting\.txt$' "$RF/SHA256SUMS" && (cd "$RF" && shasum -a 256 -c SHA256SUMS) &&
+  jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$RF/compare.json" > /dev/null &&
+  python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$RF/accounting.txt" "$RF/accounting-review.txt" &&
+  (cd "$RF" && shasum -a 256 accounting-review.txt >> SHA256SUMS) && chmod 400 "$RF/accounting-review.txt" "$RF/SHA256SUMS" &&
+  echo RESTORED-STATE-OK | tee "$RF/restored-state-ok.txt"
+  ```
+
+  - **Replace `RESTORED_FINAL_DIR_NAME`** with the folder the comparison printed. *Expect:* `…: OK` lines, then `RESTORED-STATE-OK` (also in `$RF/restored-state-ok.txt`).
+  - It refuses, and records nothing, when the comparison didn't record its evidence (`accounting.txt` is listed only after `COMPARE-OK` and `UNALLOCATED-OK`), the evidence changed since, `coredump` changed, or a line has no explanation (`UNEXPLAINED …`).
+- **The rollback to a Launcher-layout source is complete only when all three passed:** 7c's `RESTORE-OK` (the exact restoration), 7d's checks on the device (the owner's observations) and `RESTORED-STATE-OK` (the runtime changes, each explained). Anything else: stop and report.
 
 ### Emergency rollback (WRITE)
 
