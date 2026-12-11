@@ -452,6 +452,8 @@ run_emergency() { # PHASE FOLDER IMAGE
   [ "$(cat "$p/rollback-source.txt")" = "$O1" ]
   [ "$(cat "$p/rollback-image.txt")" = flash-current.bin ]
   [ "$(cat "$p/rollback-phase.txt")" = operational ]
+  grep -q '^flash-current.bin: OK$' "$p/rollback-sha256sums-check.txt"
+  grep -q '^verify.json: OK$' "$p/rollback-sha256sums-check.txt"
   grep -q "^cardlab image verify $O1/flash-current.bin --sha256sums $O1/SHA256SUMS $LAUNCHER_ROLES$" "$CALLS"
   grep -q "^esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 $O1/flash-current.bin$" "$CALLS"
   cmp -s "$O1/flash-current.bin" "$FLASH_NOW"
@@ -778,6 +780,111 @@ STALE_CASES="phase folder image digest device session p1 r4"
       echo "rgate didn't refuse the stale selection ($case_)" >&2
       return 1
     }
+  done
+}
+
+@test "emergency and twin: a listed file changed since SHA256SUMS was recorded stops before the safety read" {
+  local block
+  for block in emergency twin; do
+    fresh_bk
+    setup_bound_o1
+    printf '%s\n' '{"version": 1, "passed": true, "changed": true}' >"$O1/verify.json"
+    if [ "$block" = emergency ]; then
+      run_emergency operational "$O1" flash-current.bin
+    else
+      run_twin operational "$O1" flash-current.bin
+    fi
+    [ "$status" -ne 0 ]
+    has ROLLBACK-SOURCE
+    refute_grep '^esp ' "$CALLS"
+    grep -q '^verify.json: FAILED' "$BK"/*-{emergency-restore,rollback-gate-only}/rollback-sha256sums-check.txt 2>/dev/null
+  done
+}
+
+@test "emergency: a failed write prints no WRITE-COMPLETED" {
+  setup_bound_o1
+  WRITE_FAIL=1
+  export WRITE_FAIL
+  run_emergency operational "$O1" flash-current.bin
+  [ "$status" -ne 0 ]
+  has GATE-OK
+  lacks WRITE-COMPLETED
+  grep -q 'write-flash' "$CALLS"
+}
+
+@test "emergency and twin: a near-miss name listed alone is not the image (string comparison, not a pattern or prefix)" {
+  local block img entry
+  for block in emergency twin; do
+    for entry in flash-currentXbin flash-current.bin.old xflash-current.bin flash-current; do
+      fresh_bk
+      setup_bound_o1
+      img="$(shasum -a 256 "$O1/flash-current.bin" | cut -d' ' -f1)"
+      printf '%s\n' "$img  $entry" >"$O1/SHA256SUMS"
+      if [ "$block" = emergency ]; then
+        run_emergency operational "$O1" flash-current.bin
+      else
+        run_twin operational "$O1" flash-current.bin
+      fi
+      if [ "$status" -eq 0 ] || [[ "$output" == *ROLLBACK-SOURCE* ]] || grep -q '^esp ' "$CALLS"; then
+        echo "$block accepted $entry for flash-current.bin" >&2
+        return 1
+      fi
+    done
+  done
+  for entry in flash.bin.old flashXbin; do
+    fresh_bk
+    setup_p1
+    bind migration "$P1" "$P1/flash.bin" standalone
+    make_image "$FLASH_NOW" L 9
+    chmod u+w "$P1/SHA256SUMS"
+    printf '%s\n' "$(shasum -a 256 "$P1/flash.bin" | cut -d' ' -f1)  $entry" >"$P1/SHA256SUMS"
+    run_emergency migration "$P1" flash.bin
+    refused_early || {
+      echo "accepted $entry for flash.bin" >&2
+      return 1
+    }
+  done
+}
+
+@test "emergency, twin and O1a: a rerun in the same second stops at mkdir, before the device, and keeps the first run's folder" {
+  local block before
+  for block in emergency twin; do
+    fresh_bk
+    setup_bound_o1
+    if [ "$block" = emergency ]; then
+      FAKE_DATE=20261211-170000 run_emergency operational "$O1" flash-current.bin
+      has WRITE-COMPLETED
+    else
+      FAKE_DATE=20261211-170000 run_twin operational "$O1" flash-current.bin
+      has GATE-OK
+    fi
+    before="$(cat "$BK"/*-{emergency-restore,rollback-gate-only}/*.txt 2>/dev/null | shasum -a 256)"
+    : >"$CALLS"
+    if [ "$block" = emergency ]; then
+      FAKE_DATE=20261211-170000 run_emergency operational "$O1" flash-current.bin
+    else
+      FAKE_DATE=20261211-170000 run_twin operational "$O1" flash-current.bin
+    fi
+    [ "$status" -ne 0 ]
+    has mkdir:
+    lacks ROLLBACK-SOURCE
+    refute_grep '^esp ' "$CALLS"
+    [ "$(cat "$BK"/*-{emergency-restore,rollback-gate-only}/*.txt 2>/dev/null | shasum -a 256)" = "$before" ]
+  done
+}
+
+@test "gate-only twin: an unparsable or empty session file is refused offline" {
+  local content
+  for content in '{' '' 'not json'; do
+    fresh_bk
+    setup_bound_o1
+    printf '%s' "$content" >"$BK/recovery-session.json"
+    run_twin operational "$O1" flash-current.bin
+    if [ "$status" -eq 0 ] || [[ "$output" == *SESSION-MATCHES-SELECTION* ]] || grep -q '^esp ' "$CALLS"; then
+      echo "the twin passed a session holding '$content'" >&2
+      return 1
+    fi
+    [ "$(folders rollback-gate-only)" = 0 ]
   done
 }
 
@@ -1370,6 +1477,34 @@ session_unchanged() { # the session still binds P1, and nothing was archived
   lacks NEWEST-SNAPSHOT
   refute_grep '^esp ' "$CALLS"
   refute_exists "$O1/SHA256SUMS"
+}
+
+@test "O1a: a corrupt or failed read records nothing" {
+  setup_operational
+  local fault n=0
+  for fault in READ_CORRUPT READ_FAIL READ_TRUNCATE; do
+    n=$((n + 1))
+    READ_CORRUPT="" READ_FAIL="" READ_TRUNCATE=""
+    export READ_CORRUPT READ_FAIL READ_TRUNCATE
+    export "$fault=1"
+    run_o1a "20261211-12100$n"
+    lacks CHECKPOINT-OK
+    refute_exists "$O1/SHA256SUMS"
+  done
+}
+
+@test "O1a: a rerun in the same second stops at mkdir, before the device" {
+  setup_operational
+  run_o1a 20261211-120000
+  has CHECKPOINT-OK
+  local before
+  before="$(cat "$O1/SHA256SUMS")"
+  : >"$CALLS"
+  run_o1a 20261211-120000
+  has mkdir:
+  lacks NEWEST-SNAPSHOT
+  refute_grep '^esp ' "$CALLS"
+  [ "$(cat "$O1/SHA256SUMS")" = "$before" ]
 }
 
 @test "O1b: changes in mcdata, otadata, nvs and the guest are reported and recorded; O1-COMPARED" {
