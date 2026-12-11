@@ -293,7 +293,7 @@ HARDENED_FIXED = Design('hardened', slots='fixed')
 
 def initial(layout='C/S2', design=STOCK, sd_present=True, otadata_slot=0, guest='bitpirate'):
     """A synthetic device in the named layout.  C/S2 mirrors the post-Stage-8 links
-    (`s_meshco = spiffs`, `s_bitpir = spiffs`, 2026-12-10 evidence §26.9 [V links]); the
+    (`s_meshco = spiffs`, `s_bitpir = spiffs`, from a read-only registry read; see #77); the
     /bkp index contents are synthetic (the device's index was not read)."""
     table = LAYOUTS[layout]
     if guest != 'bitpirate':
@@ -425,18 +425,20 @@ class Ctx:
         return self.st.sd.read(name)
 
     def stock_index(self):
-        """readBackupDoc (backup_manager.cpp:45-52): a missing file is an empty doc, a parse
-        error or no card is a failure; either way the caller sees no entries."""
+        """readBackupDoc (backup_manager.cpp:45-52): a missing or empty file (a truncating open
+        cut before any write leaves 0 bytes; ArduinoJson's EmptyInput is accepted) is an empty
+        doc; a parse error or no card is a failure (None; writers then skip the index)."""
         try:
             raw = self.sd_read('/bkp/backupData.json')
         except SDAbsent:
             return None
-        if raw is None:
+        if not raw:
             return []
         try:
-            return json.loads(raw.decode())['Installed']
-        except (ValueError, KeyError, UnicodeDecodeError):
+            doc = json.loads(raw.decode())
+        except (ValueError, UnicodeDecodeError):
             return None
+        return (doc.get('Installed') or []) if isinstance(doc, dict) else None
 
     # hardened record
     def record(self):
@@ -1272,7 +1274,8 @@ def run_app(st, app, label, nvs_erase=False):
 
     INV1: a firmware only runs on its own data at its latest kept version, or on a blank
     partition when the owner deliberately chose a fresh start (or the app never ran).
-    MeshCore mounts `mcdata` strictly by label and refuses anything else (lab build, N1)."""
+    MeshCore mounts `mcdata` strictly by label and refuses anything else (the lab build's
+    `DATA_PARTITION_STRICT`, research/meshcore-builds/README.md, "LAB" defines)."""
     st = st.copy()
     t = read_table(st.fl)
     mount = PKG[app]['mount']
@@ -1293,7 +1296,7 @@ def run_app(st, app, label, nvs_erase=False):
     else:
         v = f'INV1:{app}-ran-on-torn-data'
     if app == 'meshcore' and v:
-        return st, None                                      # refuses to mount: no write (N1)
+        return st, None                                      # refuses to mount: no write
     if v:
         return st, v
     new = st.ctr

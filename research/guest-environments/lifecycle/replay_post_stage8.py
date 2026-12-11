@@ -97,7 +97,7 @@ def replay(repo: Path, mt_path: Path, bp_path: Path, normalize_ota: bool = False
     mt_info, mt_slot, mt_data = plan(mt_path)
     bp_info, bp_slot, bp_data = plan(bp_path)
 
-    # Post-Stage-8 layout (shared context; R4): resident MeshCore + Bit Pirate guest.
+    # Post-Stage-8 layout (the migrated device's table, R4): resident MeshCore + Bit Pirate guest.
     R4 = [
         ('nvs', 1, 0x02, 0x9000, 0x5000),
         ('otadata', 1, 0x00, 0xE000, 0x2000),

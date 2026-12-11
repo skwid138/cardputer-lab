@@ -230,7 +230,9 @@ class StockCounterexamples(unittest.TestCase):
         st.sd = UnwritableImagesSD(st.sd.files, st.sd.pending, st.sd.present)
         _t, st, status = act(st, S, 'delete', 'bitpir', 'backup')
         self.assertEqual(status, 'deleted')
-        self.assertEqual([e[0] for e in lf.read_table(st.fl)][-1], 'spiffs')
+        table = lf.read_table(st.fl)
+        self.assertNotIn('bitpir', [e[0] for e in table])
+        self.assertEqual(next(e for e in table if e[0] == 'spiffs')[3], 0x350000)
         self.assertFalse([n for n in st.sd.files if n.startswith('/bkp/') and n.endswith('.bin')])
 
     def test_meshcores_tile_backs_up_and_restores_the_guests_partition(self):
@@ -559,9 +561,31 @@ class RecordPlacement(unittest.TestCase):
         self.assertEqual(lf.findable(st, 'meshtastic', H), 'sd')
 
     def test_the_restore_destroys_any_marker_kept_in_its_target_first(self):
+        """A record kept inside the partition being restored is gone after the restore's
+        first step, while the restore is still incomplete: exactly when it is needed."""
         st, _v = seq(lf.initial('C/S2', S), S, [('backup', 'bitpir')])
-        trace, _s, _st = act(st, S, 'restore', 'bitpir')
-        self.assertEqual(trace[0][1].prims, (('erase', lf.maddr(0x730000) // lf.SECTOR),))
+        marker = lf.maddr(0x730000) + 32                 # spare bytes of the target's first sector
+        st.fl.apply(('prog', marker, b'REC1'))
+        s2 = cut(st, S, ('restore', 'bitpir'), 'restore-erase-spiffs-1', 'before')
+        self.assertEqual(s2.fl.read(marker, 4), b'\xff' * 4)
+        self.assertEqual(lf.fs_state(lf.Ctx(s2, S).units(lf.Ctx(s2, S).entry('spiffs'))), ('torn',))
+        _t, s3, status = act(st, S, 'restore', 'bitpir')
+        self.assertEqual((status, s3.fl.read(marker, 4)), ('restored', b'\xff' * 4))
+
+    def test_stock_compaction_would_move_a_record_partition_at_the_end_of_flash(self):
+        """The record must be a region no delete, compaction or partition-manager edit
+        touches: a plain table entry after the guest's data moves down on the next delete
+        (cardlab's replay of launcherPartitionCompact, partition_table_model.cpp:364-387)."""
+        table = lf.LAYOUTS['C/S2'] + (('lcrec', 1, 0x40, 0x7FE000, 0x2000),)
+        after = {e[0]: e[3] for e in lf.compaction(table, {'bitpir'})}
+        self.assertEqual(after['lcrec'], 0x3C0000)
+
+    def test_an_empty_index_file_reads_as_an_empty_index(self):
+        st = lf.initial('C/S2', S)
+        st.sd.files['/bkp/backupData.json'] = b''
+        self.assertEqual(lf.Ctx(st, S).stock_index(), [])
+        st.sd.files['/bkp/backupData.json'] = b'{"Installed":[{"appNum"'
+        self.assertIsNone(lf.Ctx(st, S).stock_index())
 
     def test_every_boot_selection_erases_an_otadata_sector(self):
         trace, _s, _st = act(lf.initial('C/S2', S), S, 'launch', 'bitpir')
