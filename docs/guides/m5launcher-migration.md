@@ -100,6 +100,16 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
   - **Never BreezyBox (v1.4.1):** if its own `spiffs` is missing or won't mount and format, its fallback formats `mcdata`.
   - **Images that don't fit beside MeshCore** (Bruce 1.17, UIFlow2) always bring up the layout menu; Cancel it.
 - **Don't rely on Launcher's `/bkp` backups for `mcdata`.** Renamed partitions keep stale backup links, and `/bkp` has no integrity checks.
+- **⚠ In the migrated layout, don't use "Backup Data" or "Restore Last Data" on MeshCore's tile** ([#77](https://github.com/skwid138/cardputer-lab/issues/77)). [V Launcher 3.0.0 `app_registry.cpp:542-610`, `backup_manager.cpp:169-192`, `398-408`, `partitioner.cpp:419-450`, with a read-only read of Launcher's registry on Stage 8's final checkpoint. Not exercised on hardware, and not to be tested destructively.]
+  - After the rename (8d), Launcher still links MeshCore to `spiffs`. Its registry does (`s_meshco`, read on the device), and so, by source, does the backup index on the SD card (`/bkp/backupData.json`), which these two actions read: the rename updates neither [I for the card, which wasn't read].
+  - That is deliberate: no app may link `mcdata`, so deleting an app can't erase it (the [checkpoint read](#checkpoint-read-read-only)'s `--resident` checks).
+  - In this layout, though, `spiffs` is the guest's partition. "Backup Data" would copy the guest's data and file it as MeshCore's. "Restore Last Data", offered only when a backup is filed for MeshCore, would erase the guest's `spiffs` and write that backup there, whatever it holds. Neither reads nor writes `mcdata`.
+  - **Without a reviewed plan, also don't** delete or reinstall an app, install with "Use … partition", or format, remove, resize or rename a partition in Partition Manager. Launcher records no owner for a data partition (#77).
+  - Launching and switching apps as Stage 8 did (an app tile's Launch, or a digit key at the start screen) is unaffected.
+  - MeshCore's data is backed up only inside a full flash image ([identity runbook](meshcore-identity-backup.md)). A recovery point for the migrated layout is [#76](https://github.com/skwid138/cardputer-lab/issues/76).
+- **Launcher 3.1.0 is not the deployed version.** The device runs 3.0.0. 3.1.0 (released upstream on 2026-12-08, `20f41f0`) isn't validated here. Before any upgrade:
+  - **Never write a merged Launcher release image at 0x0 on a migrated device,** 3.0.0's or 3.1.0's. Both carry Launcher's stock four-entry partition table and blank (`0xFF`) NVS and otadata [V release bytes]. Written there, one would drop `meshco`, `mcdata`, `bitpir` and the guest's `spiffs` from the table, and wipe the registry, the Bluetooth bonds and the boot selection [I]. 8c wrote one only over the standalone layout, before the rebuild. An upgrade would write only the app part, at `app0` (0x10000), as its own gated stage.
+  - **3.1.0's "Update …" menu entry can compact flash and move spiffs-subtype data partitions such as `mcdata`** [V 3.1.0 `partition_install_layout.cpp:95-110`, `139-140`; consequences I]. Don't use it for MeshCore.
 - **Installing Launcher erases NVS.** BLE bonds are lost; re-pair the phone app afterwards.
 
 ## Radio, Cap and antenna

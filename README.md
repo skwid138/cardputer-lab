@@ -16,6 +16,13 @@ Device state (2026-12-07; the image facts are tool-verified, the rest is owner-r
 - Verified full flash images (the original, the pre-migration read, each rehearsal checkpoint and S0) are kept outside this repository, with the device MAC recorded.
 - A microSD card (MBR, FAT32) holds the pinned firmware images, plus files Launcher wrote during the rehearsal. A read-only inventory (2026-12-06) verified both pinned images against the manifest and found nothing to copy or clean up.
 
+> **⚠ In the migrated layout, don't use Launcher's data actions on MeshCore's tile.**
+> - Launching and switching apps as Stage 8 validated them (an app tile's Launch, or a digit key at Launcher's start screen) is fine.
+> - **Without a reviewed plan, don't** use "Backup Data" or "Restore Last Data" on MeshCore's tile, and don't delete, reinstall or replace an app or edit partitions in Launcher.
+> - **Why:** Launcher still links MeshCore to the partition labelled `spiffs`, which is now the guest's. That is deliberate, so that deleting an app can't erase MeshCore's `mcdata`. But a backup from MeshCore's tile would copy the guest's data, not MeshCore's, and a restore would overwrite the guest's data with whatever is filed as MeshCore's last backup, if the SD card holds one.
+> - **Evidence:** Launcher `3.0.0` source (`app_registry.cpp:542-610`) and a read-only read of Launcher's registry on Stage 8's final checkpoint. Not exercised on hardware, and not to be tested destructively. Details: the [migration guide](docs/guides/m5launcher-migration.md#rules-while-launcher-is-installed) and [#77](https://github.com/skwid138/cardputer-lab/issues/77).
+> - **Launcher 3.1.0 is not the deployed 3.0.0** and isn't validated here. Never write a merged Launcher release image at 0x0 on the migrated device: it carries a stock partition table and blank NVS and otadata. 3.1.0's "Update …" menu entry can compact flash and move spiffs-subtype data such as `mcdata` [I].
+
 ### Validation status
 
 | Artifact | State | Hardware validation |
