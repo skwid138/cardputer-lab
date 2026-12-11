@@ -1,8 +1,8 @@
 # Hardware reference: Cardputer ADV + Cap LoRa-1262
 
-Status: **desk research, not yet validated on hardware.** Research date 2026-11-30. Sources were official schematics, datasheets and pinned upstream source; see [Sources](#sources).
+Status: **desk research** (2026-11-30), from official schematics, datasheets and pinned upstream source; see [Sources](#sources). A few items have since been **observed on the lab's device** during the migration work (2026-12-02 to 2026-12-10): see [Observed on the lab's device](#observed-on-the-labs-device). Everything else still needs physical validation.
 
-Labels: **[V]** verified against a cited primary source · **[S]** secondary/community · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved/conflicting.
+Labels: **[V]** verified against a cited primary source · **[V device]** observed on the lab's device (read-only flash reads, or the owner's observations where stated; the evidence is private and #5 summarizes it) · **[S]** secondary/community · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved/conflicting.
 
 ## At a glance
 
@@ -122,14 +122,25 @@ Published figures (M5, at 4.2 V) [V] [1][6]:
 
 With the side switch **off**, hold **G0**, connect USB-C, then release G0 [V] [1]. The display should stay dark. Strapping requires G0 low and G46 low at reset [V] [13]. Whether the Cap interferes with entering download mode is [?][HW]. See [the backup runbook](../guides/meshcore-identity-backup.md).
 
+## Observed on the lab's device
+
+One Cardputer ADV with its Cap LoRa-1262, during the migration rehearsal (2026-12-02), the disposable session (2026-12-05 to 2026-12-07) and Stage 8 (2026-12-10), all under #5. These are observations made while running firmware, not hardware characterisation.
+
+- **Flash:** Stage 8's full reads were each 8,388,608 bytes (8 MiB), verified against the device with esptool's `verify-flash` [V device].
+- **Security features off:** no secure boot and no flash encryption on the reads [V device]. Keep it that way: the project never enables them.
+- **Download mode:** entered with G0 as [below](#rom-download-mode-for-backupflash-owner-operated). The lab's procedure removes the Cap first, so whether the Cap interferes is still open [?][HW].
+- **LoRa with TCXO at 1.8 V:** zbruceli MeshCore builds, which drive the TCXO at 1.8 V, exchanged direct and private-channel messages both ways with a peer node on the US preset (about 910 MHz), with the Cap and a 915 MHz antenna fitted (owner's observations, last on 2026-12-10) [V device]. That shows the radio works at 1.8 V at short range. It measures neither frequency error nor margin, so the [TCXO question](#cap-lora-1262) stays open.
+- **Not exercised:** GNSS, the speaker and microphone, IR, Grove, battery capacity and current draw.
+- **Firmware behaviour seen only without the Cap** (not a hardware finding): with the Cap removed, MeshCore's phone link over Bluetooth failed, and MeshCore took about 10 s longer to start. The causes are not established (#80).
+
 ## Open hardware questions (validation checklist)
 
 1. Grove 5 V source switch position: measure pin 3 with USB unplugged, then plugged in.
-2. Antenna: SWR at 902–928 MHz, connector gender, label.
-3. TCXO voltage: frequency error at 1.8 V vs 3.0 V (packets from a known node or an SDR). Requires firmware changes, so approval first.
+2. Antenna: SWR at 902–928 MHz, connector gender, label. A 915 MHz antenna has been in use since 2026-12-06; its SWR hasn't been measured.
+3. TCXO voltage: frequency error at 1.8 V vs 3.0 V (packets from a known node or an SDR). Requires firmware changes, so approval first. Two-way messaging at 1.8 V works ([observed](#observed-on-the-labs-device)); the error and margin are unmeasured.
 4. Real battery capacity (1500 vs 1750 mAh), charge current, runtime per mode.
 5. Sleep current with and without the Cap; GNSS `$PCAS12` standby effectiveness.
-6. Why M5 says to remove the Cap before flashing; whether the Cap affects download mode.
+6. Why M5 says to remove the Cap before flashing; whether the Cap affects download mode. The lab's procedure removes it first, so this is untested.
 7. Reboot on USB disconnect (reported for Meshtastic on this board) [S] [23].
 8. FCC ID / labels on K152/U214.
 
