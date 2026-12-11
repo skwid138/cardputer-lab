@@ -23,6 +23,10 @@ The durable findings of the 2026-12-01 guest-environment research.
   - It also depends on an **SD-durability assumption**.
   - See [Model hardening](#model-hardening-2026-12-01-review).
 - **Byte-level harness (2026-12-02) [model]:** an implementation that decides only from what flash *reads* needs rules the abstract model gets for free by inspecting true slot contents. Examples: a record slot that reads blank can later read valid, and P3's disable must not depend on a read-back. Counterexamples, mitigations, costs and the AN500 / SD-revert fault classes: [byte-level fault harness](../../research/guest-environments/README.md#byte-level-fault-harness-track-c-2026-12-02). The harness makes SD writes durable at every session start and gives data units self-describing tags, so its SD-barrier result and two of its mitigations are optimistic. Those assumptions, the 2026-12-02 supplemental results and the remaining counterexamples are listed in its [supplemental section](../../research/guest-environments/README.md#supplemental-research-2026-12-02-assumptions-qualifications-and-remaining-counterexamples). None of it validates an architecture.
+- **Lifecycle Stage 0 (2026-12-10/11, #9, #77) [model]:** a byte-level model of stock Launcher 3.0.0's backup, restore,
+  delete and install flows and of an owner-driven minimal safeguard set, compared with C/S2, D, R-data, G3 and protocol
+  P. See [lifecycle-stage0.md](lifecycle-stage0.md). It reuses this harness's NOR and SD fault models and doesn't change
+  any result here.
 - **Labels:**
   - **[V]** verified in a cited primary source, or measured by the stated command;
   - **[I]** inference;
