@@ -8,6 +8,12 @@ Delete semantics mirrored from Launcher 3.0.0 app_registry.cpp:404-500: the app 
 non-`spiffs` data partitions are erased; `spiffs` always survives; everything compacts.
 
 Usage: python3 -I -B replay_post_stage8.py REPO MESHTASTIC_FACTORY_BIN BITPIRATE_BIN
+
+Refactored 2026-12-10 (after the unchanged original was committed) into `replay()`, so
+tests can run it on synthetic images; the CLI output is unchanged. `normalize_ota=True`
+also applies Launcher's OTA renumbering after a delete (normalizeOtaSubtypes,
+app_registry.cpp:138-144, 482 @ 4b06de6), which the original omits: offsets are the same,
+only app subtypes differ.
 """
 
 from __future__ import annotations
@@ -39,8 +45,7 @@ def show(layout):
     ]
 
 
-def main() -> int:
-    repo, mt_path, bp_path = (Path(a) for a in sys.argv[1:4])
+def replay(repo: Path, mt_path: Path, bp_path: Path, normalize_ota: bool = False) -> dict:
     ii, cl_image, Partition = load(repo)
 
     def plan(path: Path):
@@ -69,6 +74,10 @@ def main() -> int:
         if linked_data and linked_data != 'spiffs':
             erase.add(linked_data)
         remaining = [e for e in layout if e[0] not in erase]
+        if normalize_ota:
+            ota = iter(range(0x10, 0x20))
+            remaining = [(l, t, next(ota) if t == 0 and 0x10 <= s < 0x20 else s, o, z)
+                         for l, t, s, o, z in sorted(remaining, key=lambda e: e[3])]
         after, moves = compact(remaining)
         return after, moves, sorted(erase)
 
@@ -134,12 +143,17 @@ def main() -> int:
     steps.append({'arch': 'D', 'step': 'free space with only Launcher + one spiffs', 'layout': show(D0),
                   'free': hex(sum(n for _, n in ii.free_ranges(D0)))})
 
-    json.dump({'version': 1,
-               'inputs': {'meshtastic': {'file': mt_info['file'], 'sha256': mt_info['sha256'], 'app_slot': hex(mt_slot),
-                                         'data': mt_info['launcher']['data']},
-                          'bit_pirate': {'file': bp_info['file'], 'sha256': bp_info['sha256'], 'app_slot': hex(bp_slot),
-                                         'data': bp_info['launcher']['data']}},
-               'steps': steps}, sys.stdout, indent=1)
+    return {'version': 1,
+            'inputs': {'meshtastic': {'file': mt_info['file'], 'sha256': mt_info['sha256'], 'app_slot': hex(mt_slot),
+                                      'data': mt_info['launcher']['data']},
+                       'bit_pirate': {'file': bp_info['file'], 'sha256': bp_info['sha256'], 'app_slot': hex(bp_slot),
+                                      'data': bp_info['launcher']['data']}},
+            'steps': steps}
+
+
+def main() -> int:
+    repo, mt_path, bp_path = (Path(a) for a in sys.argv[1:4])
+    json.dump(replay(repo, mt_path, bp_path), sys.stdout, indent=1)
     print()
     return 0
 

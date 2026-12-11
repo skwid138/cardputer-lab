@@ -25,3 +25,8 @@ python3 -I -B research/guest-environments/lifecycle/replay_post_stage8.py . MESH
 
 **Evidence limits:** the replay applies Launcher 3.0.0's placement and compaction rules as the repository's inspector
 and `cardlab` model them. Its moves and layouts are **modelled, not observed** on a device.
+
+**Refactor (after the original commit):** `replay()` returns the dictionary the CLI prints, so
+`tests/test_lifecycle_replay.py` can run it on synthetic merged images built in the test (no firmware in Git). The CLI
+output on the public inputs stayed byte-identical. `normalize_ota=True` adds Launcher's OTA renumbering after a delete
+(`normalizeOtaSubtypes`, `app_registry.cpp:138-144, 482` @ `4b06de6`), which the original omits; offsets are unchanged.
