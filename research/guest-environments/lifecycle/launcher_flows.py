@@ -507,6 +507,23 @@ def clear_ota_boot(ctx, name='clearing-boot'):
     yield Op(name, [('erase', OTA[0] // SECTOR), ('erase', OTA[1] // SECTOR)])
 
 
+def write_image(ctx, app, e, units):
+    """Write an app image into slot `e` the way Launcher's raw update does
+    (idf/idf_update.cpp:134-147, 258-283, 304-331 @ 4b06de6): each sector is erased when the
+    write reaches it, and the 16-byte image header is held back and written last, so the
+    magic byte lands last; the image is then verified.  The modelled header is that 16-byte
+    unit.  The write's footprint is the package's slot size (whole 64 KiB model sectors) [I:
+    the real images fill their slots to within 64 KiB], so sectors beyond the three content
+    units are erased too, as a real image of that size would erase them."""
+    base = maddr(e[3])
+    yield Op('install-app-0', [('erase', base // SECTOR)])
+    for i in (1, 2):
+        yield write_op(f'install-app-{i}', ctx.st.fl, base + i * SECTOR, units[i])
+    for k in range(3, min(nsec(PKG[app]['slot']), nsec(e[4]))):
+        yield Op(f'install-app-{k}', [('erase', (base + k * SECTOR) // SECTOR)])
+    yield Op('install-app-head', ctx.st.fl.transactions(base, units[0]))
+
+
 def write_table(ctx, entries, name='writing-table'):
     """launcherPartitionWriteGeneratedTable (partition_table_model.cpp:491-543): erase the
     table sector, write it in 256-byte chunks; no copy is kept (#24)."""
@@ -694,8 +711,7 @@ def stock_install(ctx, app, choice='restore'):
     restore = bool(restorable) and choice == 'restore'      # "Previous backup found. Restore?" (:669-691)
     if image is None:
         return 'no-image'
-    for i in range(len(image) // UNIT):
-        yield write_op(f'install-app-{i}', ctx.st.fl, maddr(app_e[3]) + i * SECTOR, image[i * UNIT:(i + 1) * UNIT])
+    yield from write_image(ctx, app, app_e, [image[i * UNIT:(i + 1) * UNIT] for i in range(len(image) // UNIT)])
     # No data payload in these images, so nothing is copied into the reused `spiffs` (:701-721).
     yield from write_table(ctx, new_table)                   # "Writing table" (:723-727)
     yield from set_ota_boot(ctx, app_e[2])                   # "Setting boot" (:729-733), before restore
@@ -919,8 +935,7 @@ def h_replace(ctx, app, choice='restore', resume=False):
         if out_e is None or out_e[4] < pkg['slot']:
             return 'refused:slot-too-small'
         app_e = out_e
-        for i, u in enumerate(image_units(app, magic)):
-            yield write_op(f'install-app-{i}', ctx.st.fl, maddr(app_e[3]) + i * SECTOR, u)
+        yield from write_image(ctx, app, app_e, image_units(app, magic))
     else:
         if out_e is not None and out_e[0] != pkg['label']:
             new_table = compaction(table, {out_e[0]})
@@ -937,12 +952,10 @@ def h_replace(ctx, app, choice='restore', resume=False):
                 return 'refused:layout'
             table = [(pkg['label'] if x[0] == 'guest' else x[0], *x[1:]) for x in res[0]]
             app_e = next(x for x in table if x[0] == pkg['label'])
-            for i, u in enumerate(image_units(app, magic)):
-                yield write_op(f'install-app-{i}', ctx.st.fl, maddr(app_e[3]) + i * SECTOR, u)
+            yield from write_image(ctx, app, app_e, image_units(app, magic))
             yield from write_table(ctx, table)
         else:
-            for i, u in enumerate(image_units(app, magic)):
-                yield write_op(f'install-app-{i}', ctx.st.fl, maddr(app_e[3]) + i * SECTOR, u)
+            yield from write_image(ctx, app, app_e, image_units(app, magic))
     if ctx.d.gate == 'none':
         yield from set_ota_boot(ctx, app_e[2])
     data_e = ctx.entry(label)

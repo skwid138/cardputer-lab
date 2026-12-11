@@ -38,11 +38,11 @@ candidate architectures on equal assumptions, and the smallest implementation co
    otadata during a restore is safe in C/S2 only because MeshCore happens to be `ota_0`; in R-data and D a software
    reset boots the guest on torn data. **Disabling the guest's image (magic byte) until its data is verified** is safe in
    all three layouts.
-3. **The minimal safeguard set closes every single-cut counterexample** in the model with fixed slots: none of 1,500
+3. **The minimal safeguard set closes every single-cut counterexample** in the model with fixed slots: none of 2,952
    single-cut schedules over the milestone's three replaces, and none of 2,000 seeded runs with up to four cuts each
-   (1,883 completed the milestone; the rest stopped safely with an action that never took effect) [model].
+   (1,964 completed the milestone; the rest stopped safely with an action that never took effect) [model].
 4. **Dynamic slots keep a brick window per replace** [model; V source]. Every dynamic replace writes the partition table
-   twice with no copy (#24): 372 of 3,960 single-cut schedules brick (USB recovery). Fixed slots write the table zero
+   twice with no copy (#24): 372 of 5,412 single-cut schedules brick (USB recovery). Fixed slots write the table zero
    times per replace.
 5. **R-data's first offload through Launcher's delete endangers the identity** [model; V source]. Bit Pirate's
    compaction move overlaps `mcdata`'s old offset while the old table stays in force; a cut there leaves the identity
@@ -89,7 +89,7 @@ to its test.
 | Delete with a failed backup | No card: no prompt at all; a failed write: an error, then the erase (#18) | `app_registry.cpp:437-454` |
 | MeshCore's tile on the post-Stage-8 device | `s_meshco = spiffs`: its "Backup Data" files the guest's data; its "Restore Last Data" overwrites the guest's newer data (#77) | `backup_manager.cpp:289-305, 423-429` |
 | Partition-manager Backup | Filed under the first index entry that lists the label: MeshCore's | `partitioner.cpp:795-830`; `backup_manager.cpp:207-222` |
-| Guest erases NVS (e.g. Meshtastic's full reset) | Delete asks no backup question; the guest's state survives only as a stale, unlisted remnant (H5) | `app_registry.cpp:110-113, 437-440, 588-603` |
+| Guest erases NVS (e.g. Meshtastic's full reset) | Delete asks no backup question; the next install overwrites the guest's state (H5) | `app_registry.cpp:110-113, 437-440, 588-603` |
 | Delete in C/S2 | Moves only `spiffs` into the deleted guest's slot (no self-overlap); `mcdata` never moves; only the table write can brick (#24) | `partition_table_model.cpp:389-543` |
 | Delete MeshCore's app first (R-data) | `mcdata` moves, then Bit Pirate moves over `mcdata`'s old offset; the table is written last; a cut leaves the identity in no table | as above |
 | Delete, then restart | Clears otadata; the restart boots `ota_0` (the resident in C/S2, the renumbered guest after an offload), not Launcher | `app_registry.cpp:482-489, 519` |
@@ -128,7 +128,7 @@ before the table write is harmless.
 | Device code | minimal set [I: 3–6 KB]; fits 3.1.0's 54,864 B app0 headroom comfortably, 3.0.0's 10,112 B tightly [V headroom] | same + dynamic paths | minimal set + identity handling | minimal set + MeshCore's re-install path | 3–5 KB + keyboot [S] | 18–32 KB [I]: 3.1.0 only |
 | Bootloader change | none [model] | none | none | none | yes | B1′ with a resident [S] |
 | Compatibility | Works on the migrated device; guests must fit the slot and use `spiffs` `0x70000` | any image Launcher can place | worst (identity moves off flash) | medium (one-time layout change) | poor (capacity, brick window) | as C/S2 |
-| Failure recovery [model] | No finding in 1,500 single-cut and 2,000 multi-cut schedules; SD-REVERT needs the barrier | + 372 bricks in 3,960 single-cut schedules | gate matters: magic safe, otadata-only unsafe | gate matters: magic safe, otadata-only unsafe | table write per switch [I] | clean to 4–5 faults under its own model [S] |
+| Failure recovery [model] | No finding in 2,952 single-cut and 2,000 multi-cut schedules; SD-REVERT needs the barrier | + 372 bricks in 5,412 single-cut schedules | gate matters: magic safe, otadata-only unsafe | gate matters: magic safe, otadata-only unsafe | table write per switch [I] | clean to 4–5 faults under its own model [S] |
 | Identity exposure | in flash; never on SD | in flash | on SD (plaintext unless encrypted) during guests | in flash | in flash, hidden from guests' tables [I] | in flash |
 
 ### Fixed slots against dynamic delete / compaction / install
@@ -137,7 +137,7 @@ before the table write is harmless.
 |---|---|---|
 | Table writes per replace | 0 | 2 (delete, install), each with no copy (#24) |
 | Moves | none | unjournaled sector moves; with a resident data partition after the gap, a move can overrun it (R-data) |
-| Brick window [model] | none | 124 of 1,060–1,492 single-cut schedules per replace |
+| Brick window [model] | none | 124 of 1,768–1,864 single-cut schedules per replace |
 | Erases per replace in the old guest's region [model] | 1 | up to 3 (remove, move destination, fresh start) |
 | Guest admission | slot size, one data label and size, decided once | whatever fits the free space and the image's table |
 | Record and recovery | slot offsets never change; the record names stable regions | offsets change per replace; the record must track them |

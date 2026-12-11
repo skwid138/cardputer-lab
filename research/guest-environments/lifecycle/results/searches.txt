@@ -1,6 +1,6 @@
 # Lifecycle Stage 0 searches [model]
 
-- Python 3.12.15; launcher_flows.py SHA-256 e14a287d77ad0ecdf317cc1938d37740883636f71218ef7b21e24da4eb12bcd2
+- Python 3.12.15; launcher_flows.py SHA-256 150fdee7022fc3eb7a5e228a5362f2cd73a75353484bcb5d558defa44a1d7ab8
 - Launcher 3.0.0 `4b06de6`; keyboot myLibBuilder `0e6e513`; ESP-IDF v5.5.4 boot selection
 - NOR faults: program ('prefix', 'bits'), erase ('partial', 'preprog') (solid only); SD: torn writes, optional SD-REVERT of the session's writes at the cut
 - Next boot: power-on class (PO) or software class (SW); then nobody touches the device (auto) or the owner opens Launcher (owner). Deterministic: no seeds except section 5
@@ -19,12 +19,12 @@
     first STUCK:brick: op #72 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
 - delete Bit Pirate, backup chosen (C/S2) + SD-REVERT: 2052 cut schedules; findings: {'STUCK:brick': 112}
     first STUCK:brick: op #72 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- reinstall Bit Pirate with "Restore Data": 356 cut schedules; findings: {'INV1:bitpirate-ran-on-torn-data': 105, 'STUCK:brick': 68}
-    first INV1:bitpirate-ran-on-torn-data: op #5 restore-spiffs-0 [torn0:partial] next boot PO, owner auto -> auto:bitpirate
-    first STUCK:brick: op #3 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- reinstall Bit Pirate with "Restore Data" + SD-REVERT: 360 cut schedules; findings: {'INV1:bitpirate-ran-on-torn-data': 105, 'STUCK:brick': 68}
-    first INV1:bitpirate-ran-on-torn-data: op #5 restore-spiffs-0 [torn0:partial] next boot PO, owner auto -> auto:bitpirate
-    first STUCK:brick: op #3 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
+- reinstall Bit Pirate with "Restore Data": 1064 cut schedules; findings: {'INV1:bitpirate-ran-on-torn-data': 105, 'STUCK:brick': 68}
+    first INV1:bitpirate-ran-on-torn-data: op #65 restore-spiffs-0 [torn0:partial] next boot PO, owner auto -> auto:bitpirate
+    first STUCK:brick: op #63 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
+- reinstall Bit Pirate with "Restore Data" + SD-REVERT: 1068 cut schedules; findings: {'INV1:bitpirate-ran-on-torn-data': 105, 'STUCK:brick': 68}
+    first INV1:bitpirate-ran-on-torn-data: op #65 restore-spiffs-0 [torn0:partial] next boot PO, owner auto -> auto:bitpirate
+    first STUCK:brick: op #63 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
 - R-data first offload: delete MeshCore's app with Bit Pirate installed: 1492 cut schedules; findings: {'INV2:meshcore-flash-unlisted': 720, 'STUCK:brick': 56}
     first INV2:meshcore-flash-unlisted: op #47 move-bitpir-16 [torn0:partial] next boot PO, owner auto -> auto:bitpirate
     first STUCK:brick: op #100 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
@@ -35,36 +35,36 @@
 
 ## 2. Safeguards, one power cut per schedule, over the milestone's replaces
 
-- hardened, dynamic slots: ('replace', 'meshtastic', 'fresh'): 1492 cut schedules; findings: {'STUCK:brick': 124}
+- hardened, dynamic slots: ('replace', 'meshtastic', 'fresh'): 1864 cut schedules; findings: {'STUCK:brick': 124}
     first STUCK:brick: op #74 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- hardened, dynamic slots: ('replace', 'meshtastic', 'fresh') + SD-REVERT: 2908 cut schedules; findings: {'INV2:bitpirate-flash-unlisted': 473, 'STUCK:brick': 248}
+- hardened, dynamic slots: ('replace', 'meshtastic', 'fresh') + SD-REVERT: 3652 cut schedules; findings: {'INV2:bitpirate-flash-unlisted': 566, 'STUCK:brick': 248}
     first INV2:bitpirate-flash-unlisted: op #5 remove-bitpir-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
     first STUCK:brick: op #74 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- hardened, dynamic slots: ('replace', 'bitpirate', 'restore'): 1060 cut schedules; findings: {'STUCK:brick': 124}
+- hardened, dynamic slots: ('replace', 'bitpirate', 'restore'): 1768 cut schedules; findings: {'STUCK:brick': 124}
     first STUCK:brick: op #39 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- hardened, dynamic slots: ('replace', 'bitpirate', 'restore') + SD-REVERT: 2044 cut schedules; findings: {'INV2:meshtastic-lost': 419, 'STUCK:brick': 248}
+- hardened, dynamic slots: ('replace', 'bitpirate', 'restore') + SD-REVERT: 3460 cut schedules; findings: {'INV2:meshtastic-lost': 596, 'STUCK:brick': 248}
     first INV2:meshtastic-lost: op #5 remove-mshtst-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
     first STUCK:brick: op #39 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- hardened, dynamic slots: ('replace', 'meshtastic', 'restore'): 1408 cut schedules; findings: {'STUCK:brick': 124}
+- hardened, dynamic slots: ('replace', 'meshtastic', 'restore'): 1780 cut schedules; findings: {'STUCK:brick': 124}
     first STUCK:brick: op #67 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- hardened, dynamic slots: ('replace', 'meshtastic', 'restore') + SD-REVERT: 2740 cut schedules; findings: {'INV2:bitpirate-lost': 515, 'STUCK:brick': 248}
+- hardened, dynamic slots: ('replace', 'meshtastic', 'restore') + SD-REVERT: 3484 cut schedules; findings: {'INV2:bitpirate-lost': 608, 'STUCK:brick': 248}
     first INV2:bitpirate-lost: op #5 remove-bitpir-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
     first STUCK:brick: op #67 writing-table [torn0:partial] next boot PO, owner auto -> STUCK:brick
-- hardened, fixed slots: ('replace', 'meshtastic', 'fresh'): 448 cut schedules; findings: none
-- hardened, fixed slots: ('replace', 'meshtastic', 'fresh') + SD-REVERT: 820 cut schedules; findings: {'INV2:bitpirate-lost': 243}
+- hardened, fixed slots: ('replace', 'meshtastic', 'fresh'): 820 cut schedules; findings: none
+- hardened, fixed slots: ('replace', 'meshtastic', 'fresh') + SD-REVERT: 1564 cut schedules; findings: {'INV2:bitpirate-lost': 336}
     first INV2:bitpirate-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
-- hardened, fixed slots: ('replace', 'bitpirate', 'restore'): 520 cut schedules; findings: none
-- hardened, fixed slots: ('replace', 'bitpirate', 'restore') + SD-REVERT: 964 cut schedules; findings: {'INV2:meshtastic-lost': 315}
+- hardened, fixed slots: ('replace', 'bitpirate', 'restore'): 1228 cut schedules; findings: none
+- hardened, fixed slots: ('replace', 'bitpirate', 'restore') + SD-REVERT: 2380 cut schedules; findings: {'INV2:meshtastic-lost': 492}
     first INV2:meshtastic-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
-- hardened, fixed slots: ('replace', 'meshtastic', 'restore'): 532 cut schedules; findings: none
-- hardened, fixed slots: ('replace', 'meshtastic', 'restore') + SD-REVERT: 988 cut schedules; findings: {'INV2:bitpirate-lost': 327}
+- hardened, fixed slots: ('replace', 'meshtastic', 'restore'): 904 cut schedules; findings: none
+- hardened, fixed slots: ('replace', 'meshtastic', 'restore') + SD-REVERT: 1732 cut schedules; findings: {'INV2:bitpirate-lost': 420}
     first INV2:bitpirate-lost: op #5 install-app-0 [before+sd-revert] next boot PO, owner owner -> recover:replaced
-- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'fresh'): 568 cut schedules; findings: none
-- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'fresh') + SD-REVERT: 640 cut schedules; findings: none
-- hardened, fixed slots + barrier: ('replace', 'bitpirate', 'restore'): 640 cut schedules; findings: none
-- hardened, fixed slots + barrier: ('replace', 'bitpirate', 'restore') + SD-REVERT: 712 cut schedules; findings: none
-- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'restore'): 652 cut schedules; findings: none
-- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'restore') + SD-REVERT: 724 cut schedules; findings: none
+- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'fresh'): 940 cut schedules; findings: none
+- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'fresh') + SD-REVERT: 1012 cut schedules; findings: none
+- hardened, fixed slots + barrier: ('replace', 'bitpirate', 'restore'): 1348 cut schedules; findings: none
+- hardened, fixed slots + barrier: ('replace', 'bitpirate', 'restore') + SD-REVERT: 1420 cut schedules; findings: none
+- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'restore'): 1024 cut schedules; findings: none
+- hardened, fixed slots + barrier: ('replace', 'meshtastic', 'restore') + SD-REVERT: 1096 cut schedules; findings: none
 
 ## 3. Boot gate x layout (restore of an older generation, fixed slots, one cut)
 
@@ -82,32 +82,32 @@
 
 ## 5. Seeded random schedules over the milestone (up to 4 cuts per run, owner recovers between steps)
 
-- stock: {'INV1:bitpirate-ran-on-stale-version': 1, 'INV1:bitpirate-ran-on-torn-data': 20, 'INV1:meshtastic-ran-on-bitpirate-data': 1847, 'STUCK:brick': 32, 'ok:stopped-safely': 100}
-    e.g. INV1:bitpirate-ran-on-stale-version: run 416: use / replace:install-app-0:before:SW:auto / use / replace:install-metadata:cut1:SW:owner
-    e.g. INV1:bitpirate-ran-on-torn-data: run 129: use / replace:remove-bitpir-6:torn0:partial:SW:auto / use / replace:restore-spiffs-3:torn0:partial:PO:auto
-- stock + SD-REVERT: {'INV1:bitpirate-ran-on-stale-version': 2, 'INV1:bitpirate-ran-on-torn-data': 10, 'INV1:meshtastic-ran-on-bitpirate-data': 1857, 'STUCK:brick': 37, 'ok:stopped-safely': 94}
-    e.g. INV1:bitpirate-ran-on-stale-version: run 503: use / replace:move-spiffs-5:before:SW:auto / use / replace:restore-spiffs-6:before+sd-revert:SW:owner
-    e.g. INV1:bitpirate-ran-on-torn-data: run 226: use / replace:remove-bitpir-58:torn0:partial+sd-revert:SW:auto / use / replace:restore-spiffs-0:torn1:bits:PO:auto
-- hardened, dynamic slots: {'STUCK:brick': 69, 'ok:converged': 1910, 'ok:stopped-safely': 21}
-    e.g. STUCK:brick: run 14: use / replace:writing-table:torn3:prefix:PO:auto
-- hardened, dynamic slots + SD-REVERT: {'INV2:bitpirate-flash-unlisted': 481, 'INV2:bitpirate-lost': 256, 'INV2:meshtastic-lost': 316, 'STUCK:brick': 67, 'ok:converged': 858, 'ok:stopped-safely': 22}
-    e.g. INV2:bitpirate-flash-unlisted: run 4: use / replace:enable-mshtst:before+sd-revert:PO:owner / use / replace / use / replace:rec-done:before:PO:owner / use
+- stock: {'INV1:bitpirate-ran-on-stale-version': 2, 'INV1:bitpirate-ran-on-torn-data': 11, 'INV1:meshtastic-ran-on-bitpirate-data': 1853, 'STUCK:brick': 28, 'ok:stopped-safely': 106}
+    e.g. INV1:bitpirate-ran-on-stale-version: run 697: use / replace:install-app-14:torn0:partial:SW:auto / use / replace:restore-spiffs-1:before:SW:owner
+    e.g. INV1:bitpirate-ran-on-torn-data: run 88: use / replace:install-app-12:torn0:partial:SW:auto / use / replace:restore-spiffs-0:torn1:prefix:SW:owner
+- stock + SD-REVERT: {'INV1:bitpirate-ran-on-torn-data': 6, 'INV1:meshtastic-ran-on-bitpirate-data': 1873, 'STUCK:brick': 22, 'ok:stopped-safely': 99}
+    e.g. INV1:bitpirate-ran-on-torn-data: run 239: use / replace:remove-bitpir-20:torn0:preprog+sd-revert:PO:auto / use / replace:restore-spiffs-1:cut1+sd-revert:PO:owner
+    e.g. INV1:meshtastic-ran-on-bitpirate-data: run 0: use / replace
+- hardened, dynamic slots: {'STUCK:brick': 57, 'ok:converged': 1926, 'ok:stopped-safely': 17}
+    e.g. STUCK:brick: run 30: use / replace:install-app-31:before:PO:owner / use / replace:install-app-44:torn0:preprog:SW:auto / recover:replaced / use / replace:writing-table:torn2:bits:PO:owner
+- hardened, dynamic slots + SD-REVERT: {'INV2:bitpirate-flash-unlisted': 482, 'INV2:bitpirate-lost': 288, 'INV2:meshtastic-lost': 322, 'STUCK:brick': 43, 'ok:converged': 852, 'ok:stopped-safely': 13}
+    e.g. INV2:bitpirate-flash-unlisted: run 4: use / replace:install-app-12:before+sd-revert:PO:owner / use / replace / use / replace:install-app-33:before:PO:owner / use
     e.g. INV2:bitpirate-lost: run 0: use / replace / use / replace / use / replace:remove-bitpir-4:torn0:preprog+sd-revert:PO:auto / recover:replaced / use
-- hardened, fixed slots: {'ok:converged': 1883, 'ok:stopped-safely': 117}
-- hardened, fixed slots + SD-REVERT: {'INV2:bitpirate-lost': 592, 'INV2:meshtastic-lost': 321, 'ok:converged': 972, 'ok:stopped-safely': 115}
-    e.g. INV2:bitpirate-lost: run 1: use / replace:install-app-1:before+sd-revert:SW:auto / recover:replaced / use / replace / use / replace:rec-leaving:torn4:prefix:PO:auto / use
-    e.g. INV2:meshtastic-lost: run 3: use / replace:rec-done:torn1:prefix:PO:auto / recover:replaced / use / replace:install-app-1:torn0:preprog+sd-revert:PO:auto / recover:replaced / use / replace / use
-- hardened, fixed slots + barrier: {'ok:converged': 1806, 'ok:stopped-safely': 194}
-- hardened, fixed slots + barrier + SD-REVERT: {'ok:converged': 1813, 'ok:stopped-safely': 187}
+- hardened, fixed slots: {'ok:converged': 1964, 'ok:stopped-safely': 36}
+- hardened, fixed slots + SD-REVERT: {'INV2:bitpirate-lost': 709, 'INV2:meshtastic-lost': 385, 'ok:converged': 871, 'ok:stopped-safely': 35}
+    e.g. INV2:bitpirate-lost: run 1: use / replace:install-app-8:before+sd-revert:SW:auto / recover:replaced / use / replace / use / replace:install-app-0:torn0:preprog:PO:auto / recover:replaced / use
+    e.g. INV2:meshtastic-lost: run 16: use / replace / use / replace:install-app-2:torn0:partial+sd-revert:PO:owner / use / replace / use
+- hardened, fixed slots + barrier: {'ok:converged': 1921, 'ok:stopped-safely': 79}
+- hardened, fixed slots + barrier + SD-REVERT: {'ok:converged': 1928, 'ok:stopped-safely': 72}
 
 ## 6. Flash wear per replace (uninterrupted; erases of each real 4 KiB sector)
 
-| Design | Step | 4 KiB erases (app images modelled as 192 KiB) | Hottest region: erases per sector | Table erases | otadata erases | Record erases |
+| Design | Step | 4 KiB erases | Hottest region: erases per sector | Table erases | otadata erases | Record erases |
 |---|---|---|---|---|---|---|
-| stock (delete + install) | ('replace', 'meshtastic', 'fresh') | 1157 | otadata: 2 | 2 | 3 | 0 |
-| hardened, dynamic slots | ('replace', 'meshtastic', 'fresh') | 1271 | bitpir: 3 | 2 | 1 | 4 |
-| hardened, dynamic slots | ('replace', 'bitpirate', 'restore') | 711 | record: 2 | 2 | 1 | 4 |
-| hardened, fixed slots | ('replace', 'meshtastic', 'fresh') | 165 | record: 2 | 0 | 1 | 4 |
-| hardened, fixed slots | ('replace', 'bitpirate', 'restore') | 165 | record: 2 | 0 | 1 | 4 |
+| stock (delete + install) | ('replace', 'meshtastic', 'fresh') | 1653 | otadata: 2 | 2 | 3 | 0 |
+| hardened, dynamic slots | ('replace', 'meshtastic', 'fresh') | 1767 | bitpir: 3 | 2 | 1 | 4 |
+| hardened, dynamic slots | ('replace', 'bitpirate', 'restore') | 1655 | record: 2 | 2 | 1 | 4 |
+| hardened, fixed slots | ('replace', 'meshtastic', 'fresh') | 661 | record: 2 | 0 | 1 | 4 |
+| hardened, fixed slots | ('replace', 'bitpirate', 'restore') | 1109 | record: 2 | 0 | 1 | 4 |
 
-Model sectors other than the table, otadata and the record stand for 16 real sectors each (64 KiB). Real installs also erase the whole app image (Meshtastic about 0x220000, Bit Pirate about 0x3E0000), once per sector, so totals here undercount; per-sector maxima and the table, otadata and record counts do not depend on the scale.
+Model sectors other than the table, otadata and the record stand for 16 real sectors each (64 KiB). An install erases its image's whole footprint, taken as the package's slot size (within 64 KiB of the real images [I]); the data partitions are 448 KiB each.

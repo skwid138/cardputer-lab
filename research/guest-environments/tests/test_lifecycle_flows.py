@@ -241,9 +241,9 @@ class StockCounterexamples(unittest.TestCase):
         self.assertEqual(status, 'no-option')
         st, v = seq(st, S, [('delete', 'mshtst', 'backup'), ('install', 'bitpirate', 'restore'), ('use', 'bitpirate')])
         self.assertIsNone(v)
-        # Its only copy is a stale remnant at spiffs' old offset (moves don't erase their
-        # source), which no table lists: recoverable only from a host read, until overwritten.
-        self.assertEqual(lf.check_kept(st, S), 'INV2:meshtastic-flash-unlisted')
+        # The delete's compaction leaves a stale copy at spiffs' old offset (moves don't erase
+        # their source), but Bit Pirate's reinstall writes its whole image over it.
+        self.assertEqual(lf.check_kept(st, S), 'INV2:meshtastic-lost')
 
     def test_with_nvs_intact_the_same_path_keeps_the_guests_data(self):
         st = seeded_bitpirate_backup(lf.initial('C/S2', S, guest='meshtastic'))

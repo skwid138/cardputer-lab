@@ -154,7 +154,7 @@ def main():
 
     print('## 6. Flash wear per replace (uninterrupted; erases of each real 4 KiB sector)')
     print()
-    print('| Design | Step | 4 KiB erases (app images modelled as 192 KiB) | Hottest region: erases per sector | Table erases | otadata erases | Record erases |')
+    print('| Design | Step | 4 KiB erases | Hottest region: erases per sector | Table erases | otadata erases | Record erases |')
     print('|---|---|---|---|---|---|---|')
     for name, d in [('stock (delete + install)', lf.STOCK)] + list(DESIGNS.items())[:2]:
         st = seq(lf.initial('C/S2', d), d, lf.MILESTONE[:1])
@@ -182,9 +182,8 @@ def main():
             st, _v = lf.do_step(st, d, step) if d.hardened else (runs[-1][1], None)
     print()
     print('Model sectors other than the table, otadata and the record stand for 16 real sectors each (64 KiB). '
-          'Real installs also erase the whole app image (Meshtastic about 0x220000, Bit Pirate about 0x3E0000), '
-          'once per sector, so totals here undercount; per-sector maxima and the table, otadata and record '
-          'counts do not depend on the scale.')
+          'An install erases its image\'s whole footprint, taken as the package\'s slot size (within 64 KiB of the '
+          'real images [I]); the data partitions are 448 KiB each.')
 
 
 if __name__ == '__main__':

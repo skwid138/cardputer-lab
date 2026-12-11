@@ -82,10 +82,11 @@ byte-identical. `normalize_ota=True` adds Launcher's OTA renumbering after a del
   not crash points.
 - **SD writes become durable at the next session** (the harness's optimistic assumption, `sdcard.SD.settle`). The
   barrier's result depends on it; E7 [HW] is the open question.
-- **Scale:** one model sector stands for 64 KiB (every modelled partition is 64 KiB-granular). App images are three
-  units (192 KiB); per-sector erase counts and the table, otadata and record counts are scale-independent, totals are
-  not. Data partitions are 7 units (448 KiB) whose bytes are tagged for the oracle only; the code under test only reads,
-  hashes and copies bytes.
+- **Scale:** one model sector stands for 64 KiB (every modelled partition is 64 KiB-granular). An app image carries
+  three content units (header, body, hash), but its write erases its whole footprint, taken as the package's slot size
+  [I: the real images fill their slots to within 64 KiB], with the header written last as Launcher does. Data partitions
+  are 7 units (448 KiB) whose bytes are tagged for the oracle only; the code under test only reads, hashes and copies
+  bytes.
 - **Apps exit cleanly:** the model checks what a firmware starts on and records what it leaves; unflushed runtime state
   and a firmware's own crash consistency are out of scope. A firmware that finds foreign or torn data is flagged at
   start, whether it would format (Meshtastic, `begin(true)`) or adopt it.
@@ -107,7 +108,7 @@ Stock Launcher 3.0.0 [model; V source]:
 | `test_a_failed_backup_does_not_stop_the_delete`, `test_a_backup_that_fails_after_the_prompt_does_not_stop_the_delete` | No card: no prompt; a failed write: an error, then the delete (#18) | `app_registry.cpp:437-454` |
 | `test_meshcores_tile_backs_up_and_restores_the_guests_partition` | With `s_meshco = spiffs`, MeshCore's tile files the guest's data and later overwrites the guest's newer data (#77) | `backup_manager.cpp:289-305, 423-429` |
 | `test_partition_manager_backup_is_filed_under_the_first_listing_app` | The partition manager files the guest's `spiffs` under MeshCore | `partitioner.cpp:795-830`; `backup_manager.cpp:207-222` |
-| `test_an_nvs_wipe_removes_the_delete_backup_prompt` | After a guest's `nvs_flash_erase`, delete asks nothing; the guest's state survives only as an unlisted remnant (H5) | `app_registry.cpp:110-113, 437-440, 588-603` |
+| `test_an_nvs_wipe_removes_the_delete_backup_prompt` | After a guest's `nvs_flash_erase`, delete asks nothing; the next install overwrites the guest's state (H5) | `app_registry.cpp:110-113, 437-440, 588-603` |
 | `test_rdata_delete_cut_leaves_the_identity_in_no_table` | R-data's first offload: a cut while Bit Pirate moves over `mcdata`'s old offset leaves the identity only in flash no table lists | `partition_table_model.cpp:389-489, 491-543` |
 | `test_cs2_guest_delete_cut_never_touches_the_identity`, `test_a_torn_table_write_bricks` | Deleting the C/S2 guest moves only `spiffs` and never touches `mcdata`; only the table write can brick (#24) | `partition_table_model.cpp:491-543` |
 | `test_cleared_otadata_boots_ota_0_and_the_bootloader_rewrites_otadata` | An empty otadata boots `ota_0`, not Launcher, and the bootloader erases and rewrites otadata sector 0 | IDF `bootloader_utility.c:408-425, 491-506, 310-320` |
