@@ -103,6 +103,9 @@ def test_committed_manifest_is_valid_and_lists_roles(
     # Stage 8 ran beside the deployed lab build, not the stock asset this manifest pins as the
     # resident, so that record's scope names the build.
     assert any("0.5.0-lab.1+8f9fc03b" in s for s in hw[1]["scope"])
+    # Its install (8d) came before the lab build and the real identity: the scope keeps them apart.
+    assert any("(8d)" in s and "temporary identity" in s for s in hw[1]["scope"])
+    assert not any("(8d)" in s and "beside the real identity" in s for s in hw[1]["scope"])
     # The records keep their dates and sessions: rehearsal, disposable session S1, Stage 8.
     assert [h["date"] for h in by_id["launcher"]["hardware_validation"]] == [
         "2026-12-02",

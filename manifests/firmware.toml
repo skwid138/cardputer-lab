@@ -286,10 +286,9 @@ date = "2026-12-10"
 layout = "launcher-3.0.0-resident"
 result = "passed"
 scope = [
-  "beside the real identity and the deployed resident, the lab build 0.5.0-lab.1+8f9fc03b (not the stock asset pinned as the resident)",
-  "installed from SD with its own spiffs at 0x730000",
-  "a LittleFS profile saved, then byte-identical across three switches and through the final read after the resident's mesh test",
-  "the profile reloaded at application level",
+  "installed from SD with its own spiffs at 0x730000 (8d), beside the stock v0.5.0 resident and a temporary identity, before the lab build (8e3) and the real identity (8f) were written",
+  "a LittleFS profile saved, three switches and a reload at application level (8h), beside the real identity and the deployed resident, the lab build 0.5.0-lab.1+8f9fc03b (not the stock asset pinned as the resident)",
+  "the guest filesystem byte-identical from that save through the switches, the resident's mesh test (8i) and the final read (8j)",
   "no new core dump at any checkpoint",
   "the Cap removed whenever it ran (fitted only for the resident's mesh test)",
 ]
