@@ -9,7 +9,7 @@ safeguards, S* the stock and boot behaviour the counterexamples depend on, R* th
 Arguments: the repository root and the Python to run the tests with; optional name
 prefixes select mutants.  Equivalent mutants are explained in the lifecycle README.
 """
-import datetime, hashlib, platform, shutil, subprocess, sys, tempfile
+import datetime, hashlib, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 WT = Path(sys.argv[1])
@@ -54,7 +54,7 @@ ver = subprocess.run([PY, '-c', 'import platform; print(platform.python_version(
 print(f'# Lifecycle mutation checks, {datetime.date.today().isoformat()}; tests run with CPython {ver}')
 for rel in (LF, RP):
     print(f'# {rel} SHA-256 {hashlib.sha256((WT / rel).read_bytes()).hexdigest()}')
-print(f'# A mutant is KILLED when at least one of the lifecycle tests fails; equivalent survivors: see lifecycle/README.md')
+print('# A mutant is KILLED when at least one of the lifecycle tests fails; equivalent survivors: see lifecycle/README.md')
 for name, rel, old, new, *more in M:
     if only and not any(name.startswith(o) for o in only):
         continue
