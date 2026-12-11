@@ -76,6 +76,14 @@ byte-identical. `normalize_ota=True` adds Launcher's OTA renumbering after a del
 
 ## Assumptions and limitations
 
+- **Launcher's settings are its defaults** (`main.cpp:161-162, 167`); the device's settings were not read:
+  - `bootToApp = true`: the countdown launches otadata's app. With it off, power-on stays in Launcher, but every
+    software-class reset still boots the selected app (`test_gap_a_does_not_depend_on_the_countdown`);
+  - `autoBackup = true`: delete asks the backup question and install asks "Restore Data / Fresh Install". With it off,
+    delete never asks and install restores unasked (`test_without_auto_backup_delete_never_asks_and_install_restores_unasked`);
+  - `bootTimer = 4` (a countdown of about 5 s); `DDLB` off and `LauncherOnKey` unset (the keyboot's defaults).
+
+  `Design(boot_to_app=..., auto_backup=...)` models the other values.
 - **Solid NOR faults only.** Marginal cells (premises B and R) are the protocol-P harness's subject and are not re-run
   here; the record store's A/B scheme is only checked against solid tears.
 - **NVS is atomic** and modelled as a key-value store; Launcher's own NVS writes and the bootloader's otadata write are

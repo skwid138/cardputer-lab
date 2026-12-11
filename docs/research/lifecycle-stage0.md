@@ -66,10 +66,20 @@ reset; then either nobody touches the device (the boot screen's countdown auto-l
 
 **Boot behaviour the analysis stands on** [V]:
 - **Keyboot** (myLibBuilder `0e6e513`, `bootloader_start.c:103-165`): Launcher on a power-on reset or deep-sleep wake;
-  with `LauncherOnKey` set, only with the key held; every other reset boots otadata's choice. The keyboot reads its
-  config from NVS (`:170-205`), so a guest's `nvs_flash_erase` restores the defaults.
+  with `LauncherOnKey` set, only with the key held; with `DDLB` set, a deep-sleep wake goes back to the app; every other
+  reset boots otadata's choice. The keyboot reads its config from NVS (`:170-205`), so a guest's `nvs_flash_erase`
+  restores the defaults (`DDLB` off, `LauncherOnKey` unset).
 - **Countdown** (`main.cpp:161-162, 370, 448-454`; `app_registry.cpp:297-302`): about 5 s, then, if any app is listed,
   a software restart, which the keyboot sends to otadata's choice. Nothing checks the app's data.
+- **Launcher's settings are assumed to be its defaults** (`main.cpp:161-162, 167`); the device's settings were not
+  read:
+  - `bootToApp = true`: with it off, power-on stays in Launcher, but every software-class reset still boots the
+    selected app on whatever data it has;
+  - `autoBackup = true`: with it off, delete never asks the backup question and install restores without asking
+    (`app_registry.cpp:438`, `sd_functions.cpp:678-689`);
+  - `bootTimer = 4`.
+
+  Both other values are modelled and tested.
 - **ESP-IDF v5.5.4** (`bootloader_utility.c:195-196, 276-291, 379-470, 579-629`): slots are indexed by subtype and must
   be below the OTA app count; an invalid image falls back to lower slots, then higher ones, then Launcher (the test app).
   An image is invalid if its magic byte is not 0xE9 or its appended SHA-256 fails.
