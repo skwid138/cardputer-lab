@@ -28,6 +28,8 @@
 # Metadata (size, digest, tag commit, license) checked against the GitHub API on 2026-12-02.
 # Storage behaviour: docs/ecosystem/firmware-compatibility.md, guest catalog (PR #35, 2026-12-01).
 # Classes: the same catalog, re-rated under owner policy A2 (2026-12-03).
+# Hardware records: rehearsal attempt 2 (2026-12-02), the disposable session's S1 (2026-12-06) and
+# Stage 8, the real migration (2026-12-10), all under #5.
 
 schema = 1
 
@@ -40,6 +42,12 @@ resident_data = "mcdata"
 flash_size = 0x800000
 # docs/guides/m5launcher-migration.md, "Why this layout works"; checked on the device in
 # rehearsal attempt 2 (2026-12-02, issue #5).
+# Since Stage 8 (2026-12-10, #5) the lab's device runs this layout with the real identity and
+# Bit Pirate v1.8 as the guest. Its resident is the lab build 0.5.0-lab.1+8f9fc03b
+# (research/meshcore-builds/): zbruceli v0.5.0 plus the lab's two fork changes, which open mcdata by
+# its label only and never format a non-blank one without the owner's go-ahead. The resident entry
+# below still pins the stock release asset: guests are rated against it, and the lab build changes
+# no guest mechanism.
 partitions = [
   { label = "nvs", type = "data", subtype = "nvs", offset = 0x9000, size = 0x5000 },
   { label = "otadata", type = "data", subtype = "ota", offset = 0xE000, size = 0x2000 },
@@ -97,6 +105,28 @@ not_validated = [
 ]
 open_issues = ["confirmation prompts can be obscured or easily missed"]
 evidence = "rehearsal attempt 2 (issue #5); private checkpoint reads verified with cardlab"
+
+[[firmware.hardware]]
+date = "2026-12-10"
+layout = "launcher-3.0.0-resident"
+result = "passed"
+scope = [
+  "written at 0x0 over the real standalone image from the host: only its own range changed",
+  "SD installs of stock MeshCore v0.5.0 and Bit Pirate v1.8, and the Partition Manager rename of MeshCore's data to mcdata",
+  "launching and switching between the resident (the lab build 0.5.0-lab.1+8f9fc03b, with the real identity) and Bit Pirate, by the tile's Launch and by the digit shortcuts",
+  "across those launches only nvs and otadata changed outside the apps' own data",
+]
+not_validated = [
+  "power loss during partition-table or partition writes",
+  "its /bkp backups and restores, including the tile's Backup Data and Restore Last Data",
+  "its install layout menu",
+  "any other Launcher version, 3.1.0 included",
+]
+open_issues = [
+  "a digit shortcut at the splash sometimes needs several presses (#81)",
+  "its registry links MeshCore to spiffs, which is the guest's partition in this layout, so the MeshCore tile's Backup Data and Restore Last Data would act on the guest's data (source and a registry read; not exercised)",
+]
+evidence = "Stage 8 of the migration (issue #5): owner-run approved steps; private read-only checkpoint reads verified with cardlab"
 
 # --- zbruceli MeshCore v0.5.0 (the resident) ------------------------------------------------------
 
@@ -169,6 +199,23 @@ open_issues = [
 ]
 evidence = "rehearsal Stage 7 (issue #5); owner's observations"
 
+[[firmware.hardware]]
+date = "2026-12-06"
+layout = "launcher-3.0.0-resident"
+result = "passed"
+scope = [
+  "the stock control of the disposable session's S1: this asset as the resident with a disposable identity, Bit Pirate v1.8 as the guest",
+  "radio and Bluetooth as a Launcher resident with the Cap and antenna fitted, US band: adverts and a direct message each way with the peer node, phone pairing and sync",
+  "the identity byte-identical and the guest's data unchanged across that radio and Bluetooth use",
+  "its app slot rewritten with the same image through the lab's slot-write gate: exactly the planned range changed",
+]
+not_validated = [
+  "Bluetooth with the Cap removed (not tried with this asset in S1; the lab builds' phone link failed without the Cap)",
+  "the real identity under Launcher (since Stage 8 the resident is the lab build, not this asset)",
+]
+open_issues = ["pairing needed the phone's stale bond removed first"]
+evidence = "disposable session S1 (issue #5); private checkpoint reads verified with cardlab"
+
 # --- ESP32 Bit Pirate v1.8 (guest; daily-use library, selected for the SD card) ------------------
 
 [[firmware]]
@@ -233,6 +280,28 @@ open_issues = [
   "an unexplained ESP-IDF core dump naming Bit Pirate v1.8 was written during the profile-load run; not decoded",
 ]
 evidence = "rehearsal attempt 2 (issue #5); private checkpoint reads verified with cardlab"
+
+[[firmware.hardware]]
+date = "2026-12-10"
+layout = "launcher-3.0.0-resident"
+result = "passed"
+scope = [
+  "beside the real identity and the deployed resident, the lab build 0.5.0-lab.1+8f9fc03b (not the stock asset pinned as the resident)",
+  "installed from SD with its own spiffs at 0x730000",
+  "a LittleFS profile saved, then byte-identical across three switches and through the final read after the resident's mesh test",
+  "the profile reloaded at application level",
+  "no new core dump at any checkpoint",
+  "the Cap removed whenever it ran (fitted only for the resident's mesh test)",
+]
+not_validated = [
+  "radio (the Cap was removed)",
+  "Bluetooth",
+  "Wi-Fi and its web terminal",
+  "USB mass storage",
+  "the bus and peripheral tools (UART, I2C, SPI, 1-Wire, JTAG scan, logic analyser)",
+  "every other function",
+]
+evidence = "Stage 8 of the migration (issue #5): owner-run approved steps; private read-only checkpoint reads verified with cardlab"
 
 # --- Bruce 1.16.1 (guest; daily-use library, not selected for the SD card) ------------------------
 

@@ -94,9 +94,25 @@ def test_committed_manifest_is_valid_and_lists_roles(
     ]
     assert bit_pirate["validation"] == "hardware-validated"
     hw = by_id["bit-pirate"]["hardware_validation"]
-    assert [h["layout"] for h in hw] == ["launcher-3.0.0-resident"]
-    assert "USB mass storage" in hw[0]["not_validated"]
+    assert [(h["date"], h["layout"]) for h in hw] == [
+        ("2026-12-02", "launcher-3.0.0-resident"),
+        ("2026-12-10", "launcher-3.0.0-resident"),
+    ]
+    assert all("USB mass storage" in h["not_validated"] for h in hw)
     assert hw[0]["open_issues"]
+    # Stage 8 ran beside the deployed lab build, not the stock asset this manifest pins as the
+    # resident, so that record's scope names the build.
+    assert any("0.5.0-lab.1+8f9fc03b" in s for s in hw[1]["scope"])
+    # The records keep their dates and sessions: rehearsal, disposable session S1, Stage 8.
+    assert [h["date"] for h in by_id["launcher"]["hardware_validation"]] == [
+        "2026-12-02",
+        "2026-12-10",
+    ]
+    assert [h["date"] for h in by_id["zbruceli-meshcore"]["hardware_validation"]] == [
+        "2026-12-02",
+        "2026-12-02",
+        "2026-12-06",
+    ]
     assert by_id["bruce"]["assessment"]["validation"] == "binary-inspected"
     assert by_id["bruce"]["hardware_validation"] == []
     library = {f["id"]: f["daily_use_library"] for f in report["firmware"]}
