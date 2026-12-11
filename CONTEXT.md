@@ -23,7 +23,7 @@ _Avoid_: T114 procedures borrowed from ESP32 (they do not apply)
 ### Firmware
 
 **zbruceli MeshCore**:
-`zbruceli/meshcore_cardputer`, the standalone MeshCore firmware for the Cardputer that currently holds the lab's identity.
+`zbruceli/meshcore_cardputer`, a MeshCore firmware for the Cardputer that works from its own keyboard and screen as well as with the MeshCore companion app.
 _Avoid_: "Bruce's MeshCore", "Bruce" (see Flagged ambiguities)
 
 **Bruce**:
@@ -172,3 +172,4 @@ The proof that an identity survived a change: the node's public key is unchanged
 - **"safe"** rated guests in the first catalog draft, but meant only "no mechanism found in source". Resolved: give the **Compatibility class** and its validation level.
 - **"firmware version"** of zbruceli MeshCore means three things: `FW_VERSION` (on screen and serial; the **Lab version** replaces it in lab builds), `FIRMWARE_VERSION` (`cardputer-v0.5.0`, reported to the MeshCore companion app; never changed) and the companion protocol version `FIRMWARE_VER_CODE` (never changed). Resolved: say **Lab version**, app-reported version or protocol version.
 - **"spiffs"** is both a filesystem type and the default partition label; Launcher labels LittleFS partitions `spiffs` too. Resolved: say "label `spiffs`" or "SPIFFS filesystem" explicitly.
+- **"GPS"** on zbruceli MeshCore meant three settings: the firmware's own GPS mode in `/prefs` (off, clock or location: whether the Cap's GNSS runs and whether its fixes update the stored node position), the MeshCore engine's GPS flag `gps.en` in `/prefs.json` (which this firmware never uses) and location in adverts (`gps.adv_loc`: whether the stored position is shared). Resolved: say GPS mode, the engine's GPS flag or location in adverts.

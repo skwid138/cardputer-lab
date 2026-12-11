@@ -3242,6 +3242,123 @@
      ]
     }
    }
+  },
+  {
+   "file": "firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin",
+   "size": 2291856,
+   "sha256": "fcac1774fa88b5bf44662bcefa74e33879a68c3e8b057b9bd441bec98f590959",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x330000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x340000",
+     "size": "0x330000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x670000",
+     "size": "0x180000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 2226336,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.7 38eeba213a",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.7-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x21f890",
+    "app_slot": "0x220000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x290000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x220000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x570000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x220000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x220000"
+      }
+     ]
+    }
+   }
   }
  ]
 }
