@@ -1,6 +1,6 @@
 # M5Launcher migration: resident MeshCore plus one guest (Cardputer ADV)
 
-> **Status: rehearsal complete; disposable hardware session complete (2026-12-08); real migration (Stage 8) not yet run.**
+> **Status: rehearsal complete; disposable hardware session complete (2026-12-08); real migration (Stage 8) complete on 2026-12-10 and accepted by the owner the same day.** The device now runs Launcher 3.0.0 with the resident MeshCore build and the real identity in `mcdata`, and Bit Pirate v1.8 as the guest ([record](../research/m5launcher-stage-8-record.md)). `P1` is still the bound rollback image, and restoring it undoes the migration.
 > - The tooling and gates are tested offline: `tools/cardlab`, plus bats tests for `tools/recovery`.
 > - **Rehearsal attempt 1 (2026-12-01)** failed at Stage 3/4: this guide omitted **Apply Changes**, so the rename was never written, Bit Pirate's install shared MeshCore's partition, and the disposable identity was lost ([findings](../research/m5launcher-rehearsal-attempt-1.md)).
 > - **The rehearsal passed Stages 1–7 on hardware** with a disposable identity (Stages 1–2 in attempt 1; Stages 3–7 in attempt 2, 2026-12-02, continuing from attempt 1's device state), then restored the pre-migration read byte for byte and verified the real identity on the mesh ([record](../research/m5launcher-rehearsal-attempt-2.md)). The stages below include its corrections.
@@ -38,7 +38,12 @@
 >   - 8a's verification confirms that its new attempt is `P1`'s newest before it checks anything; a run that can't make a newer attempt (a name collision, a folder that can't be created, a clock behind an existing attempt) stops, and a stop rule, not a check, keeps an earlier attempt from being accepted or used after it;
 >   - 8j generates, checks and records its `DIFF`, `FILE` and `FILES` reports in the chain, as 8a does, once per `R4`, and records the agent's review only when every line is explained.
 >
->   **The real identity's migration and its operation under Launcher have not run.** The changed blocks are parse-checked and run against stubbed device commands (`tools/recovery/tests/guide-stage8.bats`). They adapt checks that ran in the disposable session, but these exact blocks haven't run on hardware.
+>   The changed blocks are parse-checked and run against stubbed device commands (`tools/recovery/tests/guide-stage8.bats`). **Stage 8 then ran them once on the real device (2026-12-10),** through private scripts holding them verbatim with literal paths and values (owner-run writes, agent-run reads and host checks). That covers their success paths only; their failure paths are still stub-tested only.
+> - **Updated 2026-12-10 after Stage 8** (text only; no command block changed; [record](../research/m5launcher-stage-8-record.md)):
+>   - a warning against MeshCore's tile "Backup Data" and "Restore Last Data", and other Launcher data actions, in the migrated layout, plus two Launcher 3.1.0 cautions ([rules](#rules-while-launcher-is-installed), [#77](https://github.com/skwid138/cardputer-lab/issues/77));
+>   - the lab build's strict label mount; Launcher's countdown, digit shortcuts and the owner's timings; the NimBLE-only bond stash;
+>   - the Stage 8 stale-bytes observation; 8i's re-pair steps; 8j's expectations for `/msgs`, the stored position and an unchanged file count;
+>   - the Acceptance results.
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)). Stage 8's on-device steps and grouped tests (8d, 8h, 8i) need their own approvals too.
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 
@@ -53,12 +58,14 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
 ## Why this layout works
 
 - **How firmwares find their data [V]:**
-  - zbruceli MeshCore mounts the **first SPIFFS-subtype entry in partition-table order**, whatever its label (`SPIFFS.begin()` with no label).
+  - **The stock release** (zbruceli MeshCore v0.5.0) mounts the **first SPIFFS-subtype entry in partition-table order**, whatever its label (`SPIFFS.begin()` with no label).
     - ESP-IDF v4.4.7 `esp_spiffs.c:163-166` calls `esp_partition_find_first`.
     - `partition.c` builds its list in table-entry order.
   - Launcher 3.0.0 keeps its table sorted by offset (`partition_table_model.cpp`), so in practice that is also the lowest offset.
-    - `pgate` requires **both** first-in-table-order and lowest-offset, so a later re-sort cannot change which partition MeshCore mounts.
-  - Bit Pirate, Bruce and Meshtastic mount the partition **labelled `spiffs`** (LittleFS).
+    - `pgate` requires **both** first-in-table-order and lowest-offset, so a later re-sort cannot change which partition the stock release mounts.
+  - **The lab's resident build** (`0.5.0-lab.1+8f9fc03b`, deployed in 8e3) mounts **only the partition labelled `mcdata`**, wherever it sits in the table. It is built with `-D DATA_PARTITION='"mcdata"' -D DATA_PARTITION_STRICT=1` (fork PR #2; [build recipes](../../research/meshcore-builds/README.md)). With no such partition, two of them or one of another subtype, it shows a storage alert and powers off without mounting or changing anything; it never falls back to another SPIFFS partition [V source, tree `e34760b` `src/data_partition.cpp:4-27`, `src/main.cpp:268-315`, `445-453`].
+  - **The table-order rule still applies** to the stock release, which 8d installs to create the layout and 8e3 then replaces, and to any stock MeshCore installed later. So `pgate` and the checkpoint's `--resident` checks keep requiring it.
+  - Bit Pirate, Bruce and Meshtastic mount the partition **labelled `spiffs`** (LittleFS). The lab build's mount changes nothing for guests.
   - So a renamed MeshCore partition at the head of the table stays MeshCore's, and guests get their own `spiffs`.
   - Sources: the research notes behind #9; [identity runbook](meshcore-identity-backup.md) sources [3][4].
 - **Capacity [V]:** even at its own caps (96 messages, 100 contacts, 8 channels, blobs), MeshCore's worst case uses about 31% of 448 KiB.
@@ -84,7 +91,11 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
 - **An install adopts any existing partition with the label it declares** (normally `spiffs`): it doesn't erase it, warn, or check which app owns it [V `partition_install_layout.cpp`, `sd_functions.cpp`].
   - **Never install a guest while MeshCore's data is labelled `spiffs`.**
 - **Which app runs when** [V Launcher 3.0.0, key-boot `0e6e513`, ESP-IDF v5.5.4 `bootloader_utility.c:408-424`]. [HW] This device runs that bootloader, and LauncherOnKey is unset.
-  - A **power-on** starts Launcher. Its boot screen starts the selected app after about 5 s unless you press Enter for the menu.
+  - A **power-on** starts Launcher. Its start screen counts down, then starts the selected app (the one `otadata` selects) [V Launcher 3.0.0 `main.cpp:161-162`, `370`].
+    - **The countdown is 1 s + `bootTimer` × 1 s.** `bootTimer` defaults to 4, so 5 s; it is the Boot Timer setting, stored in NVS (`launcher/bootTimer`). The value on this device hasn't been read [?].
+    - **Digit shortcuts:** during the countdown, 1–9 and 0 start the first to tenth installed app in partition-table order (here `1` MeshCore, `2` Bit Pirate). They use the same function as an app tile's Launch [V `main.cpp:431-441`, `app_registry.cpp:347-363`, `376-400`, `591`].
+    - **Any other key,** with two or more apps installed (as here), opens a short list of the installed apps and Launcher's menu; with exactly one, Launcher boots it directly [V `app_registry.cpp:303-324`].
+    - **Timings, owner's stopwatch** (2026-12-10, after Stage 8; power switch to MeshCore ready; manual, with operator reaction time): with the Cap, about 8.0 s with the countdown and 3.0 s with `1` pressed early; without the Cap, about 17.9 s and 13.4–13.6 s. The difference matches the countdown; the extra 10 s or so without the Cap matches MeshCore's radio probe, which is established from source, not hardware-confirmed ([#80](https://github.com/skwid138/cardputer-lab/issues/80)). The digit shortcut sometimes needed several presses, and one slower run (17.6 s) looked slow at the start screen ([#81](https://github.com/skwid138/cardputer-lab/issues/81)). These are observations, not tests.
   - Every **Launcher restart** is a software restart and starts an app **directly**, not Launcher:
     - after Apply Changes: the app selected before;
     - after an install: the new app;
@@ -95,11 +106,21 @@ Labels: **[V]** verified against a cited source · **[I]** inference · **[HW]**
   - Partition Manager's screen alone is not proof.
 - **Keep MeshCore installed.** Never delete it, and never delete *all* apps.
 - **Never choose "Remove … data"** in Launcher. With no apps, or through that option, Launcher drops every data partition not named `spiffs`, including `mcdata`.
-- **Install only guests the [firmware catalog](../ecosystem/firmware-compatibility.md#at-a-glance) classes compatible, or compatible with conditions, at the exact asset and SHA-256 it lists, and keep their conditions.** Never install an incompatible or unassessed guest beside the real identity; an unlisted firmware, version or asset is unassessed. Those may be explored only in a [disposable test configuration](../ecosystem/firmware-compatibility.md#classes-and-validation-levels), as its own approved hardware operation.
+- **Install only guests the [firmware catalog](../ecosystem/firmware-compatibility.md#at-a-glance) classes compatible, or compatible with conditions, at the exact asset and SHA-256 it lists, and keep their conditions,** unless the catalog holds a guest out of the daily-use library (as it does for an entry not yet run in a disposable test configuration). Never install an incompatible or unassessed guest beside the real identity; an unlisted firmware, version or asset is unassessed. Those may be explored only in a [disposable test configuration](../ecosystem/firmware-compatibility.md#classes-and-validation-levels), as its own approved hardware operation.
   - **Never a guest that can reach `mcdata`** [V source, catalog]: one that mounts SPIFFS without a label (Marauder), writes filesystem images (arduino-esp32 3.3.2+ sends them to the first SPIFFS partition whatever the label), or rewrites the partition table (M5Apps).
   - **Never BreezyBox (v1.4.1):** if its own `spiffs` is missing or won't mount and format, its fallback formats `mcdata`.
   - **Images that don't fit beside MeshCore** (Bruce 1.17, UIFlow2) always bring up the layout menu; Cancel it.
 - **Don't rely on Launcher's `/bkp` backups for `mcdata`.** Renamed partitions keep stale backup links, and `/bkp` has no integrity checks.
+- **⚠ In the migrated layout, don't use "Backup Data" or "Restore Last Data" on MeshCore's tile** ([#77](https://github.com/skwid138/cardputer-lab/issues/77)). [V source: Launcher 3.0.0 `app_registry.cpp:542-610`, `backup_manager.cpp:169-192`, `398-408`, `partitioner.cpp:419-450`, with a read-only read of Launcher's registry on Stage 8's final checkpoint; consequence I: not exercised on hardware, and not to be tested destructively.]
+  - After the rename (8d), Launcher still links MeshCore to `spiffs`. Its registry does (`s_meshco`, read on the device), and so, by source, does the backup index on the SD card (`/bkp/backupData.json`), which these two actions read: the rename updates neither [I for the card, which wasn't read].
+  - That is deliberate: no app may link `mcdata`, so deleting an app can't erase it (the [checkpoint read](#checkpoint-read-read-only)'s `--resident` checks).
+  - In this layout, though, `spiffs` is the guest's partition. "Backup Data" would copy the guest's data and file it as MeshCore's. "Restore Last Data", offered only when a backup is filed for MeshCore, would erase the guest's `spiffs` and write that backup there, whatever it holds. Neither reads nor writes `mcdata`.
+  - **Without a reviewed plan, also don't** delete or reinstall an app, install with "Use … partition", or format, remove, resize or rename a partition in Partition Manager. Launcher records no owner for a data partition (#77).
+  - Launching and switching apps as Stage 8 did (an app tile's Launch, or a digit key at the start screen) is unaffected.
+  - MeshCore's data is backed up only inside a full flash image ([identity runbook](meshcore-identity-backup.md)). A recovery point for the migrated layout is [#76](https://github.com/skwid138/cardputer-lab/issues/76).
+- **Launcher 3.1.0 is not the deployed version.** The device runs 3.0.0. 3.1.0 (released upstream on 2026-12-08, `20f41f0`) isn't validated here. Before any upgrade:
+  - **Never write a merged Launcher release image at 0x0 on a migrated device,** 3.0.0's or 3.1.0's. Both carry Launcher's stock four-entry partition table and blank (`0xFF`) NVS and otadata [V release bytes]. Written there, one would drop `meshco`, `mcdata`, `bitpir` and the guest's `spiffs` from the table, and wipe the registry, the Bluetooth bonds and the boot selection [I]. 8c wrote one only over the standalone layout, before the rebuild. An upgrade would write only the app part, at `app0` (0x10000), as its own gated stage.
+  - **3.1.0's "Update …" menu entry can compact flash and move spiffs-subtype data partitions such as `mcdata`** [V 3.1.0 `partition_install_layout.cpp:95-110`, `139-140`; consequences I]. Don't use it for MeshCore.
 - **Installing Launcher erases NVS.** BLE bonds are lost; re-pair the phone app afterwards.
 
 ## Radio, Cap and antenna
@@ -230,7 +251,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$C/verify.json"
     - No later step's allow-list contains `partition:spiffs`: an earlier legitimate save is not a reason to accept a later difference.
     - A changed guest is a finding: stop, keep both reads, report.
   - Two standalone reads (Stages 7c, 7e and 8a) need no roles.
-  - Expected after one app launch with no Bluetooth bonds stored: `otadata`, and in NVS only `launcher/last_app`, the `l_bonds/owner` tag and PHY calibration (`phy`). Once a phone is paired, a launch that changes the owning app also moves bond records between `nimble_bond` and `l_bonds` [V `ble_bonds.cpp:100-180`]. `mcdata` and the guest must be unchanged unless the step says the app may write.
+  - Expected after one app launch with no Bluetooth bonds stored: `otadata`, and in NVS only `launcher/last_app`, the `l_bonds/owner` tag and PHY calibration (`phy`). Once a phone is paired, a launch that changes the owning app also moves NimBLE bond records between `nimble_bond` and `l_bonds` [V `ble_bonds.cpp:100-180`]. **Launcher stashes only NimBLE records.** MeshCore's bond is kept by the Bluedroid stack in `bt_config.conf`, which Launcher leaves alone, so it stays in place across switches [I: this MeshCore uses arduino-esp32's `BLEDevice` library (MeshCore `81dbae5` `src/helpers/esp32/SerialBLEInterface.h:4-7`), and in Stage 8 the phone's re-pairing rewrote `bt_config.conf/bt_cfg_key0`]. `mcdata` and the guest must be unchanged unless the step says the app may write.
 
 ## Owner-operated gated writes
 
@@ -791,6 +812,7 @@ Failures follow [owner-operated gated writes](#owner-operated-gated-writes):
   - It changes which image `rgate` accepts, so the owner approves it as its own step, like every rebinding.
 - **From here on `P1` is both the identity source and the rollback image.** `rgate` refuses `P0` and any other phase than `migration`.
 - **Stale bytes [?].** Launcher doesn't erase new data partitions or free space. Under the new layout the guest's `spiffs` (0x730000–0x79FFFF) and the free space up to 0x7EFFFF still hold whatever `P1`'s standalone `spiffs` (0x670000–0x7EFFFF) left there. In the rehearsal that region held only SPIFFS block headers, no file contents [HW✓]. If `P1` has identity-bearing pages there, a guest could read them, or a Launcher partition backup could copy them to SD. [8e2](#real-migration) erases that range once, after the layout rebuild and before the real identity is written (owner decision B6, [#50](https://github.com/skwid138/cardputer-lab/issues/50)); its plan lists the block roles found there by address, never contents.
+  - *Stage 8 (2026-12-10):* the real device's range held only SPIFFS block headers too: 768 bytes in 192 of its 208 sectors, no file contents [HW✓]. 8e2 erased them. That removed stale metadata; it isn't isolation.
 
 **8b. Extract, pack and verify the real identity** (host only; the owner runs `pack`):
 
@@ -927,7 +949,7 @@ jq '{passed, failed: [.checks[] | select(.passed == false) | .name], erase, recl
   - three stretches: `spiffs` → `guest spiffs` (0x730000, 0x70000), `spiffs` → `unallocated` (0x7a0000, 0x50000) and `coredump` → `unallocated` (0x7f0000, 0x10000);
   - `retained`: one stretch, 0x670000, length 0xc0000, `spiffs` → `bitpir` (the old node data's first 768 KiB, now under Bit Pirate's app slot);
   - `kept_in_place`: `nvs` and `otadata` (the same partitions in both layouts; neither erased nor verified here);
-  - the guest `unformatted`, the guest app `bitpir`, and the guest artifact with `sha256` `822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab`, `format` `merged image` and `app_size` `0x3df920` (the pinned Bit Pirate v1.8 release file);
+  - the guest `unformatted`, the guest app `bitpir`, and the guest artifact with `sha256` `822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab`, `format` `merged` and `app_size` `0x3df920` (the pinned Bit Pirate v1.8 release file);
   - block roles by address (the rehearsal found SPIFFS block headers there: `source-spiffs`).
 - If the plan fails on `reclaimed_bytes_consistent_with_source` (some sector in the range clears bits that `P1` had set: something wrote there; bytes erased since then still pass), `retained_source_data_only_in_guest_app`, `guest_app_holds_artifact` or `retained_source_data_erased_past_artifact` (old node data kept somewhere this step can't account for), or any `guest_artifact_…` check, **stop and report**. Don't change the range by hand.
 
@@ -1166,7 +1188,10 @@ mkdir -m 700 "$V" && (cd "$X" && shasum -a 256 -c SHA256SUMS) && esp verify-flas
 
 **8i. Prove it on the mesh (one owner approval for the whole step).** The agent presents it before the approval: the radio setup, Bluetooth pairing, the messages and the advert below. The approval covers that test activity only.
 - **Prepare the radio:** unpowered, attach the Cap with an antenna; power on, press Enter, launch MeshCore; confirm 902–928 MHz.
-- Turn the phone's Bluetooth on. Check Bluetooth with the Cap fitted (re-pair first: installing Launcher erased the bonds; in S1 the phone's old bond had to be removed on the phone before it would pair): the companion app connects and **synchronises**.
+- Turn the phone's Bluetooth on. Check Bluetooth with the Cap fitted: the companion app connects and **synchronises**. Re-pair first, because installing Launcher erased the device's bonds (in S1 and in Stage 8 the phone hung on its old bond until it was removed):
+  1. on the phone, remove the stale bond for the Cardputer (iOS: Settings → Bluetooth → the device → Forget This Device);
+  2. pair again from the companion app, entering the node's Bluetooth PIN;
+  3. if the Cardputer shows the connection but the app loads no data, restart the app and refresh its device list (Stage 8i).
 - Then run the runbook's [verification checklist](meshcore-identity-backup.md#verification-checklist-after-any-restore-or-migration) with the T114, in full:
   - the real My ID;
   - name, region and radio settings;
@@ -1208,8 +1233,10 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
   - **One comparison per `R4`.** Every run writes `compare.json` first, and the block refuses an `R4` that already holds one, so a failed run's output is never overwritten or presented as a later run's. After a failure, stop and report; a new comparison needs a new 8j read.
   - **Then account for every `DIFF`, `FILE` and `FILES` line** (the agent; nothing is accepted automatically). `FILE` names only the files cardlab knows, so the `/bl/…` blobs show only through `mcdata`'s `DIFF` and the file count, and a count can't show that an unnamed existing file is unchanged: the accepted, deferred limitation RT.47, as in 8a.
     - `DIFF` regions: `mcdata`, `otadata` and NVS (including the new bond);
-    - `FILE` lines in `mcdata`: the checklist's messages, contacts auto-added from adverts, and any setting changed during the checklist;
-    - `FILES`: a higher count in `R4` from the new contacts' `/bl/…` blobs.
+    - `FILE` lines in `mcdata`: the checklist's messages, contacts auto-added from adverts, and any setting changed during the checklist.
+      - `/msgs` holds only messages received and those typed on the Cardputer: messages sent from the companion app are never written to the device's log [V source: tree `e34760b` `src/chat_client.cpp:261`, `270`, `315`, `331` are its only writers; MeshCore library `81dbae5` `examples/companion_radio/MyMesh.cpp:1132-1196`, the app's send commands; seen in Stage 8].
+      - `FILE /prefs.json` may show only the stored node position (`lat`, `lon`). In the firmware's GPS location mode, a Cap GNSS fix more than about 50 m from the stored position saves a new one; the companion app's set-position command saves one too [V source: tree `e34760b` `src/main.cpp:143-157`; MeshCore library `81dbae5` `examples/companion_radio/MyMesh.cpp:1266-1281`]. Which one ran in Stage 8 isn't established. Check that every other key is unchanged.
+    - `FILES`: a higher count in `R4` from the new contacts' `/bl/…` blobs. With no new contact it stays equal (Stage 8).
 
     The guest's `spiffs` is not in the allow-list. Anything else, a line that can't be explained, or no `COMPARE-OK`, `UNALLOCATED-OK` or `NO-NEW-COREDUMP`, means stop and report. Never widen the allow-list, and don't write an explanation for a change that isn't understood.
   - The review goes into `$R4/accounting-review.txt`, in 8a's format: for each line of `accounting.txt`, the same line, then `: ` and its explanation. Then record it:
@@ -1228,24 +1255,26 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 
 ## Acceptance
 
-- **`P1` was a fresh read,** verified against the disposable session's final restored-state read (`P1-VERIFIED`: same device, security off, identity identical, standalone layout, bootloader and application slots unchanged), then accepted after every reported change was explained within cardlab's reporting (`P1-ACCEPTED`), and only then bound with the owner's approval (8a). It was packed exactly into the 0x70000 volume (8b).
-- **Launcher's write was verified before its first boot:** the copy byte for byte, the rest of its last sector erased, every later byte `P1`'s (8c, `ONLY-LAUNCHER-CHANGED`).
-- **A temporary identity, proven different from `P1`'s,** held `mcdata` from the layout rebuild until 8f's transplant, unchanged across the guest install, the erase and the deployment (8d–8e3). Each of 8d's three on-device steps had its own approval.
-- **The first real boot changed nothing it shouldn't have** (8g): `R3` against `V` with the real identity byte-identical to `P1`'s, MeshCore selected, the bootloader, the table and the application slots unchanged, the guest still erased, the free tail still erased, `mcdata` byte-identical, no abnormal behaviour observed and no persistent `coredump` change detected.
-- The real identity is intact after the migration (8g: My ID on screen, `R3` with the real prefix) and after the guest's save, three switches and reload (8h step 4's read; 8i on the mesh). Every checkpoint from 8f on passes `identity_matches_source`: the identity file is byte-identical to `P1`'s.
-- **The deployed resident is the exact build that passed S3:** 8e3 wrote that build's checked copy, from a folder whose provenance says `"deployment_candidate": true`, and `fcheck` proved the slot holds exactly it (`FCHECK-OK`, `DEPLOY-OK`) before the identity transplant.
-- **The guest's data persists:** it saves a profile (8h step 1), and its saved bytes are unchanged after three switches (8h step 4), after the reload (8h step 6) and after 8i's radio and Bluetooth use (8j), all with `--guest-sha256`. The app loads the profile again (8h step 5) [HW].
-- The reclaimed flash was erased before the guest's first storage use (once, or repeated after an interrupted erase or a restart from 8c), and verified: the range all `0xFF`, every other byte unchanged (8e2, `ECHECK-OK`), and everything outside the range equal to the original pre-erase read `R2` (`OUTSIDE-RANGE-EQUALS-R2`), even after a retry. Every later checkpoint's `compare-unallocated` passed with `--expect-erased 0x730000:0xd0000`: the free tail stayed erased, and nothing else outside the partitions changed.
-- The guest's first storage use left `mcdata` unchanged (8h step 2).
+- **`P1` was a fresh read,** verified against the disposable session's final restored-state read (`P1-VERIFIED`: same device, security off, identity identical, standalone layout, bootloader and application slots unchanged), then accepted after every reported change was explained within cardlab's reporting (`P1-ACCEPTED`), and only then bound with the owner's approval (8a). It was packed exactly into the 0x70000 volume (8b). *Met in Stage 8 (2026-12-10): one attempt; `P1` byte-identical to S7's final read; bound by the owner; `PACK-OK` ([record](../research/m5launcher-stage-8-record.md)).*
+- **Launcher's write was verified before its first boot:** the copy byte for byte, the rest of its last sector erased, every later byte `P1`'s (8c, `ONLY-LAUNCHER-CHANGED`). *Met in Stage 8 (2026-12-10).*
+- **A temporary identity, proven different from `P1`'s,** held `mcdata` from the layout rebuild until 8f's transplant, unchanged across the guest install, the erase and the deployment (8d–8e3). Each of 8d's three on-device steps had its own approval. *Met in Stage 8 (2026-12-10), with a recorded exception: `TEMPORARY-IDENTITY-NOT-P1` at `A`, and the temporary identity unchanged through `D`. Step 1 had its own approval; steps 2 and 3 were carried out as presented without separate approval wording, which the owner accepted as recorded. Step 1's screen question stays unanswered ([approval record](../research/m5launcher-stage-8-record.md#approval-record)).*
+- **The first real boot changed nothing it shouldn't have** (8g): `R3` against `V` with the real identity byte-identical to `P1`'s, MeshCore selected, the bootloader, the table and the application slots unchanged, the guest still erased, the free tail still erased, `mcdata` byte-identical, no abnormal behaviour observed and no persistent `coredump` change detected. *Met in Stage 8 (2026-12-10). The owner also looked at the channel screen, a deviation accepted as recorded; `mcdata` stayed byte-identical.*
+- The real identity is intact after the migration (8g: My ID on screen, `R3` with the real prefix) and after the guest's save, three switches and reload (8h step 4's read; 8i on the mesh). Every checkpoint from 8f on passes `identity_matches_source`: the identity file is byte-identical to `P1`'s. *Met in Stage 8 (2026-12-10), from `V` to `R4`.*
+- **The deployed resident is the exact build that passed S3:** 8e3 wrote that build's checked copy, from a folder whose provenance says `"deployment_candidate": true`, and `fcheck` proved the slot holds exactly it (`FCHECK-OK`, `DEPLOY-OK`) before the identity transplant. *Met in Stage 8 (2026-12-10).*
+- **The guest's data persists:** it saves a profile (8h step 1), and its saved bytes are unchanged after three switches (8h step 4), after the reload (8h step 6) and after 8i's radio and Bluetooth use (8j), all with `--guest-sha256`. The app loads the profile again (8h step 5) [HW]. *Met in Stage 8 (2026-12-10): `guest_unchanged` at `T`, `U` and `R4`, and the profile reloaded. 8h's launches mostly used Launcher's digit keys instead of the tile, a deviation accepted as recorded.*
+- The reclaimed flash was erased before the guest's first storage use (once, or repeated after an interrupted erase or a restart from 8c), and verified: the range all `0xFF`, every other byte unchanged (8e2, `ECHECK-OK`), and everything outside the range equal to the original pre-erase read `R2` (`OUTSIDE-RANGE-EQUALS-R2`), even after a retry. Every later checkpoint's `compare-unallocated` passed with `--expect-erased 0x730000:0xd0000`: the free tail stayed erased, and nothing else outside the partitions changed. *Met in Stage 8 (2026-12-10), with one erase and no retry. It removed stale SPIFFS block headers only.*
+- The guest's first storage use left `mcdata` unchanged (8h step 2). *Met in Stage 8 (2026-12-10).*
 - With MeshCore as a Launcher resident and the real identity (8i):
   - the runbook's verification checklist passes on the mesh: the settings intact, the private channel both ways, and direct messages both ways shown as delivered;
   - Bluetooth connects and synchronises with the Cap fitted.
-- **No abnormal behaviour was observed and no persistent `coredump` change was detected** during Stage 8: no unexpected restart, freeze, boot loop or crash screen, and 8e (across 8d's boots) and every comparison from 8g on printed `NO-NEW-COREDUMP`. No app runs between 8e and 8g, and the byte-exact checks there would show any change. This doesn't prove that no reset or hang happened unseen. A `coredump` change is never accepted through an allow-list: it stops the migration for review, and the owner decides how to continue.
-- **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests. Every report was generated in the chain and recorded (`accounting.txt` in `R4`'s `SHA256SUMS`), every reported difference was explained in the recorded review within cardlab's reporting (the known-file limit, RT.47), and the owner reviewed both before accepting.
-- Every checkpoint read printed `CHECKPOINT-OK`.
-- **The rollback was exercised for real** (Stage 7) and restored the real identity. *Met in rehearsal attempt 2 (2026-12-02): byte-identical to `P0`, verified on the mesh.*
-- No secret material was printed, committed or written inside the repository.
-- Any co-install policy is recorded (as an ADR only if it passes the three gates).
+
+  *Met in Stage 8 (2026-12-10) for radio delivery and Bluetooth: direct and private-channel messages both ways, no new or duplicate contact after the advert, and the companion app re-paired after its stale bond was removed, connected, and loaded its data after an app restart and a device-list refresh. Only radio delivery and Bluetooth function were accepted; complete two-way history synchronisation with the app isn't established ([#78](https://github.com/skwid138/cardputer-lab/issues/78)).*
+- **No abnormal behaviour was observed and no persistent `coredump` change was detected** during Stage 8: no unexpected restart, freeze, boot loop or crash screen, and 8e (across 8d's boots) and every comparison from 8g on printed `NO-NEW-COREDUMP`. No app runs between 8e and 8g, and the byte-exact checks there would show any change. This doesn't prove that no reset or hang happened unseen. A `coredump` change is never accepted through an allow-list: it stops the migration for review, and the owner decides how to continue. *Met in Stage 8 (2026-12-10).*
+- **A final verified snapshot** (`R4`, 8j) was taken after the persistence and mesh tests. Every report was generated in the chain and recorded (`accounting.txt` in `R4`'s `SHA256SUMS`), every reported difference was explained in the recorded review within cardlab's reporting (the known-file limit, RT.47), and the owner reviewed both before accepting. *Met in Stage 8 (2026-12-10): six lines, each explained; a supplemental per-file comparison covered RT.47 for `R4` only.*
+- Every checkpoint read printed `CHECKPOINT-OK`. *Met in Stage 8 (2026-12-10).*
+- **The rollback was exercised for real** (Stage 7) and restored the real identity. *Met in rehearsal attempt 2 (2026-12-02): byte-identical to `P0`, verified on the mesh.* Stage 8 ran no restore; `P1` stays bound ([#76](https://github.com/skwid138/cardputer-lab/issues/76)).
+- No secret material was printed, committed or written inside the repository. *Met in Stage 8 (2026-12-10): reports printed check names, sizes and counts; the MAC and the identity prefix were compared, not printed; the reads and scripts stay outside the repository.*
+- Any co-install policy is recorded (as an ADR only if it passes the three gates). *Met in Stage 8's close-out (2026-12-10): [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md).*
 
 ## If something goes wrong
 
@@ -1284,7 +1313,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | A checkpoint doesn't print `CHECKPOINT-OK` | Stop. Don't boot MeshCore or the guest. Nothing was written; report the failing check names |
 | `cardlab image compare` fails between two Launcher-layout reads | Across a layout change it fails by design; use only its `DIFF` lines ([comparing reads](#checkpoint-read-read-only)). Otherwise, first check it had the roles (`--resident … --guest …`) and, around a launch, `--expect-boot-b` naming the app launched last ([comparing reads](#checkpoint-read-read-only)). Then list the failed checks (`jq -r '.checks[] \| select(.passed == false) \| .name' compare.json`): `b_boots_expected_app` means otadata doesn't select that app (or is invalid or pending); anything else is a real difference. A missing `COMPARE-OK` with a passing `compare` means a region outside the step's allow-list changed. Nothing was written; stop and report |
 | An owner-operated write's summary is missing a line | Stop. Don't retry. If `PGATE-OK`/`GATE-OK`, `ROLLBACK-SOURCE` or the safety-read line is missing, nothing was written; otherwise take a read-only verification before deciding |
-| Bluetooth connects but doesn't synchronise | Power off, fit the Cap with its antenna, and try again (rehearsal attempt 2; cause not established) |
+| Bluetooth connects but doesn't synchronise | Without the Cap the firmware doesn't serve the companion link at all (established from source, not hardware-confirmed; [#80](https://github.com/skwid138/cardputer-lab/issues/80)): power off, fit the Cap with its antenna, and try again. With the Cap: remove the phone's stale bond, pair again with the PIN, then restart the app and refresh its device list (8i) |
 | Launcher doesn't see the SD card (Launcher #460) | Try another card or reformat as FAT32/MBR; nothing on flash changed |
 | Power lost during a Launcher partition-table write; device boot-loops | Manual download mode, then (with approval) the [emergency rollback](#emergency-rollback-write) |
 | Bit Pirate or another guest overwrote `mcdata` | The [emergency rollback](#emergency-rollback-write) (with approval), then review the guest against the rules above |
