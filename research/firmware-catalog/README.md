@@ -11,20 +11,22 @@ The reproducible evidence behind the binary facts in the [firmware compatibility
 | `inspect_images.py` | Inspector (stdlib only). Its docstring lists the Launcher rules it mirrors, with file references |
 | `tests/test_inspect_images.py` | Regression checks on synthetic images (stdlib `unittest`, well under a second), run in CI |
 | `results/images.json` | The inspector's output for every image in the table below |
+| `results/candidates-2026-12-10.json` | The inspector's output for the [candidate leads](#candidate-leads-inspected-only-2026-12-10): inspected only, not catalogued |
 
 ## Provenance
 
 | Item | Value |
 |---|---|
-| Date | 2026-12-01 |
+| Date | 2026-12-01. Meshtastic 2.7.26 added and the candidate leads inspected on 2026-12-10 |
 | Launcher rules from | bmorcelli/Launcher `3.0.0` `4b06de691df15b0fe6a9f09f56d1d107bbf32b12`: `src/sd_functions.cpp` (`updateFromSD`, `measureSdEspImage`, `effectiveSdAppSize`), `src/partition_install_layout.cpp`, `src/partition_table_model.cpp` |
 | Resident layout modelled | Launcher 3.0.0's own entries, `meshco` (ota_0, 0x170000 at 0x170000) and `mcdata` (SPIFFS, 0x70000 at 0x2E0000), as in the [migration guide](../../docs/guides/m5launcher-migration.md). "Later guest" adds the `spiffs` (0x70000 at 0x350000) that survives a deleted guest |
 | Python | CPython 3.12.15 (`uv run --no-project --python 3.12`). Standard library only |
 | Determinism | No randomness. The output depends only on the image bytes |
+| Replay (2026-12-10) | The inspector at this revision, run over the 33 cached images of 2026-12-01 in their recorded order with CPython 3.15.2, reproduced `results/images.json` byte for byte. Meshtastic's entry was then appended by the same run with its image last |
 
 ## Images
 
-Downloaded 2026-12-01 (Launcher, zbruceli and Bit Pirate on 2026-11-30, from the migration's pinned set). "Matches" means the local SHA-256 equals the digest the upstream release publishes for the asset. Meshtastic 2.7.26's ADV image sits inside a 170 MB release zip; it was parsed on 2026-11-30 and isn't re-inspected here.
+Downloaded 2026-12-01 (Launcher, zbruceli and Bit Pirate on 2026-11-30, from the migration's pinned set; Meshtastic on 2026-12-10). "Matches" means the local SHA-256 equals the digest the upstream release publishes for the asset. Meshtastic 2.7.26's ADV image sits inside a 170 MB release zip: the zip matches GitHub's published digest (`339650ced8b8c859751f04be69c6af845fea96baca1327518f199afd2595a9d4`, 170,272,165 bytes), and the image is the zip member below. It was parsed on 2026-11-30 and run through the inspector on 2026-12-10.
 
 | Image | Firmware (commit) | Source | SHA-256 | Upstream digest |
 |---|---|---|---|---|
@@ -61,6 +63,7 @@ Downloaded 2026-12-01 (Launcher, zbruceli and Bit Pirate on 2026-11-30, from the
 | `cardputer-full.bin` | Ratspeak handheld 2.3.5 (`aea4e9d`) | same | `fdaccebd1ac94db2dd53bd767206215708560564f8c99ce35f21bf2bfb4cfc64` | matches |
 | `roro9stack-v0.36.0-factory.bin` | roro9stack v0.36.0 (`a08ac17`) | Forgejo release twisla/roro9stack `v0.36.0` (self-hosted) | `3a7b12fe30087e80e15db3c70759529e28f34e78ec8a20b0d1c9076fe346d666` | matches its SHA256SUMS |
 | `K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin` | M5Stack Cardputer-Adv UserDemo ADV-V0.3 (`452db44`) | GitHub release m5stack/M5Cardputer-UserDemo `ADV-V0.3` | `7bb1532427c875445b16186b6139afa371f67ddbdc83ae5bfe4a9089c7883b74` | matches |
+| `firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin` | Meshtastic 2.7.26 (`54e0d8d`) | member of `firmware-esp32s3-2.7.26.54e0d8d.zip`, GitHub release meshtastic/firmware `v2.7.26.54e0d8d` | `fcac1774fa88b5bf44662bcefa74e33879a68c3e8b057b9bd441bec98f590959` | the zip matches |
 
 ## Reproduce
 
@@ -75,7 +78,62 @@ python3 -I -m unittest discover -s research/firmware-catalog/tests -v
 ```
 
 - *Expect:* each digest matches the table above, and the per-image entries match `results/images.json` (`file`, `sha256` and `launcher` are the fields the catalog uses).
-- The order of images in the output follows the command line.
+- The order of images in the output follows the command line. To reproduce `results/images.json` exactly, pass the images in its order, Meshtastic's last.
+- **Meshtastic** comes out of its release zip. Extract only the ADV image, into its own new directory:
+
+```sh
+mkdir -p .cache/research/firmware-catalog/zip/meshtastic-2.7.26 .cache/research/firmware-catalog/bin/meshtastic-2.7.26
+gh release download v2.7.26.54e0d8d --repo meshtastic/firmware --pattern 'firmware-esp32s3-2.7.26.54e0d8d.zip' --dir .cache/research/firmware-catalog/zip/meshtastic-2.7.26
+shasum -a 256 .cache/research/firmware-catalog/zip/meshtastic-2.7.26/firmware-esp32s3-2.7.26.54e0d8d.zip
+unzip -j .cache/research/firmware-catalog/zip/meshtastic-2.7.26/firmware-esp32s3-2.7.26.54e0d8d.zip firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin -d .cache/research/firmware-catalog/bin/meshtastic-2.7.26
+shasum -a 256 .cache/research/firmware-catalog/bin/meshtastic-2.7.26/firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin
+```
+
+## Candidate leads (inspected only, 2026-12-10)
+
+Binaries of the [catalog's candidate leads](../../docs/ecosystem/firmware-compatibility.md#candidate-leads-not-rated-2026-12-10) for #73, read as data and never executed. **They are not catalogued:** an entry here is a placement prediction, not a class. `results/candidates-2026-12-10.json` holds the inspector's output, in this table's order.
+
+| Image | Firmware (commit) | Source | SHA-256 | Upstream digest | Launcher 3.0.0 placement [model: inspector replay] |
+|---|---|---|---|---|---|
+| `flock-you.ino.bin` | Cypher Flock (`9da9ea6`) | repository file dkyazzentwatwa/cypher-flock `build/m5stack.esp32.m5stack_cardputer/` (no releases) | `c9ea7fbbec002e877f92ef946111e513706d62873a59ebd4dafa7622347469d7` | blob hash matches the tree | app-only, slot 0x160000, fits |
+| `flock-you.ino.merged.bin` | Cypher Flock (`9da9ea6`) | same | `3d9ba0eb47629391fd755bc32fa3ef98b6f47c5e9682931d6b877a53df8a4488` | blob hash matches the tree | `littlefs` 0x9E0000 requested: layout menu (H7) |
+| `RadarV4.0.ino.bin` | Wi-Fi & BLE Radar ADV v4.0 (`95dab77`, closed source) | GitHub release Zeloksa/Cardputer-ADV-WiFi-BLE-Radar `v4.0` | `59cd852b80ad98e491601ac205454aeab22f77a539823067f8b2ef0b82eba3af` | matches | app-only, slot 0x180000, fits |
+| `RadarV4.0.ino.merged.bin` | Wi-Fi & BLE Radar ADV v4.0 | same | `7091c217ce047f379595e94e55b88f6ef579c9782f9457983d24424d833d4791` | matches | slot 0x180000 + `spiffs` 0x70000, fits |
+| `cardputer-adv-firmware.bin` | SquachWatch-CYD v1.52.0 (`b90ea77`) | GitHub release skizzophrenic/SquachWatch-CYD `v1.52.0` | `8aded6490ee5bd6c8d8ddb1cd8bcaa4d4cd7aee36c5fd9cfea9d140df501cceb` | matches | app-only, slot 0x1D0000, fits |
+| `firmware-cardputer-adv-merged.bin` | SquachWatch-CYD v1.52.0 | same | `b5681197e56c208ad73924b2323914607aa9d8b417d0c4122074ea14bb864b99` | matches | slot 0x1D0000, no data partition, fits |
+
+- **The Cypher Flock binary predates its source:** it was last committed in `f34fac7` (2026-05-31), and `9da9ea6` (2026-06-19) changed only the source. It was built in the author's Arduino IDE with M5Stack's core 3.3.7 (`build.options.json`), with a sketch-local 16 MB partition table on an 8 MB board.
+- **Repository files** are fetched by path at the commit, and their git blob hashes compared with the tree (`git hash-object`), as for Picoware and Evil-Cardputer above.
+- M5Knife has no binary to inspect.
+
+**Provenance of `candidates-2026-12-10.json`:**
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-10 (digests checked and inspector run) |
+| Inspector | `inspect_images.py` at this revision: last changed in `bb8aac3` (2026-12-01), SHA-256 `c3806836607baab96c4123c33c06667158112fdfcb39926412663f1be0b37650`; the same inspector that reproduces `results/images.json` |
+| Python | CPython 3.15.2, run as `python3 -I -B` from outside the download directories. Standard library only |
+| Other tools | GitHub CLI 2.106.0 (downloads and API reads); `git hash-object` for repository files; `shasum -a 256` |
+| Upstream digests | GitHub's published asset digests for Radar and SquachWatch; git blob hashes from the tree at `9da9ea6` for Cypher Flock |
+| Determinism | The output depends only on the image bytes and the command-line order; re-running the commands below on 2026-12-11 reproduced the file byte for byte |
+
+**Reproduce** (from the repository root; each candidate in its own new directory; `.cache/` is git-ignored and disposable). Expect the digests in the table above and `cmp` to report nothing:
+
+```sh
+mkdir -p .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6 .cache/research/firmware-catalog/candidates/radar-v4.0 .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0
+gh api -H 'Accept: application/vnd.github.raw' 'repos/dkyazzentwatwa/cypher-flock/contents/build/m5stack.esp32.m5stack_cardputer/flock-you.ino.bin?ref=9da9ea66e1ef1525b0e8dfe4c06771baf67767b8' > .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin
+gh api -H 'Accept: application/vnd.github.raw' 'repos/dkyazzentwatwa/cypher-flock/contents/build/m5stack.esp32.m5stack_cardputer/flock-you.ino.merged.bin?ref=9da9ea66e1ef1525b0e8dfe4c06771baf67767b8' > .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin
+gh api 'repos/dkyazzentwatwa/cypher-flock/git/trees/9da9ea66e1ef1525b0e8dfe4c06771baf67767b8?recursive=1' --jq '.tree[] | select(.path | endswith("/flock-you.ino.bin") or endswith("/flock-you.ino.merged.bin")) | "\(.sha) \(.path)"'
+git hash-object --no-filters .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin
+gh release download v4.0 --repo Zeloksa/Cardputer-ADV-WiFi-BLE-Radar --pattern 'RadarV4.0.ino.bin' --pattern 'RadarV4.0.ino.merged.bin' --dir .cache/research/firmware-catalog/candidates/radar-v4.0
+gh release download v1.52.0 --repo skizzophrenic/SquachWatch-CYD --pattern 'cardputer-adv-firmware.bin' --pattern 'firmware-cardputer-adv-merged.bin' --dir .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0
+shasum -a 256 .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.merged.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/cardputer-adv-firmware.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/firmware-cardputer-adv-merged.bin
+python3 -I -B research/firmware-catalog/inspect_images.py .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.merged.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/cardputer-adv-firmware.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/firmware-cardputer-adv-merged.bin > .cache/research/firmware-catalog/candidates-2026-12-10.json
+cmp .cache/research/firmware-catalog/candidates-2026-12-10.json research/firmware-catalog/results/candidates-2026-12-10.json
+```
+
+- The two `git hash-object` lines must equal the tree's blob hashes printed just before them.
+- Compare the Radar and SquachWatch digests with GitHub's, for example `gh release view v1.52.0 --repo skizzophrenic/SquachWatch-CYD --json assets --jq '.assets[] | "\(.digest) \(.name)"'`.
 
 ## Limitations
 
@@ -84,3 +142,4 @@ python3 -I -m unittest discover -s research/firmware-catalog/tests -v
 - **Payload detection is Launcher's heuristic**: the first 16 bytes of a data region, all 0xFF or all 0x00, mean "no payload".
 - **App descriptions in Arduino builds** carry the prebuilt Arduino libraries' `version` and `project_name`, not the firmware's; only `idf_ver` is meaningful there.
 - **Privacy:** the output contains public release digests and partition tables only. No device data.
+- **Candidate results are inspection only.** They don't rate anything, and they don't reflect the device's state since Stage 8 (Bit Pirate installed, 0x60000 free), where every candidate here would bring up the layout menu.

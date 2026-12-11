@@ -1,0 +1,465 @@
+{
+ "version": 1,
+ "images": [
+  {
+   "file": "flock-you.ino.bin",
+   "size": 1429264,
+   "sha256": "c9ea7fbbec002e877f92ef946111e513706d62873a59ebd4dafa7622347469d7",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 1429280,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "8cabf2c",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.2-729-g87912cd291"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x15cf10",
+    "app_slot": "0x160000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x160000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x160000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x160000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x160000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "flock-you.ino.merged.bin",
+   "size": 8388608,
+   "sha256": "3d9ba0eb47629391fd755bc32fa3ef98b6f47c5e9682931d6b877a53df8a4488",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x300000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x310000",
+     "size": "0x300000"
+    },
+    {
+     "label": "littlefs",
+     "type": "data",
+     "subtype": "littlefs",
+     "offset": "0x610000",
+     "size": "0x9e0000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0xff0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1429280,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "8cabf2c",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.2-729-g87912cd291"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x15cf20",
+    "app_slot": "0x160000",
+    "data": [
+     {
+      "label": "littlefs",
+      "subtype": "littlefs",
+      "size": "0x9e0000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0xb40000",
+     "outcome": "layout-menu"
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0xb40000",
+     "outcome": "layout-menu"
+    }
+   }
+  },
+  {
+   "file": "RadarV4.0.ino.bin",
+   "size": 1508608,
+   "sha256": "59cd852b80ad98e491601ac205454aeab22f77a539823067f8b2ef0b82eba3af",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 1508624,
+    "chip": "esp32s3",
+    "header_flash_size": "4MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "43a8f6d",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.4"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x170500",
+    "app_slot": "0x180000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x180000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x180000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x180000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x180000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "RadarV4.0.ino.merged.bin",
+   "size": 4194304,
+   "sha256": "7091c217ce047f379595e94e55b88f6ef579c9782f9457983d24424d833d4791",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x300000"
+    },
+    {
+     "label": "spiffs",
+     "type": "data",
+     "subtype": "spiffs",
+     "offset": "0x310000",
+     "size": "0xe0000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x3f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1508624,
+    "chip": "esp32s3",
+    "header_flash_size": "4MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "43a8f6d",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v5.5.4"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x170510",
+    "app_slot": "0x180000",
+    "data": [
+     {
+      "label": "spiffs",
+      "subtype": "spiffs",
+      "size": "0x70000",
+      "payload_copied": false
+     }
+    ],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1f0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x180000"
+      },
+      {
+       "label": "spiffs",
+       "type": "data",
+       "subtype": "spiffs",
+       "offset": "0x4d0000",
+       "size": "0x70000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x180000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x180000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "cardputer-adv-firmware.bin",
+   "size": 1877200,
+   "sha256": "8aded6490ee5bd6c8d8ddb1cd8bcaa4d4cd7aee36c5fd9cfea9d140df501cceb",
+   "kind": "app-only",
+   "app": {
+    "measured_size": 1877216,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.6 3572900934",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.6-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [],
+    "app_offset_in_image": "0x0",
+    "app_size": "0x1ca4d0",
+    "app_slot": "0x1d0000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1d0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x1d0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x1d0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x1d0000"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "file": "firmware-cardputer-adv-merged.bin",
+   "size": 1942736,
+   "sha256": "b5681197e56c208ad73924b2323914607aa9d8b417d0c4122074ea14bb864b99",
+   "kind": "merged",
+   "table": [
+    {
+     "label": "nvs",
+     "type": "data",
+     "subtype": "nvs",
+     "offset": "0x9000",
+     "size": "0x5000"
+    },
+    {
+     "label": "otadata",
+     "type": "data",
+     "subtype": "ota",
+     "offset": "0xe000",
+     "size": "0x2000"
+    },
+    {
+     "label": "app0",
+     "type": "app",
+     "subtype": "ota_0",
+     "offset": "0x10000",
+     "size": "0x380000"
+    },
+    {
+     "label": "app1",
+     "type": "app",
+     "subtype": "ota_1",
+     "offset": "0x390000",
+     "size": "0x380000"
+    },
+    {
+     "label": "coredump",
+     "type": "data",
+     "subtype": "coredump",
+     "offset": "0x7f0000",
+     "size": "0x10000"
+    }
+   ],
+   "nvs_region": "erased",
+   "app": {
+    "measured_size": 1877216,
+    "chip": "esp32s3",
+    "header_flash_size": "8MB",
+    "hash_appended": true,
+    "app_desc": {
+     "version": "esp-idf: v4.4.6 3572900934",
+     "project_name": "arduino-lib-builder",
+     "idf_ver": "v4.4.6-dirty"
+    }
+   },
+   "launcher": {
+    "apps_not_installed": [
+     "app1"
+    ],
+    "app_offset_in_image": "0x10000",
+    "app_size": "0x1ca4d0",
+    "app_slot": "0x1d0000",
+    "data": [],
+    "first_guest": {
+     "free": "0x4b0000",
+     "needed": "0x1d0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x350000",
+       "size": "0x1d0000"
+      }
+     ]
+    },
+    "later_guest": {
+     "free": "0x440000",
+     "needed": "0x1d0000",
+     "outcome": "fits",
+     "order": "app-then-data",
+     "resident_still_first_spiffs": true,
+     "created": [
+      {
+       "label": "guest",
+       "type": "app",
+       "subtype": "ota_1",
+       "offset": "0x3c0000",
+       "size": "0x1d0000"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
