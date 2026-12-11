@@ -2,7 +2,9 @@
 
 The MeshCore builds for the disposable hardware session: the stock control, the combined fork (fallback) and the optimized combined fork (target). It covers how they are built from pinned recipes, their versions, sizes and digests, and whether the target reproduces from another directory.
 
-- **Status:** implemented and automatically checked (offline builds, recipe and tree verification, image validity, version stamp, sizes, digests, reproducibility). **None is hardware-validated.**
+- **Status:** implemented and automatically checked (offline builds, recipe and tree verification, image validity, version stamp, sizes, digests, reproducibility).
+  - **Hardware-validated on disposable data** ([#51](https://github.com/skwid138/cardputer-lab/issues/51), 2026-12-06): the stock control passed S1, the fallback S2 and the target S3, each with a disposable identity.
+  - **With the real identity:** since the real migration (Stage 8, [#5](https://github.com/skwid138/cardputer-lab/issues/5), 2026-12-10), the target `0.5.0-lab.1+8f9fc03b` is the device's resident, written by `fgate` from the exact binary that passed S3. That is evidence for this combined build only, never for either fork branch alone ([#29](https://github.com/skwid138/cardputer-lab/issues/29)).
 - **Decisions (owner, 2026-12-03):**
   - **B3:** validate stock v0.5.0 (control) → the combined fork → the optimized combined fork, keeping each optimization attributable. No newlib-nano, LTO, NimBLE or rebuilt framework libraries at this stage.
   - **C1:** lightweight recipe-based integration builds from clean upstream mirrors, ordered independent contribution patches, pinned inputs and verified source trees.
@@ -382,12 +384,12 @@ The [`meshcore-builds`](../../.github/workflows/meshcore-builds.yml) workflow ru
 
 ## Limitations
 
-- **Build-time results only.** Nothing here says how a build behaves at runtime, on the radio or over Bluetooth. That needs the owner-operated disposable session (#51).
+- **Build-time results only.** Nothing measured here says how a build behaves at runtime, on the radio or over Bluetooth. The runtime evidence is recorded elsewhere: the owner-operated disposable session (#51) and the real migration (#5).
 - **The digests depend on the lab's cached inputs.** A fresh library resolution or another framework package changes them.
 - **Exact digests are host- and core-path-specific.** Path independence holds for the build tree only. The recorded target reproduces byte for byte only with the recorded core path; elsewhere on macOS ARM64 it reproduces up to the 65 path-dependent bytes, and a Linux build differs further (see [Build-only CI (C4)](#build-only-ci-c4)).
 - **The size research's other options were not built.** newlib-nano, LTO and the rest are excluded at this stage by the owner's decision.
 - **The recipe digest pins the recipe, not the script, host or core path.** The provenance records the script's SHA-256 and the host. A changed script that still accepts a recipe could in principle build differently; the pinned tree, toolchain and flags make that unlikely [I].
-- **The version stamp is verified in the image's splash string only.** That Settings and the serial line show the same value follows from the define applying to every file [I]. Check it on the device [HW]. That the splash is clipped is [I].
+- **The version stamp is verified in the image's splash string, and on the device only in Settings.** Settings → Firmware showed `0.5.0-lab.1+8f9fc03b` at the real migration's first boot (Stage 8g, 2026-12-10; owner-observed). That the serial line shows the same value follows from the define applying to every file [I]; it wasn't checked. That the splash is clipped is [I].
 - **The phone app cannot tell the builds apart.** All report `cardputer-v0.5.0` by design. Use Settings → Firmware or the serial boot line.
 - **The fallback's digests are path-dependent** (no prefix map). It has only 2,496 B of slot headroom, and its erase range is the whole slot.
 - **The slot check uses a synthetic table, not a device read.** It establishes that the image fits the manifest's Launcher layout. `fgate` must still plan against the real pre-write read (#48).

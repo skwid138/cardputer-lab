@@ -18,6 +18,8 @@ Labels: **[V]** verified against the cited source · **[HW✓]** observed on the
 
 The real migration (guide Stage 8) has **not** been run. The real identity has only ever been *restored*, never transplanted.
 
+*Update 2026-12-10: Stage 8 has since run with the real identity, and the owner accepted it; see the [Stage 8 record](m5launcher-stage-8-record.md). This record is kept as written.*
+
 **This establishes compatibility, not protection.** Separate data partitions let the tested firmware versions coexist in the tested layout. Nothing here isolates or sandboxes firmware: any app can still read, erase or format any partition, and an untested or incompatible guest can still destroy MeshCore's data.
 
 ## Tested versions
@@ -104,6 +106,7 @@ Compared with P0, after the owner's boot, Bluetooth and radio tests:
 - Its region-by-region report was right every time. The rehearsal relied on `image verify` with roles plus a byte comparison instead.
 - `compare` also fails on any boot-slot change, which every Launcher launch causes. Whether Launcher context should report rather than fail that is an open policy question in #39.
 - **The same cause affects `rgate`:** it checks its backup image with a plain `cardlab image verify`, which fails on these Launcher-layout reads. So a Launcher-layout read can't yet serve as an `rgate` rollback image; the full-image rollback stays the standalone pre-migration read (`P0`, or `P1` in the real migration).
+  - *Update 2026-12-10:* `compare` and the recovery session have since gained the Launcher roles (#39, #47). Stage 8 still kept the standalone `P1` bound as its rollback image; a recovery point for the migrated layout is [#76](https://github.com/skwid138/cardputer-lab/issues/76).
 
 ## Unresolved, recorded
 
