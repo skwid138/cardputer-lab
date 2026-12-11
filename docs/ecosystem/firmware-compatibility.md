@@ -18,7 +18,8 @@ Labels: **[V]** verified in upstream source (file:line at the cited commit), a r
 - **Automatic destructive behaviour that affects protected state makes a guest incompatible:** at boot, on a mount failure, through a fallback, a self-update or a schedule, or as a side effect of ordinary use.
 - **An operator-triggered destructive action** (a factory reset, an erase or format command, exposing the raw SD card over USB) **allows at most compatible with conditions**, and only when it is realistically avoidable (a deliberate, named choice, not a startup default or a routine keystroke) and the row names it.
 - **Platform recovery paths don't count against a guest** (owner-confirmed, 2026-12-03). The framework's erase of a full or unreadable NVS (H5, "core only") is shared by Launcher, the resident and nearly every guest. It is a platform risk that the backups cover. A guest's own code that erases the shared NVS does count.
-- **Unassessed and incompatible firmware stay out of the daily-use library.** They may be explored only in a **disposable test configuration**: no real identity or daily-use data on the device or its SD card, a verified full-flash image to restore afterwards, and each test approved as its own hardware operation.
+- **A runtime-unverified candidate is held out** (owner direction, 2026-12-11). When the hazard checklist finds nothing that makes a guest incompatible, but specific evidence leaves open whether it works as a guest at all, it is **held out** of the daily-use library. Only a first run in a disposable test configuration answers that question, and the owner then rates it. Desk evidence (source, inspection, a placement replay) never lifts the hold.
+- **Unassessed, held-out and incompatible firmware stay out of the daily-use library.** They may be explored only in a **disposable test configuration**: no real identity or daily-use data on the device or its SD card, a verified full-flash image to restore afterwards, and each test approved as its own hardware operation.
 - **Compatibility is not security isolation** ([below](#compatibility-is-not-security-isolation)).
 
 **Compatibility class:** how one exact release asset behaves as a guest in the [assessed layout](#the-assessed-layout), rated as if `mcdata` held the real identity.
@@ -27,6 +28,7 @@ Labels: **[V]** verified in upstream source (file:line at the cited commit), a r
 |---|---|---|
 | **Compatible** | Fits beside the resident, and no destructive behaviour affecting protected state was found, automatic or operator-triggered, beyond the platform recovery path. Needs no precautions beyond the [general rules](#choosing-a-guest). The other hazards in its row still apply | Yes, at that exact asset |
 | **Compatible with conditions** | Fits, has no automatic destructive behaviour, and its operator-triggered destructive actions are realistically avoidable. Usable only while every condition in its row holds. A condition is something the operator does once, or never does, such as never using a factory reset | Yes, while its conditions are kept |
+| **Held out** | A **runtime-unverified candidate**. The checklist found nothing that makes it incompatible, but specific evidence leaves open whether it works as a guest at all: whether it boots, runs, returns to Launcher or keeps its data. Its row names that open question and the conditions it would carry if admitted (provisional). It is never hardware-validated: a passed run in the assessed layout answers the question, and the owner then re-rates it | No. Disposable test configurations only, until a first run there answers its open question and the owner rates it |
 | **Incompatible** | Automatic destructive behaviour affecting protected state: writing `mcdata`, another app's slot, the partition table or the boot choice at boot, on a mount failure, through a fallback or a self-update, or through an action that isn't realistically avoidable. Or it doesn't fit beside the resident (H7), or its author reports that Launcher installs fail | No. Disposable test configurations only |
 | **Unassessed** | Anything not rated here at that exact asset: other firmware, other versions, other assets of a rated release | No. Disposable test configurations only, until assessed |
 
@@ -39,6 +41,7 @@ Labels: **[V]** verified in upstream source (file:line at the cited commit), a r
 | **Hardware-validated** (scope) | Also, observed on the lab's device in the assessed layout, **for the named scope only**. Everything outside that scope is unvalidated |
 
 - **A class is a desk-research finding** until it is hardware-validated, and afterwards only within the validated scope. "No mechanism found" means none was found in that version's source, not that none exists.
+- **No class is hardware proof.** Compatible, compatible with conditions and held out each say what the desk evidence found. Only a hardware-validated level, within its named scope, reports an observation on the device.
 
 ### Compatibility is not security isolation
 
@@ -74,6 +77,7 @@ Classes as of 2026-12-03, under [policy A2](#classes-and-validation-levels). The
 
 - **The binary columns are reproducible.** App slot, data partitions and fit come from [`research/firmware-catalog/`](../../research/firmware-catalog/README.md), which reads each pinned release image as data and replays Launcher's install rules. `results/images.json` holds the per-image output.
 - **To add or update a firmware:** pin the tag, commit and asset digest; run the inspector on the asset; then answer the [hazard checklist](#what-makes-a-guest-dangerous) from source, citing file:line at that commit. Add a row with its class and validation level, and a short note. Change a class only with a citation and under the [policy](#classes-and-validation-levels), and raise a validation level only with evidence of that level.
+- **Holding a guest out.** Use [held out](#classes-and-validation-levels) only when the checklist found nothing that makes the guest incompatible and specific evidence (an author's or a fork's report, an exit path the source can't settle) leaves open whether it works as a guest. Its row names the open question, the provisional conditions and the evidence of its level. The hold ends only with a recorded first run in a disposable test configuration and the owner's rating. A new inspection, model or source read never ends it.
 - **Structured data for #6** (the firmware manifest): the manifest's fields map onto this table's columns, including the class and the validation level. The inspector's JSON already carries digests, tables and Launcher plans. The behaviour columns stay here until #6 defines its schema.
 
 ## The assessed layout
