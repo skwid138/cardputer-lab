@@ -18,6 +18,7 @@ The hardware-validation scope is prose and is cross-checked by hand.
 
 import json
 import re
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from cardlab import launcher
 from cardlab.manifest import (
     CLASSES,
     DAILY_USE_CLASSES,
+    HELD_OUT,
     VALIDATION_LEVELS,
     Firmware,
     Manifest,
@@ -53,6 +55,7 @@ LEVELS = {
     "Binary-inspected": "binary-inspected",
     "Hardware-validated": "hardware-validated",
 }
+CLASS_HEADER = "| Class | Meaning | In the daily-use library? |"
 _CLASS_CELL = re.compile(r"\*\*(?P<name>[^*]+)\*\*(?P<rest>.*)")
 _LEVEL_CELL = re.compile(r"\**(?P<name>Source-assessed|Binary-inspected|Hardware-validated)\b")
 
@@ -74,24 +77,27 @@ def _definitions(text: str, header: str) -> list[list[str]]:
     return rows
 
 
-def _spelled(name: str) -> str:
-    """A catalog name as the manifest spells it: Compatible with conditions is
-    compatible-with-conditions."""
-    return name.lower().replace(" ", "-")
-
-
 def _value(cell: str) -> str:
-    """The bold name a definition row starts with, as the manifest spells it. Text after the
-    bold name, such as "(scope)", is not part of it."""
+    """The bold name a definition row starts with, as the manifest spells it: Compatible with
+    conditions is compatible-with-conditions. Text after the bold name, such as "(scope)", is
+    not part of it."""
     name = re.match(r"\*\*(?P<name>[^*]+)\*\*", cell)
     assert name is not None, f"no bold name in {cell!r}"
-    return _spelled(name["name"])
+    return name["name"].lower().replace(" ", "-")
+
+
+@cache
+def catalog_classes() -> dict[str, str]:
+    """Each class the catalog defines, as its rows write it (bold), and as the manifest does."""
+    text = CATALOG.read_text(encoding="utf-8")
+    rows = _definitions(text, CLASS_HEADER)
+    return {row[0].strip("*"): _value(row[0]) for row in rows}
 
 
 def taxonomy_problems(text: str) -> list[str]:
     """Every way the catalog's class and level definitions differ from the manifest's."""
     problems = []
-    classes = _definitions(text, "| Class | Meaning | In the daily-use library? |")
+    classes = _definitions(text, CLASS_HEADER)
     defined = [_value(row[0]) for row in classes]
     if defined != list(CLASSES):
         problems.append(f"classes: catalog {defined}, manifest {list(CLASSES)}")
@@ -172,7 +178,7 @@ def class_disagreements(manifest: Manifest, rows: list[list[str]]) -> list[str]:
         if cell is None:
             problems.append(f"{guest.key}: no bold class in {row[5]!r}")
             continue
-        if _spelled(cell["name"]) != klass:
+        if catalog_classes().get(cell["name"]) != klass:
             problems.append(f"{guest.key}: class {klass}, catalog {cell['name']}")
         elif klass == "compatible-with-conditions":
             named = cell["rest"].removeprefix(": ").split("; ")
@@ -200,6 +206,56 @@ def images() -> dict[str, dict[str, Any]]:
 def test_every_guest_class_and_level_agrees_with_the_catalog(committed: Manifest) -> None:
     assert any(committed.role(f) == "guest" for f in committed.firmware)
     assert class_disagreements(committed, guest_table()) == []
+
+
+def row_problems(rows: list[list[str]]) -> list[str]:
+    """Every guest-table row, in the manifest or not, without a defined class and level, or held
+    out yet hardware-validated. The resident's row and a "Not available" row rate no guest."""
+    problems = []
+    for row in rows:
+        if row[5] == "Resident" or row[0].startswith("*Not available:*"):
+            continue
+        cell, level = _CLASS_CELL.match(row[5]), _LEVEL_CELL.match(row[6])
+        klass = catalog_classes().get(cell["name"]) if cell else None
+        if klass not in CLASSES or level is None:
+            problems.append(f"{row[0][:40]}: no defined class and level in {row[5][:40]!r}")
+        elif klass == HELD_OUT and LEVELS[level["name"]] == "hardware-validated":
+            problems.append(f"{row[0][:40]}: held out, so never hardware-validated")
+    return problems
+
+
+def test_every_guest_row_has_a_defined_class_and_level() -> None:
+    assert row_problems(guest_table()) == []
+
+
+@pytest.mark.parametrize(
+    ("cell", "level", "expected"),
+    [
+        ("**Held out**: open question", "Binary-inspected", []),
+        ("**Held out**", "**Hardware-validated**: one run", ["held out, so never"]),
+        ("**Held-out**", "Binary-inspected", ["no defined class"]),
+        ("**Compatible**", "Inspected", ["no defined class"]),
+    ],
+)
+def test_the_row_check_catches_an_undefined_class_or_a_validated_hold(
+    cell: str, level: str, expected: list[str]
+) -> None:
+    problems = row_problems([["**Guest** (`00000000`)", "", "", "", "", cell, level]])
+    found = [p.removeprefix("**Guest** (`00000000`): ") for p in problems]
+    assert [f[: len(e)] for f, e in zip(found, expected, strict=True)] == expected
+
+
+MESHTASTIC_2_7_26 = "`fcac1774`"  # the ADV factory.bin inside the release zip; not a manifest pin
+
+
+def test_meshtastic_2_7_26_is_held_out() -> None:
+    """Owner direction (2026-12-11): a runtime-unverified candidate, outside the daily-use library
+    until a first run in a disposable test configuration. An inspection is not admission."""
+    [row] = [r for r in guest_table() if MESHTASTIC_2_7_26 in r[0]]
+    cell, level = _CLASS_CELL.match(row[5]), _LEVEL_CELL.match(row[6])
+    assert cell is not None
+    assert level is not None
+    assert (cell["name"], level["name"]) == ("Held out", "Binary-inspected")
 
 
 BIT_PIRATE_CONDITION = "never use its USB mass-storage mode (it hands the raw SD card to the host)"
