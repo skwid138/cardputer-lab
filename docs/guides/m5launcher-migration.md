@@ -44,6 +44,12 @@
 >   - the lab build's strict label mount; Launcher's countdown, digit shortcuts and the owner's timings; the NimBLE-only bond stash;
 >   - the Stage 8 stale-bytes observation; 8i's re-pair steps; 8j's expectations for `/msgs`, the stored position and an unchanged file count;
 >   - the Acceptance results.
+> - **Updated for [#76](https://github.com/skwid138/cardputer-lab/issues/76), the operational recovery point:**
+>   - the [emergency rollback](#emergency-rollback-write) names its phase (`rehearsal`, `migration` or `operational`) and its image (`flash.bin` or `flash-current.bin`) literally, checked against exactly one well-formed `SHA256SUMS` entry; its gate-only twin checks the typed selection against the session offline first;
+>   - 7c is generalised to the restored source and the restore that ran, with Launcher-layout variants of 7c–7e for a source like `O1`;
+>   - the [operational recovery point](#operational-recovery-point-o1), O1a–O1e: a fresh read, its comparison with `R4`, its accounting and acceptance, the binding's scratch rehearsal and live run, and a gate-only hardware check.
+>
+>   **Implemented and stub-tested only** (`tools/recovery/tests/guide-recovery.bats`): none of these blocks has run on hardware. `O1` doesn't exist yet, and `P1` stays bound until O1d-2. Stage 7 (2026-12-02) ran the earlier 7c.
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)). Stage 8's on-device steps and grouped tests (8d, 8h, 8i) need their own approvals too.
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 
