@@ -18,6 +18,7 @@ authorized the same day). The findings, the architecture comparison and the prop
 | `mutation_checks.py` | Targeted mutation checks of the model's guards (about a minute) → `results/mutation-checks.txt` |
 | `results/replay-post-stage8-public.json` | The replay's output from the public firmware images |
 | `../tests/test_lifecycle_replay.py`, `../tests/test_lifecycle_flows.py` | Deterministic regressions and the fast seeded subset (63 tests, about 3 s), run in CI by the existing research step |
+| `alt_layouts.py`, `alt_searches.py`, `alt_mutation_checks.py`, `../tests/test_alt_layouts.py` | Follow-up on the alternative layouts R-data and D ([below](#follow-up-the-alternative-layouts-r-data-and-d)) → `results/alt-layouts.txt`, `results/alt-mutation-checks.txt` |
 
 ## Reproduce
 
@@ -154,3 +155,71 @@ Flaws the model found in the first safeguard draft, each now a regression:
   the `bootToApp` and `autoBackup` settings (S8, S9)
   and the replay's overlap, renumbering and `spiffs`-survival rules (R1–R3). The first run exposed three untested paths
   and an ESP-IDF slot-indexing gap in the boot model; all four are fixed and covered.
+
+## Follow-up: the alternative layouts R-data and D
+
+A bounded follow-up (2026-12-11) on the two layouts Stage 0 kept as alternatives, after the owner selected C/S2 with
+fixed slots as the first increment. **No selection;** R-data and D stay host-only research. Every result is [model].
+
+- **What it adds** (`alt_layouts.py`; `launcher_flows.py` is imported unchanged, so Stage 0's files and results stay
+  byte-identical):
+  - fixed single-slot layouts on Stage 0's equal assumptions, with 0x10000 kept at the end for the record region
+    [I placement]: `R-data-fixed` (`mcdata` 0x70000 at 0x170000, the first and lowest SPIFFS partition; a guest `spiffs`
+    0x70000; one managed app slot of 0x5A0000) and `D-fixed` (one shared `spiffs` 0x70000; one managed slot of
+    0x610000);
+  - `slot_switch` / `slot_recover`: Stage 0's contract (§4 of the doc) for one managed slot whose occupant's data label
+    may differ from the incoming app's. Stage 0's `h_replace` can't express that: it finds the outgoing app as "the
+    installed app that mounts the incoming app's data label" and skips the `meshco` label (`installed_for`), i.e. it
+    hardcodes C/S2's resident;
+  - `rdata_migrate`: a managed one-time migration from C/S2 to R-data that copies `mcdata` and `spiffs` into MeshCore's
+    retired app region (overlapping neither source), verifies them and erases the new slot's first sector before one
+    table write; and the same steps with the table written first, as the counterexample;
+  - `marked(design)`: each app's newest committed generation (number and digest) in the flash record, written with the
+    record update that already follows a capture; a restore whose newest verified generation isn't the marked one is
+    refused;
+  - a stricter MeshCore oracle: starting on a mountable volume that holds another app's files is a finding (the lab
+    build's behaviour there is [?]; Stage 0's oracle let MeshCore refuse silently).
+- **D's MeshCore build:** `build('D-fixed')` sets MeshCore's mount label to the shared `spiffs` for the duration (the
+  lab fork's data label is the build define `DATA_PARTITION`; see `research/meshcore-builds/README.md`) and restores it.
+  No such build exists.
+
+**Results** (`results/alt-layouts.txt`; deep NOR faults, PO/SW, auto/owner, ±SD-REVERT):
+
+| Question | Result [model] |
+|---|---|
+| R-data migration, copy-first, one cut | 588 schedules: only the table write's brick window (56, all in `writing-table`); the identity is in a listed partition at every cut; no SD write |
+| R-data migration, table written first | 84 schedules leave the identity in no table (and 84 Bit Pirate's data); Stage 0's stock delete: 720 of 1,492 |
+| R-data rotation (MeshCore through the slot) | `mcdata` erased 0 times and captured 0 times per switch; no identity finding in any single-cut or seeded run, with or without SD-REVERT; guests lose data under SD-REVERT without the barrier, as in C/S2 |
+| D rotation | the identity is captured and its flash copy erased on every departure from MeshCore; under SD-REVERT without the barrier it is lost in 676 of 2,320 single-cut schedules (MeshCore → Bit Pirate); with the barrier, no finding |
+| D keeping MeshCore's strict `mcdata` label | one relabel table write per switch to or from MeshCore; 14 of its 15 cut points leave no valid table |
+| Silent rollback | without the barrier, an SD revert of an app's newest capture makes a later restore use an older verified generation with no signal: D 324 of 1,480 single-cut schedules; **also Stage 0's unchanged C/S2 contract** with the milestone extended by one more Bit Pirate restore, 210 of 1,732. The barrier closes it; the mark turns every such finding into a detected loss, in exhaustive and seeded runs |
+| Seeded runs (1,000, seed 7, ≤ 4 cuts) | with the barrier: no finding in either layout, with or without SD-REVERT (982–991 of 1,000 converged, the rest stopped safely) |
+| Without a card | C/S2's resident launches; R-data and D refuse MeshCore's return (its package); in D a rotted identity generation leaves no on-device route |
+
+**Reproduce** (repository root, CPython 3.12):
+
+```sh
+python3 -I -B -m unittest discover -s research/guest-environments/tests -p 'test_alt_layouts.py' -v
+python3 -I -B research/guest-environments/lifecycle/alt_searches.py > research/guest-environments/lifecycle/results/alt-layouts.txt
+python3 -I -B research/guest-environments/lifecycle/alt_mutation_checks.py . "$(command -v python3)" > research/guest-environments/lifecycle/results/alt-mutation-checks.txt
+```
+
+The tests (25, a few seconds; picked up by CI's existing `discover` step) are named so that Stage 0's
+`mutation_checks.py`, which runs `test_lifecycle_*.py`, and its results are unaffected. `alt_searches.py` (a few
+minutes) is deterministic (seed 7 for the random section) and records both model hashes at the top of its output; a
+re-run reproduced `results/alt-layouts.txt` byte for byte, and Stage 0's `results/searches.txt` still reproduces byte for
+byte. Provenance otherwise as above (CPython 3.12.15, 2026-12-11).
+
+**Mutation checks** (`results/alt-mutation-checks.txt`): **15 of 16 mutants killed.**
+
+- **A2 (skip verifying the copies before the table write): equivalent under the modelled faults.** A copy either
+  completes or a cut ends the session, and the resume copies again; a silent program failure isn't modelled. The check
+  stays.
+- Earlier runs left three guards untested, each now covered: A3 (old images left enabled during the copy, so safety
+  rested on the resume always copying again), A4 (the new slot's first sector not erased; the model's synthetic image
+  never reached that region) and B8 (an interrupted keep demanding a generation, a liveness gap).
+
+**Limits, in addition to Stage 0's:** the slot switch, migration and mark are model designs, not Launcher code; D's
+MeshCore build is hypothetical; not modelled: the migration to D, flush and write-behind, NVS swapping, encryption,
+the host pack path, Launcher's stock registry after a migration, and the recovery tooling on R-data or D images. The
+capacities are arithmetic on Stage 0's equal assumptions [I].
