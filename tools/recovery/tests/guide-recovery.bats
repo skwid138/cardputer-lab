@@ -27,6 +27,8 @@ RESTORE_STANDALONE='--identity-source-partition spiffs > "$RV/verify.json"'
 RESTORE_LAUNCHER='--identity-source-partition mcdata > "$RV/verify.json"'
 FINAL_LAUNCHER='echo "$RV" > "$RF/restore-verification.txt"'
 FINAL_REVIEW='echo RESTORED-STATE-OK | tee'
+# What 7e's final read records in its SHA256SUMS, in its order; the review adds accounting-review.txt.
+FINAL_SUMS="flash-current.bin verify.json compare.json unallocated.json accounting.txt restore-verification.txt"
 TWIN='echo SESSION-MATCHES-SELECTION'
 O1A='echo NEWEST-SNAPSHOT'
 O1B='echo O1-COMPARED | tee'
@@ -1074,7 +1076,7 @@ booted_after_restore() {
   RV="$BK/20261211-140000-postrestore"
   poke "$FLASH_NOW" 0x300000 0x00
   COMPARE_JSON="$(CHANGED_FILE=/msgs compare_json partition:mcdata partition:otadata partition:nvs)"
-  VERIFY_JSON="{\"version\": 1, \"passed\": true, \"checks\": [], \"data_partitions\": [{\"label\": \"mcdata\", \"files\": 16}]}"
+  VERIFY_JSON="{\"version\": 1, \"passed\": true, \"checks\": [{\"name\": \"identity_matches_source\", \"passed\": true}], \"data_partitions\": [{\"label\": \"mcdata\", \"files\": 16}]}"
   export COMPARE_JSON VERIFY_JSON RV
   : >"$CALLS"
 }
@@ -1099,12 +1101,15 @@ forget_final() {
   has "DIFF partition:mcdata"
   has "FILE /msgs in_image=true in_final=true"
   has "FILES image=15 final=16"
-  local rf
+  has NEWEST-FINAL-READ
+  local rf f
   rf="$(final_folder)"
   [ "$(cat "$rf/restore-verification.txt")" = "$RV" ]
-  grep -q '  accounting\.txt$' "$rf/SHA256SUMS"
+  [ "$(awk '{ print $2 }' "$rf/SHA256SUMS" | tr '\n' ' ')" = "$FINAL_SUMS " ]
   (cd "$rf" && shasum -a 256 -c SHA256SUMS)
-  [ "$(mode_of "$rf/accounting.txt")" = 400 ]
+  for f in $FINAL_SUMS; do
+    [ "$(mode_of "$rf/$f")" = 400 ]
+  done
   grep -q "^cardlab image compare $O1/flash-current.bin $rf/flash-current.bin $LAUNCHER_ROLES --expect-boot-b meshco$" "$CALLS"
   grep -q "^cardlab image verify $rf/flash-current.bin $LAUNCHER_ROLES --identity-source $O1/flash-current.bin --identity-source-partition mcdata$" "$CALLS"
   grep -q "^cardlab image compare-unallocated $O1/flash-current.bin $rf/flash-current.bin$" "$CALLS"
@@ -1191,6 +1196,28 @@ no_final_read() {
   done
 }
 
+@test "7e Launcher variant: a final read that isn't the newest stops before the device (a clock behind, the same second)" {
+  booted_after_restore
+  FAKE_DATE=20261211-150000 run_final
+  has NO-NEW-COREDUMP
+  local first="$BK/20261211-150000-restored-final" before
+  before="$(cat "$first/SHA256SUMS")"
+  : >"$CALLS"
+  FAKE_DATE=20261211-145900 run_final
+  [ "$status" -ne 0 ]
+  has 20261211-145900-restored-final
+  lacks NEWEST-FINAL-READ
+  refute_grep '^esp ' "$CALLS"
+  refute_exists "$BK/20261211-145900-restored-final/SHA256SUMS"
+  : >"$CALLS"
+  FAKE_DATE=20261211-150000 run_final
+  [ "$status" -ne 0 ]
+  has mkdir:
+  lacks NEWEST-FINAL-READ
+  refute_grep '^esp ' "$CALLS"
+  [ "$(cat "$first/SHA256SUMS")" = "$before" ]
+}
+
 @test "7e Launcher variant: a guest or code change, a crash dump, an unallocated change or a failed read or check is a finding" {
   booted_after_restore
   local case_
@@ -1264,7 +1291,10 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
   [ "$status" -eq 0 ]
   has RESTORED-STATE-OK
   [ "$(cat "$rf/restored-state-ok.txt")" = RESTORED-STATE-OK ]
-  grep -q '  accounting-review\.txt$' "$rf/SHA256SUMS"
+  [ "$(awk '{ print $2 }' "$rf/SHA256SUMS" | tr '\n' ' ')" = "$FINAL_SUMS accounting-review.txt " ]
+  (cd "$rf" && shasum -a 256 -c SHA256SUMS)
+  [ "$(mode_of "$rf/accounting-review.txt")" = 400 ]
+  [ "$(mode_of "$rf/SHA256SUMS")" = 400 ]
 }
 
 @test "7e review: a crash dump, or a comparison that recorded nothing, records no success" {
@@ -1291,9 +1321,9 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
   refute_exists "$rf/restored-state-ok.txt"
 }
 
-@test "7e review (forged but consistent record): the reports are read again" {
+@test "7e review (stale or forged record): the reports, verify.json and 7c's folder are read again, and changed evidence is refused" {
   local case_ rf
-  for case_ in passed region unallocated empty; do
+  for case_ in passed region unallocated empty verified identity image final record changed; do
     fresh_bk
     booted_after_restore
     run_final
@@ -1309,8 +1339,22 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
         : >"$rf/accounting.txt"
         : >"$rf/accounting-review.txt"
         ;;
+      verified) jq -c '.passed = false' "$rf/verify.json" >"$rf/v.json" && mv "$rf/v.json" "$rf/verify.json" ;;
+      identity) jq -c '(.checks[] | select(.name == "identity_matches_source") | .passed) = false' "$rf/verify.json" >"$rf/v.json" && mv "$rf/v.json" "$rf/verify.json" ;;
+      image) jq -c --arg z "$ZEROS" '.a.sha256 = $z' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
+      final) jq -c --arg z "$ZEROS" '.b.sha256 = $z' "$rf/compare.json" >"$rf/c.json" && mv "$rf/c.json" "$rf/compare.json" ;;
+      record) printf '%s\n' "$BK/20261211-135900-postrestore" >"$rf/restore-verification.txt" ;;
+      changed) jq -c . "$rf/verify.json" >"$rf/v.json" && mv "$rf/v.json" "$rf/verify.json" ;;
     esac
-    resum "$rf"
+    if [ "$case_" = changed ]; then
+      jq -e '.passed == true' "$rf/verify.json" >/dev/null
+    else
+      resum "$rf"
+      (cd "$rf" && shasum -a 256 -c SHA256SUMS >/dev/null) || {
+        echo "the forged record for $case_ doesn't verify" >&2
+        return 1
+      }
+    fi
     run_final_review "$rf"
     lacks RESTORED-STATE-OK || {
       echo "recorded a success with a forged $case_" >&2
@@ -1319,25 +1363,149 @@ run_final_review() { run_block "$FINAL_REVIEW" RESTORED_FINAL_DIR_NAME="$(basena
   done
 }
 
-@test "7e review: a record that doesn't list verify.json or accounting.txt records no success" {
-  booted_after_restore
-  run_final
-  has NO-NEW-COREDUMP
-  local rf missing
-  rf="$(final_folder)"
-  review_all "$rf"
-  chmod u+w "$rf/SHA256SUMS"
-  cp "$rf/SHA256SUMS" "$rf/SHA256SUMS.full"
-  for missing in verify.json accounting.txt; do
-    grep -v "  $missing\$" "$rf/SHA256SUMS.full" >"$rf/SHA256SUMS"
-    run_final_review "$rf"
-    lacks RESTORED-STATE-OK || {
-      echo "recorded a success without $missing in the record" >&2
+# A passed 7e final read at TIME (default 15:00) with a review explaining every line. Sets RF and SUMS (RF's
+# SHA256SUMS as the read recorded it).
+reviewable_final() {
+  FAKE_DATE="${1:-20261211-150000}" run_final
+  has NO-NEW-COREDUMP || return 1
+  RF="$BK/${1:-20261211-150000}-restored-final"
+  review_all "$RF"
+  SUMS="$(cat "$RF/SHA256SUMS")"
+  export RF SUMS
+}
+
+# The review of RF was refused and recorded nothing: no success, no record of it, RF's evidence list unchanged.
+review_refused() {
+  [ "$status" -ne 0 ] || { echo "the review succeeded: $output" >&2; return 1; }
+  lacks RESTORED-STATE-OK || return 1
+  refute_exists "$RF/restored-state-ok.txt" || return 1
+  [ "$(cat "$RF/SHA256SUMS")" = "$SUMS" ] || { echo "RF's SHA256SUMS changed" >&2; return 1; }
+}
+
+# Each case leaves the 15:00 read otherwise valid. later-restore-dated-earlier: the later restore's write log predates
+# 7c's read (a clock behind when it ran), so only the restore 7c recorded, not the time order, retires the read.
+@test "7e review: only the newest final read, of the newest passed 7c, of the newest restore, records a success" {
+  local case_
+  for case_ in none newer-final-failed newer-7c-failed later-restore later-restore-dated-earlier second-rollback restore-ok read-before-write; do
+    fresh_bk
+    booted_after_restore
+    reviewable_final
+    case "$case_" in
+      newer-final-failed)
+        UNALLOC_RC=1 FAKE_DATE=20261211-151000 run_final
+        has NEWEST-FINAL-READ
+        lacks UNALLOCATED-OK
+        ;;
+      newer-7c-failed)
+        FAKE_DATE=20261211-151000 run_restore
+        lacks RESTORE-OK
+        ;;
+      later-restore)
+        FAKE_DATE=20261211-151000 run_emergency operational "$O1" flash-current.bin
+        has WRITE-COMPLETED
+        ;;
+      later-restore-dated-earlier)
+        FAKE_DATE=20261211-151000 run_emergency operational "$O1" flash-current.bin
+        has WRITE-COMPLETED
+        touch -t 202001010000 "$BK/20261211-151000-emergency-restore/write-flash.log"
+        ;;
+      second-rollback)
+        FAKE_DATE=20261211-151000 run_emergency operational "$O1" flash-current.bin
+        has WRITE-COMPLETED
+        touch -t 202001010000 "$BK/20261211-151000-emergency-restore/write-flash.log"
+        EP="$BK/20261211-151000-emergency-restore" FAKE_DATE=20261211-151500 run_restore
+        has RESTORE-OK
+        poke "$FLASH_NOW" 0x300000 0x00
+        UNALLOC_RC=1 RV="$BK/20261211-151500-postrestore" FAKE_DATE=20261211-152000 run_final
+        has NEWEST-FINAL-READ
+        lacks UNALLOCATED-OK
+        ;;
+      restore-ok)
+        chmod u+w "$RV/restore-ok.txt"
+        printf '%s\n' FAILED >"$RV/restore-ok.txt"
+        ;;
+      read-before-write) touch -t 201901010000 "$RV/flash-current.bin" ;;
+    esac
+    : >"$CALLS"
+    run_final_review "$RF"
+    if [ "$case_" = none ]; then
+      has RESTORED-STATE-OK
+      continue
+    fi
+    review_refused || {
+      echo "the review of the earlier read went on with $case_" >&2
       return 1
     }
   done
-  cp "$rf/SHA256SUMS.full" "$rf/SHA256SUMS"
-  run_final_review "$rf"
+}
+
+@test "7e review: a review already recorded, or half-recorded by an interrupted run, is refused and never listed twice" {
+  local case_ ok
+  for case_ in half rerun restored-list; do
+    fresh_bk
+    booted_after_restore
+    reviewable_final
+    case "$case_" in
+      half) (cd "$RF" && shasum -a 256 accounting-review.txt >>SHA256SUMS) ;;
+      rerun | restored-list)
+        run_final_review "$RF"
+        has RESTORED-STATE-OK
+        chmod u+w "$RF/SHA256SUMS" "$RF/accounting-review.txt"
+        [ "$case_" = rerun ] || printf '%s\n' "$SUMS" >"$RF/SHA256SUMS"
+        ;;
+    esac
+    SUMS="$(cat "$RF/SHA256SUMS")"
+    ok="$(cat "$RF/restored-state-ok.txt" 2>/dev/null || echo none)"
+    run_final_review "$RF"
+    [ "$status" -ne 0 ] && lacks RESTORED-STATE-OK || {
+      echo "the review was recorded again ($case_): $output" >&2
+      return 1
+    }
+    [ "$(cat "$RF/SHA256SUMS")" = "$SUMS" ] || {
+      echo "the evidence list changed ($case_)" >&2
+      return 1
+    }
+    [ "$(grep -c 'accounting-review\.txt$' "$RF/SHA256SUMS")" -le 1 ]
+    [ "$(cat "$RF/restored-state-ok.txt" 2>/dev/null || echo none)" = "$ok" ]
+  done
+}
+
+@test "7e review: the read's record lists each of its files exactly once, well formed, and nothing else" {
+  local case_ f
+  booted_after_restore
+  reviewable_final
+  chmod u+w "$RF/SHA256SUMS"
+  for case_ in missing duplicate replaced extra path binary; do
+    for f in $FINAL_SUMS; do
+      case "$case_" in
+        missing) printf '%s\n' "$SUMS" | grep -v "  $f\$" >"$RF/SHA256SUMS" ;;
+        duplicate) { printf '%s\n' "$SUMS"; printf '%s\n' "$SUMS" | grep "  $f\$"; } >"$RF/SHA256SUMS" ;;
+        replaced) { printf '%s\n' "$SUMS" | grep -v "  $f\$"; (cd "$RF" && shasum -a 256 mac.txt); } >"$RF/SHA256SUMS" ;;
+        extra)
+          [ "$f" = flash-current.bin ] || continue
+          { printf '%s\n' "$SUMS"; (cd "$RF" && shasum -a 256 mac.txt); } >"$RF/SHA256SUMS"
+          ;;
+        path) printf '%s\n' "$SUMS" | sed "s|  $f\$|  ./$f|" >"$RF/SHA256SUMS" ;;
+        binary) printf '%s\n' "$SUMS" | sed "s|  $f\$| *$f|" >"$RF/SHA256SUMS" ;;
+      esac
+      (cd "$RF" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) || {
+        echo "the $case_ list for $f doesn't verify, so it tests nothing new" >&2
+        return 1
+      }
+      run_final_review "$RF"
+      lacks RESTORED-STATE-OK || {
+        echo "recorded a success with $f $case_ in the record" >&2
+        return 1
+      }
+      refute_exists "$RF/restored-state-ok.txt"
+      grep -q 'accounting-review\.txt$' "$RF/SHA256SUMS" && {
+        echo "the review was listed with $f $case_" >&2
+        return 1
+      }
+    done
+  done
+  printf '%s\n' "$SUMS" >"$RF/SHA256SUMS"
+  run_final_review "$RF"
   has RESTORED-STATE-OK
 }
 
