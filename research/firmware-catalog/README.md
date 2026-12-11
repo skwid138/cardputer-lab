@@ -106,6 +106,35 @@ Binaries of the [catalog's candidate leads](../../docs/ecosystem/firmware-compat
 - **Repository files** are fetched by path at the commit, and their git blob hashes compared with the tree (`git hash-object`), as for Picoware and Evil-Cardputer above.
 - M5Knife has no binary to inspect.
 
+**Provenance of `candidates-2026-12-10.json`:**
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-10 (digests checked and inspector run) |
+| Inspector | `inspect_images.py` at this revision: last changed in `bb8aac3` (2026-12-01), SHA-256 `c3806836607baab96c4123c33c06667158112fdfcb39926412663f1be0b37650`; the same inspector that reproduces `results/images.json` |
+| Python | CPython 3.15.2, run as `python3 -I -B` from outside the download directories. Standard library only |
+| Other tools | GitHub CLI 2.106.0 (downloads and API reads); `git hash-object` for repository files; `shasum -a 256` |
+| Upstream digests | GitHub's published asset digests for Radar and SquachWatch; git blob hashes from the tree at `9da9ea6` for Cypher Flock |
+| Determinism | The output depends only on the image bytes and the command-line order; re-running the commands below on 2026-12-11 reproduced the file byte for byte |
+
+**Reproduce** (from the repository root; each candidate in its own new directory; `.cache/` is git-ignored and disposable). Expect the digests in the table above and `cmp` to report nothing:
+
+```sh
+mkdir -p .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6 .cache/research/firmware-catalog/candidates/radar-v4.0 .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0
+gh api -H 'Accept: application/vnd.github.raw' 'repos/dkyazzentwatwa/cypher-flock/contents/build/m5stack.esp32.m5stack_cardputer/flock-you.ino.bin?ref=9da9ea66e1ef1525b0e8dfe4c06771baf67767b8' > .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin
+gh api -H 'Accept: application/vnd.github.raw' 'repos/dkyazzentwatwa/cypher-flock/contents/build/m5stack.esp32.m5stack_cardputer/flock-you.ino.merged.bin?ref=9da9ea66e1ef1525b0e8dfe4c06771baf67767b8' > .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin
+gh api 'repos/dkyazzentwatwa/cypher-flock/git/trees/9da9ea66e1ef1525b0e8dfe4c06771baf67767b8?recursive=1' --jq '.tree[] | select(.path | endswith("/flock-you.ino.bin") or endswith("/flock-you.ino.merged.bin")) | "\(.sha) \(.path)"'
+git hash-object --no-filters .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin
+gh release download v4.0 --repo Zeloksa/Cardputer-ADV-WiFi-BLE-Radar --pattern 'RadarV4.0.ino.bin' --pattern 'RadarV4.0.ino.merged.bin' --dir .cache/research/firmware-catalog/candidates/radar-v4.0
+gh release download v1.52.0 --repo skizzophrenic/SquachWatch-CYD --pattern 'cardputer-adv-firmware.bin' --pattern 'firmware-cardputer-adv-merged.bin' --dir .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0
+shasum -a 256 .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.merged.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/cardputer-adv-firmware.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/firmware-cardputer-adv-merged.bin
+python3 -I -B research/firmware-catalog/inspect_images.py .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.bin .cache/research/firmware-catalog/candidates/cypher-flock-9da9ea6/flock-you.ino.merged.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.bin .cache/research/firmware-catalog/candidates/radar-v4.0/RadarV4.0.ino.merged.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/cardputer-adv-firmware.bin .cache/research/firmware-catalog/candidates/squachwatch-v1.52.0/firmware-cardputer-adv-merged.bin > .cache/research/firmware-catalog/candidates-2026-12-10.json
+cmp .cache/research/firmware-catalog/candidates-2026-12-10.json research/firmware-catalog/results/candidates-2026-12-10.json
+```
+
+- The two `git hash-object` lines must equal the tree's blob hashes printed just before them.
+- Compare the Radar and SquachWatch digests with GitHub's, for example `gh release view v1.52.0 --repo skizzophrenic/SquachWatch-CYD --json assets --jq '.assets[] | "\(.digest) \(.name)"'`.
+
 ## Limitations
 
 - **Emulation, not observation.** Launcher's layout menu, the SPIFFS copy prompt, "Previous backup found" restores and the beta `update_exist_firm` path are not emulated.
