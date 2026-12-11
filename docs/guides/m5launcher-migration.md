@@ -284,7 +284,7 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
   - a unique, operation-specific name and mode 0400, outside the repository;
   - literal paths and digests, never secrets; never committed or published;
   - a gate-only twin for every write, which the agent runs first;
-  - for a binding script, a dry run against an empty scratch folder first.
+  - for a binding script, a dry run against a scratch folder first.
 
   Creating a script never authorizes running it. Earlier scripts and their evidence are kept unchanged.
 - **Each gate run's records stay separate** ([#42](https://github.com/skwid138/cardputer-lab/issues/42)). A gate writes its records under fixed names in its folder (`$P`; for `pgate`, the rollback read's folder). Running it again there, as the owner's block does after the agent's gate-only run, first moves the earlier run's records into `$P/gate-history/UTC_TIME-before-GATE/` (with `-N` for runs in the same second), so both runs stay on record. If they can't be moved, the gate prints `…; nothing was written` and stops before it touches the device.
@@ -1348,7 +1348,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 ### Operational recovery point (`O1`)
 
 After the migration, `P1` is still the bound rollback image, and restoring it would undo the migration and everything since. The operational recovery point replaces it with **`O1`**: a fresh verified read of the migrated configuration, compared with `R4`, with every difference explained and accepted, then bound for phase `operational` with its Launcher context ([#76](https://github.com/skwid138/cardputer-lab/issues/76)). It keeps the safeguards that protect `P1`: a verified read with its checksum list and MAC record, an explicit binding for a named phase, `rgate`'s device and image checks before any write, and a role-aware verification after a restore (7c–7e's Launcher variants).
-- **Approvals, each its own, and none of them part of this guide revision:** the `O1` read with its accounting and review (O1a–O1c); the binding's preparation, its private script and scratch rehearsal; the live binding (O1d); the gate-only hardware run (O1e). **No restore is performed to demonstrate the procedure.** The restore itself stays an emergency-only WRITE ([emergency rollback](#emergency-rollback-write)), checked by the stub-driven tests (`tools/recovery/tests/guide-recovery.bats`) and by the disposable session's S6, which restored a Launcher-layout checkpoint through the same `rbind` and `rgate` path.
+- **Approvals, each its own, and none of them part of this guide revision:** the `O1` read with its accounting and review (O1a–O1c); the binding's scratch rehearsal (O1d-1); the live binding (O1d-2); the gate-only hardware run (O1e). **No restore is performed to demonstrate the procedure.** The restore itself stays an emergency-only WRITE ([emergency rollback](#emergency-rollback-write)), checked by the stub-driven tests (`tools/recovery/tests/guide-recovery.bats`) and by the disposable session's S6, which restored a Launcher-layout checkpoint through the same `rbind` and `rgate` path.
 - **`P1` and `R4` stay unchanged.** Every block below checks their `SHA256SUMS`; nothing writes to them.
 - **Refreshing it** is recommended before significant firmware or layout experiments and after meaningful state changes, each time as its own approved step, not on a schedule. **A refresh isn't implemented here:** the blocks below validate and bind only the first snapshot, against `R4` and replacing `P1`'s `migration` binding, and a later snapshot (validated against the last accepted one, bound with `--replaces operational`) needs its own revision of them (follow-up).
 
@@ -1421,10 +1421,21 @@ echo O1-ACCEPTED | tee "$O1/o1-accepted.txt"
 - **The new guest baseline:** `guest-baseline.txt` records `O1`'s guest digest (`guest.sha256` from its `verify.json`), checksummed with the review; once `O1` is accepted, it is the guest reference in place of 8h step 2's digest. **No block reads it yet:** passing it as `--guest-sha256` in later checkpoints is a follow-up.
 - **The owner reviews `accounting.txt`, `accounting-review.txt` and the output of O1a–O1c** before deciding on the binding. Acceptance is evidence for that decision, not an approval of it.
 
-**O1d. Bind `O1` for phase `operational` (the owner, its own approval; host only: it writes `$BK/recovery-session.json`, moves `P1`'s binding into the history and touches no device).** First show the current binding ([recovery session](#recovery-session)); it must name `P1` for `migration`. Then:
+**O1d. Bind `O1` for phase `operational`: a scratch rehearsal (O1d-1), then the live binding (O1d-2).** Host only: no step touches the device. Each step has its own approval, in that order: O1d-2 is asked for only after O1d-1 has passed and the real binding still names `P1`.
+
+**O1d-1. Scratch rehearsal (the agent, host only, its own approval).** It runs O1d-2's exact chain on private copies, so the live run's checks, `rbind` and post-checks have all run once before the owner's approval. First copy the session and `O1` into a new scratch folder:
 
 ```sh
-umask 077 && O1="$BK/O1_DIR_NAME" && B="$O1" && IMG="$B/flash-current.bin" &&
+umask 077 && O1="$BK/O1_DIR_NAME" && DRY="$BK/$(date -u +%Y%m%d-%H%M%S)-o1-bind-dryrun" && mkdir -m 700 "$DRY" && echo "$DRY" && cp -p "$BK/recovery-session.json" "$DRY/" && cp -Rp "$O1" "$DRY/" && (cd "$DRY/$(basename "$O1")" && shasum -a 256 -c SHA256SUMS) && echo DRYRUN-READY
+```
+
+- *Expect:* the scratch folder's path, `…: OK` lines and `DRYRUN-READY`. The copy's `SHA256SUMS` must verify.
+
+Then the rehearsal, in a subshell. `BK` is the scratch folder only inside it, set literally: **replace `DRY_FOLDER`** with the absolute path the preparation printed. The subshell refuses any `BK` that isn't an absolute `…-o1-bind-dryrun` folder, and the caller's `BK` and `W` stay as they were:
+
+```sh
+( W="" && BK=DRY_FOLDER && case "$BK" in /*-o1-bind-dryrun) ;; *) false ;; esac &&
+umask 077 && W="" && O1="$BK/O1_DIR_NAME" && B="$O1" && IMG="$B/flash-current.bin" &&
 [ "$(cat "$O1/o1-accepted.txt")" = O1-ACCEPTED ] && [ "$(find "$BK" -maxdepth 1 -name '*-operational-snapshot' | sort | tail -n 1)" = "$O1" ] &&
 python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$O1/SHA256SUMS" flash-current.bin verify.json mac.txt compare.json unallocated.json accounting.txt accounting-review.txt guest-baseline.txt && (cd "$O1" && shasum -a 256 -c SHA256SUMS) &&
 jq -e '.passed == true and ([.checks[] | select(.name == "identity_matches_source") | .passed] == [true])' "$O1/verify.json" > /dev/null &&
@@ -1438,7 +1449,33 @@ jq -e --arg d "$(realpath "$O1")" --arg i "$(realpath "$IMG")" --arg s "$(shasum
 python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); h = [str(p) for p in sorted(pathlib.Path(sys.argv[2]).glob("*-migration-*.json")) if p.read_bytes() == s]; [print(x) for x in h]; sys.exit(0 if len(h) == 1 else 1)' "$W/session-before.json" "$BK/recovery-session-history" > "$W/history-file.txt" && cat "$W/history-file.txt" &&
 cp "$BK/recovery-session.json" "$W/session-after.json" && chmod 400 "$W/session-before.json" "$W/session-after.json" "$W/history-file.txt" &&
 echo O1-BOUND-OPERATIONAL | tee "$W/o1-bound.txt"
-python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); [print("HELD IN " + str(p)) for p in sorted(pathlib.Path(sys.argv[2]).glob("*.json")) if p.read_bytes() == s]' "$W/session-before.json" "$BK/recovery-session-history"
+[ -f "$W/session-before.json" ] && python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); [print("HELD IN " + str(p)) for p in sorted(pathlib.Path(sys.argv[2]).glob("*.json")) if p.read_bytes() == s]' "$W/session-before.json" "$BK/recovery-session-history"
+)
+```
+
+- **Replace `O1_DIR_NAME`** as in O1b, and `DRY_FOLDER` as above. Everything else is O1d-2's chain, unchanged.
+- *Expect:* O1d-2's full output (below), `O1-BOUND-OPERATIONAL` included, with every path inside the scratch folder. Then show the real binding, read-only ([recovery session](#recovery-session)): it must still name `P1` for `migration`, and `$BK/recovery-session-history/` must be unchanged. The scratch folder stays as the rehearsal's record.
+- **Why a subshell:** a prefix assignment (`BK=… umask 077 && …`) applies to its first command only, so the rest of the chain would run against the real `BK` and bind live; and `BK=… &&` in the owner's shell would leave `BK` pointing at the scratch folder for every later block.
+- **Anything else** (no `DRYRUN-READY`, no `O1-BOUND-OPERATIONAL`, or a changed real binding): stop and report; don't ask for O1d-2's approval.
+
+**O1d-2. The live binding (the owner, its own approval, after O1d-1 passed;** it writes `$BK/recovery-session.json` and moves `P1`'s binding into the history). First show the current binding ([recovery session](#recovery-session)); it must name `P1` for `migration`. Then:
+
+```sh
+umask 077 && W="" && O1="$BK/O1_DIR_NAME" && B="$O1" && IMG="$B/flash-current.bin" &&
+[ "$(cat "$O1/o1-accepted.txt")" = O1-ACCEPTED ] && [ "$(find "$BK" -maxdepth 1 -name '*-operational-snapshot' | sort | tail -n 1)" = "$O1" ] &&
+python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$O1/SHA256SUMS" flash-current.bin verify.json mac.txt compare.json unallocated.json accounting.txt accounting-review.txt guest-baseline.txt && (cd "$O1" && shasum -a 256 -c SHA256SUMS) &&
+jq -e '.passed == true and ([.checks[] | select(.name == "identity_matches_source") | .passed] == [true])' "$O1/verify.json" > /dev/null &&
+jq -e --arg a "$(shasum -a 256 < "$R4/flash-current.bin" | cut -d ' ' -f 1)" --arg b "$(shasum -a 256 < "$O1/flash-current.bin" | cut -d ' ' -f 1)" '.passed == true and .a.sha256 == $a and .b.sha256 == $b and ([.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:spiffs"] == [])' "$O1/compare.json" > /dev/null && jq -e '.passed == true' "$O1/unallocated.json" > /dev/null &&
+python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$O1/accounting.txt" "$O1/accounting-review.txt" &&
+cmp -s "$P1/mac.txt" "$O1/mac.txt" && (cd "$P1" && shasum -a 256 -c SHA256SUMS) && (cd "$R4" && shasum -a 256 -c SHA256SUMS) &&
+jq -e --arg d "$(realpath "$P1")" --arg s "$(shasum -a 256 < "$P1/flash.bin" | cut -d ' ' -f 1)" '.phase == "migration" and .layout == "standalone" and .backup_dir == $d and .image_sha256 == $s' "$BK/recovery-session.json" > /dev/null &&
+W="$BK/$(date -u +%Y%m%d-%H%M%S)-o1-bind-operational" && mkdir -m 700 "$W" && echo "$W" && cp "$BK/recovery-session.json" "$W/session-before.json" &&
+rbind --phase operational --replaces migration --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs &&
+jq -e --arg d "$(realpath "$O1")" --arg i "$(realpath "$IMG")" --arg s "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" --arg m "$(cat "$O1/mac.txt")" '.phase == "operational" and .layout == "launcher" and .backup_dir == $d and .image == $i and .image_sha256 == $s and .device_mac == $m and .resident == "mcdata" and .resident_size == "0x70000" and .guest == "spiffs" and .guest_size == "0x70000" and .guest_filesystem == "littlefs"' "$BK/recovery-session.json" > /dev/null &&
+python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); h = [str(p) for p in sorted(pathlib.Path(sys.argv[2]).glob("*-migration-*.json")) if p.read_bytes() == s]; [print(x) for x in h]; sys.exit(0 if len(h) == 1 else 1)' "$W/session-before.json" "$BK/recovery-session-history" > "$W/history-file.txt" && cat "$W/history-file.txt" &&
+cp "$BK/recovery-session.json" "$W/session-after.json" && chmod 400 "$W/session-before.json" "$W/session-after.json" "$W/history-file.txt" &&
+echo O1-BOUND-OPERATIONAL | tee "$W/o1-bound.txt"
+[ -f "$W/session-before.json" ] && python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); [print("HELD IN " + str(p)) for p in sorted(pathlib.Path(sys.argv[2]).glob("*.json")) if p.read_bytes() == s]' "$W/session-before.json" "$BK/recovery-session-history"
 ```
 
 - **Replace `O1_DIR_NAME`** as in O1b. *Expect:* `…: OK` lines, the record folder's path, `rbind: replaced the binding for phase migration (…/flash.bin)`, `RBIND-OK phase operational: launcher rollback image …/flash-current.bin`, the history file's path, `O1-BOUND-OPERATIONAL` (also in `$W/o1-bound.txt`), then the last line's `HELD IN …` with that history file again.
@@ -1450,17 +1487,11 @@ python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); 
 - **Then `rbind`** binds `O1` only if its image verifies with this Launcher context and `O1`'s `SHA256SUMS`, and moves `P1`'s binding into `$BK/recovery-session-history/`.
 - **After it:** the new session must name `O1`'s folder and image, phase `operational`, the Launcher context, `O1`'s SHA-256 and the same device, and exactly one history file must hold `P1`'s binding byte for byte (`history-file.txt`). The record folder `W` keeps the session before and after, read-only.
 - **The binding is done only when the current run prints `O1-BOUND-OPERATIONAL`** (E.55: a record never stands in for the current run's output). A rerun after success refuses at the session check: the session no longer binds `P1`.
-- **Scratch rehearsal first** (as for `P1`'s binding, from the private script): copy the session and `O1` into a new private scratch folder, then run the same block with `BK="$DRY"` added at the start of its first line, and nothing else changed:
-
-  ```sh
-  umask 077 && O1="$BK/O1_DIR_NAME" && DRY="$BK/$(date -u +%Y%m%d-%H%M%S)-o1-bind-dryrun" && mkdir -m 700 "$DRY" && echo "$DRY" && cp -p "$BK/recovery-session.json" "$DRY/" && cp -Rp "$O1" "$DRY/" && (cd "$DRY/$(basename "$O1")" && shasum -a 256 -c SHA256SUMS) && echo DRYRUN-READY
-  ```
-
-  *Expect:* the scratch folder's path, `…: OK` lines and `DRYRUN-READY`, then the binding's full expected output, `O1-BOUND-OPERATIONAL` included, all inside `DRY`. Then the real binding still names `P1` (show it, read-only), and its history is unchanged. The scratch folder stays as the rehearsal's record.
 - **Safe stops: no `O1-BOUND-OPERATIONAL` means stop and report.** Nothing is retried, rebound by hand, moved back or rolled back automatically; each of those is its own approved step.
   - **It stopped before the record folder's path** (a precondition failed): nothing was bound, and `P1` is still bound.
   - **`rbind` refused before it replaced the binding** (no `rbind: replaced …` line): nothing was bound, and `P1` is still bound. `rbind` writes nothing on any of its checks.
-  - **`rbind` failed after moving `P1`'s binding** ("cannot put the new session in place; no session is bound now"), or a post-check failed: there may be **no active session**, so every gate refuses and nothing can be written (it fails closed). The last line names the exact history file that holds `P1`'s binding, byte-identical to `$W/session-before.json`. Show the session (read-only; the `jq` line in [recovery session](#recovery-session) fails if there is none) and report that file.
+  - **`rbind` failed after moving `P1`'s binding** ("cannot put the new session in place; no session is bound now"): there is **no active session**, so every gate refuses and nothing can be written (it fails closed). The last line names the exact history file that holds `P1`'s binding, byte-identical to `$W/session-before.json`. Show the session (read-only; the `jq` line in [recovery session](#recovery-session) fails if there is none) and report that file. Don't copy it back by hand: rebinding is its own approved step.
+  - **A post-check failed after `RBIND-OK`:** a new session **is** active, but it isn't verified. Show it read-only and report it with the history file the last line names. Don't use it: run no gate, restore or rebinding against it until the owner decides.
 
 **O1e. Gate-only hardware validation (the agent, read-only, its own approval, after the binding).** Download mode, Cap removed. Run the [emergency rollback](#emergency-rollback-write)'s gate-only twin with `RPHASE=operational`, `RB` = `O1`'s folder and `RBIMG=flash-current.bin`.
 - *Expect:* `SESSION-MATCHES-SELECTION`, the folder path, `ROLLBACK-SOURCE … IMAGE flash-current.bin PHASE operational`, `rgate: rollback image …/flash-current.bin, bound for phase operational (launcher layout)` and `GATE-OK`. Nothing is written.

@@ -31,7 +31,8 @@ TWIN='echo SESSION-MATCHES-SELECTION'
 O1A='echo NEWEST-SNAPSHOT'
 O1B='echo O1-COMPARED | tee'
 O1C='echo O1-ACCEPTED | tee'
-O1D='echo O1-BOUND-OPERATIONAL | tee'
+O1D='^umask 077 && W="" && O1="$BK/O1_DIR_NAME"'
+DRYBIND='^( W="" && BK=DRY_FOLDER &&'
 DRYRUN='echo DRYRUN-READY'
 
 setup() {
@@ -188,7 +189,8 @@ ZSH
 
 # --- running guide blocks (as guide-stage8.bats does) ---
 
-# The one fenced sh block of the guide that contains MARKER, with its list indentation removed.
+# The one fenced sh block of the guide that contains MARKER (or, for "^TEXT", that starts with TEXT), with its list
+# indentation removed.
 guide_block() {
   python3 -I - "$GUIDE" "$1" <<'PY'
 import sys
@@ -202,7 +204,8 @@ for line in open(sys.argv[1], encoding="utf-8").read().split("\n"):
         cur = None
     elif cur is not None:
         cur.append(line[indent:])
-hits = [b for b in blocks if sys.argv[2] in b]
+m = sys.argv[2]
+hits = [b for b in blocks if (b.startswith(m[1:]) if m.startswith("^") else m in b)]
 if len(hits) != 1:
     sys.exit(f"{len(hits)} guide blocks contain {sys.argv[2]!r}")
 print(hits[0])
@@ -1527,7 +1530,7 @@ session_unchanged() { # the session still binds P1, and nothing was archived
   setup_operational
   accept_o1
   local case_
-  for case_ in mac p1 r4 phase source copy digest; do
+  for case_ in mac p1 r4 phase source copy layout digest; do
     session_unchanged
     case "$case_" in
       mac) chmod u+w "$O1/mac.txt" && printf '%s\n' "$OTHER_MAC" >"$O1/mac.txt" && (cd "$O1" && chmod u+w SHA256SUMS && sed -i.bak "s/^[0-9a-f]*  mac\.txt$/$(shasum -a 256 mac.txt | cut -d' ' -f1)  mac.txt/" SHA256SUMS && rm SHA256SUMS.bak) ;;
@@ -1543,6 +1546,7 @@ session_unchanged() { # the session still binds P1, and nothing was archived
         /bin/cp "$P1/flash.bin" "$P1/SHA256SUMS" "$BK/p1-copy/"
         bind migration "$BK/p1-copy" "$BK/p1-copy/flash.bin" standalone
         ;;
+      layout) bind migration "$P1" "$P1/flash.bin" launcher ;;
       digest) jq '.image_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"' "$BK/recovery-session.json" >"$BK/s.json" && mv "$BK/s.json" "$BK/recovery-session.json" ;;
     esac
     cp "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/before.json"
@@ -1584,6 +1588,12 @@ $text"
   cmp -s "$h" "$BK/20261211-130000-o1-bind-operational/session-before.json"
   has "HELD IN $h"
   refute_exists "$BK/20261211-130000-o1-bind-operational/o1-bound.txt"
+  run_o1d 20261211-130005
+  lacks RBIND-OK
+  lacks O1-BOUND-OPERATIONAL
+  refute_exists "$BK/recovery-session.json"
+  [ "$(find "$BK/recovery-session-history" -type f | wc -l | tr -d ' ')" = 1 ]
+  [ "$(folders o1-bind-operational)" = 1 ]
 }
 
 @test "O1d (failed transition): rbind refusing before the move leaves P1 bound and archives nothing" {
@@ -1609,8 +1619,10 @@ $text"
     [wrong-context]="jq '.guest_filesystem = \"spiffs\"' \"\$BK/recovery-session.json\" >\"\$BK/s.json\" && command mv \"\$BK/s.json\" \"\$BK/recovery-session.json\""
     [other-device]="jq '.device_mac = \"$OTHER_MAC\"' \"\$BK/recovery-session.json\" >\"\$BK/s.json\" && command mv \"\$BK/s.json\" \"\$BK/recovery-session.json\""
     [dropped]="command rm -f \"\$BK\"/recovery-session-history/*"
+    [other-image]="ln \"\$O1/flash-current.bin\" \"\$O1/flash-hardlink.bin\" && jq --arg i \"\$(realpath \"\$O1\")/flash-hardlink.bin\" '.image = \$i' \"\$BK/recovery-session.json\" >\"\$BK/s.json\" && command mv \"\$BK/s.json\" \"\$BK/recovery-session.json\""
   )
-  for fault in wrong-context other-device dropped; do
+  for fault in wrong-context other-device dropped other-image; do
+    rm -f "$O1/flash-hardlink.bin"
     bind migration "$P1" "$P1/flash.bin" standalone
     rm -rf "$BK/recovery-session-history" "$BK"/*-o1-bind-operational
     run_text "functions -c rbind real_rbind
@@ -1626,20 +1638,68 @@ $text"
   done
 }
 
-@test "O1d scratch rehearsal: the dry run binds only inside its scratch folder; the real binding and history are unchanged" {
+# The rehearsal block with its scratch folder and O1 filled in.
+dry_text() { # DRY_FOLDER
+  block_text "$DRYBIND" "DRY_FOLDER=$1" O1_DIR_NAME="$(basename "$O1")"
+}
+
+run_prep() { FAKE_DATE="${1:-20261211-125900}" run_block "$DRYRUN" O1_DIR_NAME="$(basename "$O1")"; }
+
+@test "O1d-1: the rehearsal is O1d-2's exact chain, inside a subshell that sets BK to a scratch folder only" {
+  local dry live
+  dry="$(block_text "$DRYBIND")"
+  live="$(block_text "$O1D")"
+  [ "$(printf '%s\n' "$dry" | head -n 1)" = '( W="" && BK=DRY_FOLDER && case "$BK" in /*-o1-bind-dryrun) ;; *) false ;; esac &&' ]
+  [ "$(printf '%s\n' "$dry" | tail -n 1)" = ')' ]
+  [ "$(printf '%s\n' "$dry" | sed '1d;$d')" = "$live" ]
+}
+
+@test "O1d-1: the rehearsal binds only inside its scratch folder; the real binding, history, BK and W are unchanged" {
   setup_operational
   accept_o1
   cp "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/p1-session.json"
-  FAKE_DATE=20261211-125900 run_block "$DRYRUN" O1_DIR_NAME="$(basename "$O1")"
+  run_prep
   [ "$status" -eq 0 ]
   has DRYRUN-READY
   local dry="$BK/20261211-125900-o1-bind-dryrun"
   [ -d "$dry/$(basename "$O1")" ]
-  FAKE_DATE=20261211-130000 run_block "$O1D" O1_DIR_NAME="$(basename "$O1")" 'umask 077 && O1==>umask 077 && BK="'"$dry"'" && O1='
+  run_text "W=caller-w
+FAKE_DATE=20261211-130000
+$(dry_text "$dry")
+print -r -- \"AFTER BK=\$BK W=\$W\""
   has O1-BOUND-OPERATIONAL
+  has "AFTER BK=$BK W=caller-w"
   jq -e --arg d "$(realpath "$dry/$(basename "$O1")")" '.phase == "operational" and .backup_dir == $d' "$dry/recovery-session.json" >/dev/null
+  [ -f "$dry/20261211-130000-o1-bind-operational/o1-bound.txt" ]
   cmp -s "$BK/recovery-session.json" "$BATS_TEST_TMPDIR/p1-session.json"
   refute_exists "$BK/recovery-session-history"
-  [ -f "$dry/20261211-130000-o1-bind-operational/o1-bound.txt" ]
   [ "$(folders o1-bind-operational)" = 0 ]
+}
+
+@test "O1d-1: a BK that isn't an absolute scratch dry-run folder is refused, and binds nothing" {
+  setup_operational
+  accept_o1
+  run_prep
+  has DRYRUN-READY
+  local bad
+  for bad in "$BK" "20261211-125900-o1-bind-dryrun" "$BK/20261211-125900-o1-bind-dryrun/" "$BK/other"; do
+    run_text "FAKE_DATE=20261211-130000
+$(dry_text "$bad")"
+    lacks RBIND-OK || {
+      echo "the rehearsal ran with BK=$bad" >&2
+      return 1
+    }
+    session_unchanged
+    [ "$(folders o1-bind-operational)" = 0 ]
+    refute_exists "$BK/20261211-125900-o1-bind-dryrun/recovery-session-history"
+  done
+}
+
+@test "O1d-1: the preparation refuses an O1 whose evidence changed since its SHA256SUMS" {
+  setup_operational
+  accept_o1
+  chmod u+w "$O1/accounting.txt"
+  printf '%s\n' 'DIFF partition:mcdata' >"$O1/accounting.txt"
+  run_prep
+  lacks DRYRUN-READY
 }
