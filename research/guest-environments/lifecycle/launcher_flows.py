@@ -1062,7 +1062,11 @@ def h_recover(ctx, choice='retry'):
         if op['kind'] == 'replace' and (app_e is None or valid_image_bytes(ctx, app_e) != app):
             return (yield from h_replace(ctx, app, op['choice'], resume=True))
         g = gens(ctx, app, label)
-        if choice == 'fresh' or op.get('choice') == 'fresh':
+        if op.get('choice') == 'keep' and choice == 'retry':
+            # Nothing was to be written: the app's own data is live (a liveness gap found by
+            # the random runs: recovery used to demand a generation a keep never needs).
+            blob = None
+        elif choice == 'fresh' or op.get('choice') == 'fresh':
             blob = b'\xff' * (nsec(data_e[4]) * UNIT)
         else:
             if g is None:
@@ -1073,11 +1077,12 @@ def h_recover(ctx, choice='retry'):
             if not pool:
                 return 'refused:no-verified-generation'
             blob = pool[0][2]
-        if ctx.d.gate == 'magic' and ctx.head(app_e) == 0xE9:
-            yield from disable_image(ctx, app_e)
-        yield from h_write_data(ctx, data_e, blob, 'recover')
-        if ctx.part_bytes(data_e) != blob:
-            return 'recovery:data-verify-failed'
+        if blob is not None:
+            if ctx.d.gate == 'magic' and ctx.head(app_e) == 0xE9:
+                yield from disable_image(ctx, app_e)
+            yield from h_write_data(ctx, data_e, blob, 'recover')
+            if ctx.part_bytes(data_e) != blob:
+                return 'recovery:data-verify-failed'
         rec = ctx.record()
         apps = dict(rec['apps'], **{app_e[0]: app})
         yield from ctx.write_record(dict(rec, apps=apps, owners=dict(rec['owners'], **{label: app}),
@@ -1508,42 +1513,70 @@ def owner_intent(st, step):
     return st
 
 
-def random_runs(design, n, seed=1, steps=None, max_faults=2):
+def random_runs(design, n, seed=1, steps=None, max_faults=2, sd_revert=False, layout='C/S2'):
     """Seeded random schedules: the milestone with up to `max_faults` cuts at random
-    primitives, random fault models, next-boot classes and owner modes."""
+    primitives (any session of a step), random fault models, next-boot classes and owner
+    modes; with `sd_revert`, a cut may also revert the session's SD writes.  A bricked
+    device ends its run as 'STUCK:brick' (USB recovery, #24)."""
     rng = random.Random(seed)
     steps = steps or MILESTONE
     bad, example = Counter(), {}
     for run_i in range(n):
-        st = initial('C/S2', design)
-        faults = 0
-        trail = []
+        st = initial(layout, design)
+        faults, trail, v, outcome = 0, [], None, ''
         for step in steps:
+            if design.hardened and (Ctx(st, design).record() or {}).get('op'):
+                # The owner opens Launcher before going on and lets it finish the op.
+                _t, st, status = run(st, design, h_recover, 'retry')
+                trail.append(f'recover:{status}')
             if step[0] in ('use', 'nvs_wipe', 'sd', 'rot') or faults >= max_faults or rng.random() < 0.5:
                 st, v = do_step(st, design, step)
                 trail.append(step[0])
             else:
-                fn, a = launcher_op(design, step[0], *step[1:])
-                trace, _e, _s = run(st, design, fn, *a)
+                st = owner_intent(st, step)
+                trace = [x for t, _e, _s in sessions(st, design, step[0], step[1:]) for x in t]
                 if not trace:
                     st, v = do_step(st, design, step)
-                    continue
-                sb, op = rng.choice(trace)
-                vs = list(crash_variants(sb, op, DEEP_PROG, DEEP_ERASE))
-                tag, s_cut = rng.choice(vs)
-                faults += 1
-                reset, mode = rng.choice(('PO', 'SW')), rng.choice(('auto', 'owner'))
-                trail.append(f'{step[0]}:{op.name}:{tag}:{reset}:{mode}')
-                st, v, _o = after_cut(s_cut, design, reset, mode)
-                if v is None and mode == 'owner' and not design.hardened:
-                    st, v = do_step(st, design, step)             # the owner retries the action
+                    trail.append(step[0])
+                else:
+                    sb, op = rng.choice(trace)
+                    tag, s_cut = rng.choice(list(crash_variants(sb, op, DEEP_PROG, DEEP_ERASE)))
+                    if sd_revert and s_cut.sd.pending and rng.random() < 0.5:
+                        s_cut = s_cut.copy()
+                        s_cut.sd.revert('all')
+                        tag += '+sd-revert'
+                    faults += 1
+                    reset, mode = rng.choice(('PO', 'SW')), rng.choice(('auto', 'owner'))
+                    trail.append(f'{step[0]}:{op.name}:{tag}:{reset}:{mode}')
+                    st, v, outcome = after_cut(s_cut, design, reset, mode)
+                    if outcome.startswith('STUCK'):
+                        break
+                    if v is None and mode == 'owner' and not design.hardened:
+                        st, v = do_step(st, design, step)             # the owner retries the action
             if v:
                 break
+        if outcome.startswith('STUCK'):
+            v = outcome
         v = v or check_kept(st, design)
         if v:
             bad[v] += 1
             example.setdefault(v, (run_i, trail))
+        elif finished(st, design, steps[-1][1]):
+            bad['ok:converged'] += 1
+        else:
+            bad['ok:stopped-safely'] += 1
     return bad, example
+
+
+def finished(st, design, app):
+    """The run ended with `app` installed on its own data and nothing in flux."""
+    t = read_table(st.fl)
+    e = next((x for x in t or () if x[0] == PKG[app]['mount']), None)
+    if e is None:
+        return False
+    if fs_state([st.fl.read(maddr(e[3]) + i * SECTOR, UNIT) for i in range(nsec(e[4]))])[:2] != ('ok', app):
+        return False
+    return not design.hardened or not (Ctx(st, design).record() or {}).get('op')
 
 
 # The owner's milestone on C/S2 (issue #9): use Bit Pirate, replace it with Meshtastic, use

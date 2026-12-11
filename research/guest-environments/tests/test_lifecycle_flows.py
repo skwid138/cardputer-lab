@@ -398,6 +398,17 @@ class Safeguards(unittest.TestCase):
         st5, v = seq(s4, H, [('use', 'bitpirate')])
         self.assertIsNone(v)
 
+    def test_an_interrupted_keep_finishes_without_any_generation(self):
+        """Found by the random runs: re-installing the app that owns the data ("keep")
+        needs no generation, so its recovery must not demand one."""
+        st, _v = seq(lf.initial('C/S2', H), H, lf.MILESTONE[:1])
+        s2 = cut(st, H, ('replace', 'bitpirate', 'restore'), 'rec-owner', 'torn2:prefix')
+        self.assertEqual(lf.gens(lf.Ctx(s2, H), 'bitpirate', 'spiffs'), [])
+        _t, s3, status = lf.run(s2, H, lf.h_recover, 'retry')
+        self.assertEqual(status, 'replaced')
+        _st, v = seq(s3, H, [('use', 'bitpirate')])
+        self.assertIsNone(v)
+
     def test_a_corrupt_generation_offers_the_older_one_or_a_fresh_start(self):
         st, _v = seq(lf.initial('C/S2', H), H, lf.MILESTONE[:5])        # two Bit Pirate generations exist
         st, _v = seq(st, H, [('replace', 'meshtastic', 'restore'), ('use', 'meshtastic')])
@@ -504,12 +515,22 @@ class SeededSubset(unittest.TestCase):
     """The fast seeded subset kept for CI (deeper runs: lifecycle/searches.py)."""
 
     def test_random_schedules_find_nothing_against_fixed_slot_safeguards(self):
-        badc, example = lf.random_runs(H, 40, seed=11)
-        self.assertEqual(badc, {}, example)
+        """Up to three cuts per run; the owner recovers before each next step.  Runs that
+        stop early only lost an action that never took effect (nothing was recorded)."""
+        out, example = lf.random_runs(H, 60, seed=11, max_faults=3)
+        self.assertEqual(bad(out), {}, example)
+        self.assertGreaterEqual(out['ok:converged'], 50)
+
+    def test_random_schedules_with_sd_reverts_need_the_barrier(self):
+        out, _example = lf.random_runs(H, 60, seed=11, max_faults=3, sd_revert=True)
+        self.assertTrue(set(bad(out)) <= {'INV2:bitpirate-lost', 'INV2:meshtastic-lost'} and bad(out))
+        barrier = lf.Design('hardened', slots='fixed', barrier=True)
+        out, example = lf.random_runs(barrier, 60, seed=11, max_faults=3, sd_revert=True)
+        self.assertEqual(bad(out), {}, example)
 
     def test_random_schedules_find_the_stock_failures(self):
-        badc, _example = lf.random_runs(S, 10, seed=11)
-        self.assertTrue(badc)
+        out, _example = lf.random_runs(S, 10, seed=11)
+        self.assertIn('INV1:meshtastic-ran-on-bitpirate-data', out)
 
 
 if __name__ == '__main__':
