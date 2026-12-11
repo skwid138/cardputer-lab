@@ -11,12 +11,13 @@ The reproducible evidence behind the binary facts in the [firmware compatibility
 | `inspect_images.py` | Inspector (stdlib only). Its docstring lists the Launcher rules it mirrors, with file references |
 | `tests/test_inspect_images.py` | Regression checks on synthetic images (stdlib `unittest`, well under a second), run in CI |
 | `results/images.json` | The inspector's output for every image in the table below |
+| `results/candidates-2026-12-10.json` | The inspector's output for the [candidate leads](#candidate-leads-inspected-only-2026-12-10): inspected only, not catalogued |
 
 ## Provenance
 
 | Item | Value |
 |---|---|
-| Date | 2026-12-01. Meshtastic 2.7.26 added on 2026-12-10 |
+| Date | 2026-12-01. Meshtastic 2.7.26 added and the candidate leads inspected on 2026-12-10 |
 | Launcher rules from | bmorcelli/Launcher `3.0.0` `4b06de691df15b0fe6a9f09f56d1d107bbf32b12`: `src/sd_functions.cpp` (`updateFromSD`, `measureSdEspImage`, `effectiveSdAppSize`), `src/partition_install_layout.cpp`, `src/partition_table_model.cpp` |
 | Resident layout modelled | Launcher 3.0.0's own entries, `meshco` (ota_0, 0x170000 at 0x170000) and `mcdata` (SPIFFS, 0x70000 at 0x2E0000), as in the [migration guide](../../docs/guides/m5launcher-migration.md). "Later guest" adds the `spiffs` (0x70000 at 0x350000) that survives a deleted guest |
 | Python | CPython 3.12.15 (`uv run --no-project --python 3.12`). Standard library only |
@@ -88,6 +89,23 @@ unzip -j .cache/research/firmware-catalog/zip/meshtastic-2.7.26/firmware-esp32s3
 shasum -a 256 .cache/research/firmware-catalog/bin/meshtastic-2.7.26/firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin
 ```
 
+## Candidate leads (inspected only, 2026-12-10)
+
+Binaries of the [catalog's candidate leads](../../docs/ecosystem/firmware-compatibility.md#candidate-leads-not-rated-2026-12-10) for #73, read as data and never executed. **They are not catalogued:** an entry here is a placement prediction, not a class. `results/candidates-2026-12-10.json` holds the inspector's output, in this table's order.
+
+| Image | Firmware (commit) | Source | SHA-256 | Upstream digest | Launcher 3.0.0 [V inspector] |
+|---|---|---|---|---|---|
+| `flock-you.ino.bin` | Cypher Flock (`9da9ea6`) | repository file dkyazzentwatwa/cypher-flock `build/m5stack.esp32.m5stack_cardputer/` (no releases) | `c9ea7fbbec002e877f92ef946111e513706d62873a59ebd4dafa7622347469d7` | blob hash matches the tree | app-only, slot 0x160000, fits |
+| `flock-you.ino.merged.bin` | Cypher Flock (`9da9ea6`) | same | `3d9ba0eb47629391fd755bc32fa3ef98b6f47c5e9682931d6b877a53df8a4488` | blob hash matches the tree | `littlefs` 0x9E0000 requested: layout menu (H7) |
+| `RadarV4.0.ino.bin` | Wi-Fi & BLE Radar ADV v4.0 (`95dab77`, closed source) | GitHub release Zeloksa/Cardputer-ADV-WiFi-BLE-Radar `v4.0` | `59cd852b80ad98e491601ac205454aeab22f77a539823067f8b2ef0b82eba3af` | matches | app-only, slot 0x180000, fits |
+| `RadarV4.0.ino.merged.bin` | Wi-Fi & BLE Radar ADV v4.0 | same | `7091c217ce047f379595e94e55b88f6ef579c9782f9457983d24424d833d4791` | matches | slot 0x180000 + `spiffs` 0x70000, fits |
+| `cardputer-adv-firmware.bin` | SquachWatch-CYD v1.52.0 (`b90ea77`) | GitHub release skizzophrenic/SquachWatch-CYD `v1.52.0` | `8aded6490ee5bd6c8d8ddb1cd8bcaa4d4cd7aee36c5fd9cfea9d140df501cceb` | matches | app-only, slot 0x1D0000, fits |
+| `firmware-cardputer-adv-merged.bin` | SquachWatch-CYD v1.52.0 | same | `b5681197e56c208ad73924b2323914607aa9d8b417d0c4122074ea14bb864b99` | matches | slot 0x1D0000, no data partition, fits |
+
+- **The Cypher Flock binary predates its source:** it was last committed in `f34fac7` (2026-05-31), and `9da9ea6` (2026-06-19) changed only the source. It was built in the author's Arduino IDE with M5Stack's core 3.3.7 (`build.options.json`), with a sketch-local 16 MB partition table on an 8 MB board.
+- **Repository files** are fetched by path at the commit, and their git blob hashes compared with the tree (`git hash-object`), as for Picoware and Evil-Cardputer above.
+- M5Knife has no binary to inspect.
+
 ## Limitations
 
 - **Emulation, not observation.** Launcher's layout menu, the SPIFFS copy prompt, "Previous backup found" restores and the beta `update_exist_firm` path are not emulated.
@@ -95,3 +113,4 @@ shasum -a 256 .cache/research/firmware-catalog/bin/meshtastic-2.7.26/firmware-m5
 - **Payload detection is Launcher's heuristic**: the first 16 bytes of a data region, all 0xFF or all 0x00, mean "no payload".
 - **App descriptions in Arduino builds** carry the prebuilt Arduino libraries' `version` and `project_name`, not the firmware's; only `idf_ver` is meaningful there.
 - **Privacy:** the output contains public release digests and partition tables only. No device data.
+- **Candidate results are inspection only.** They don't rate anything, and they don't reflect the device's state since Stage 8 (Bit Pirate installed, 0x60000 free), where every candidate here would bring up the layout menu.
