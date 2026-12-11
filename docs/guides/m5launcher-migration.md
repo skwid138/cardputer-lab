@@ -183,8 +183,9 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 
 - **Bindings in this guide:**
   - rehearsal: `P0`, phase `rehearsal`, standalone ([Stage 1](#stage-1-install-launcher-write));
-  - real migration: `P1`, phase `migration`, standalone ([8a](#real-migration)). From then on `rgate` refuses `P0`.
-- **`RPHASE` is set literally on the first line of every `rgate` block, of 8e2's `egate` block, of 8e3's `fgate` block and of 8f's `pgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; `egate`, `fgate` and the migration's `pgate` check the session too, the rehearsal's `pgate` in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
+  - real migration: `P1`, phase `migration`, standalone ([8a](#real-migration)). From then on `rgate` refuses `P0`;
+  - after the migration: `O1`, phase `operational`, with its Launcher context ([operational recovery point](#operational-recovery-point-o1)). It replaces `P1`'s binding, so from then on `rgate` refuses `P1`: restoring `P1` would undo the migration, and needs its own approved `rbind --replaces operational` first.
+- **`RPHASE` is set literally on the first line of every `rgate` block, of 8e2's `egate` block, of 8e3's `fgate` block and of 8f's `pgate` block** (`RPHASE=rehearsal`, `RPHASE=migration` or `RPHASE=operational`; `egate`, `fgate` and the migration's `pgate` check the session too, the rehearsal's `pgate` in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing. The emergency rollback's source folder `RB` and image name `RBIMG` are literal on that line too, for the same reason.
 - **Rebinding** to any other image (an older backup while a newer one is authoritative, or a Launcher-layout read) is `rbind … --replaces CURRENT_PHASE`, **its own approval**. `rbind` archives the replaced binding in `$BK/recovery-session-history/`. No gate option skips the session.
 - The session prevents operator mistakes (the wrong folder, a binding left from an earlier phase, the wrong layout). It is not an authorization mechanism: anyone who can run the helpers can rebind.
 
@@ -653,22 +654,25 @@ mkdir -m 700 "$V" && macrec "$V/mac.txt" && cmp -s "$P0/mac.txt" "$V/mac.txt" &&
 
 ### Emergency rollback (WRITE)
 
-When the device no longer matches any verified read (onboarding after a write, a boot loop, a guest that overwrote `mcdata`), Stage 7b's equality gate can't pass, by design. Restore with the block below, [owner-operated](#owner-operated-gated-writes): runbook R1's full restore, with this guide's explicit source and phase (the runbook's own `RPHASE=restore` is refused while this guide's session is bound). **It is a separate WRITE with its own approval:** never covered by the approval of the step that failed, and never started automatically. The safety read is kept as evidence; nothing in it is restored.
+When the device no longer matches any verified read (onboarding after a write, a boot loop, a guest that overwrote `mcdata`), Stage 7b's equality gate can't pass, by design. Restore with the block below, [owner-operated](#owner-operated-gated-writes): runbook R1's full restore, with this guide's explicit source, image and phase (the runbook's own `RPHASE=restore` is refused while this guide's session is bound). **It is a separate WRITE with its own approval:** never covered by the approval of the step that failed, and never started automatically. The safety read is kept as evidence; nothing in it is restored.
 
-**Select the rollback source and its phase first.** The block's first line names both, and the block stops until they hold the phase and the source's literal, absolute folder path:
-- **rehearsal (Stages 1–7):** `RPHASE=rehearsal` and `RB` = `P0`'s folder;
-- **real migration, from 8a on:** `RPHASE=migration` and `RB` = `P1`'s folder. Not `P0`: once 8a binds `P1`, `rgate` refuses `P0` (restoring it would discard everything saved since `P0`). Restoring `P0` then (a historical restore) needs a separately approved `rbind --replaces migration` that binds it first; no gate option skips the binding.
+**Select the rollback source, its image and its phase first.** The block's first line names all three, and the block stops until they hold the phase, the source's literal, absolute folder path and the image's file name:
+- **rehearsal (Stages 1–7):** `RPHASE=rehearsal`, `RB` = `P0`'s folder and `RBIMG=flash.bin`;
+- **real migration, from 8a until the operational binding:** `RPHASE=migration`, `RB` = `P1`'s folder and `RBIMG=flash.bin`. Not `P0`: once 8a binds `P1`, `rgate` refuses `P0` (restoring it would discard everything saved since `P0`). Restoring `P0` then (a historical restore) needs a separately approved `rbind --replaces migration` that binds it first; no gate option skips the binding;
+- **after the migration, once `O1` is bound** ([operational recovery point](#operational-recovery-point-o1)): `RPHASE=operational`, `RB` = `O1`'s folder and `RBIMG=flash-current.bin`. Not `P1`: restoring it would undo the migration, and needs a separately approved `rbind --replaces operational` first.
 
-Show the binding first, read-only ([recovery session](#recovery-session)). The phase and folder typed below must be the ones it names; the block doesn't read them from it.
+Show the binding first, read-only ([recovery session](#recovery-session)). The phase, folder and image typed below must be the ones it names (`phase`, `backup_dir`, and the file name of `image`); the block doesn't read them from it.
 
 ```sh
-umask 077 && RPHASE=SELECT_REHEARSAL_OR_MIGRATION && RB=SELECT_P0_OR_P1_FOLDER &&
-{ [ "$RPHASE" = rehearsal ] || [ "$RPHASE" = migration ]; } &&
-[ "${RB#/}" != "$RB" ] && [ -f "$RB/flash.bin" ] && [ -s "$RB/mac.txt" ] && [ -f "$RB/SHA256SUMS" ] &&
-B="$RB" && IMG="$B/flash.bin" &&
+umask 077 && RPHASE=SELECT_PHASE && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME &&
+{ [ "$RPHASE" = rehearsal ] || [ "$RPHASE" = migration ] || [ "$RPHASE" = operational ]; } &&
+{ [ "$RBIMG" = flash.bin ] || [ "$RBIMG" = flash-current.bin ]; } &&
+[ "${RB#/}" != "$RB" ] && [ -f "$RB/$RBIMG" ] && [ -s "$RB/mac.txt" ] && [ -f "$RB/SHA256SUMS" ] &&
+python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$RB/SHA256SUMS" "$RBIMG" &&
+B="$RB" && IMG="$B/$RBIMG" &&
 P="$BK/$(date +%Y%m%d-%H%M%S)-emergency-restore" && mkdir -m 700 "$P" && echo "$P" &&
-echo "$B" > "$P/rollback-source.txt" && echo "$RPHASE" > "$P/rollback-phase.txt" &&
-echo "ROLLBACK-SOURCE $B PHASE $RPHASE" &&
+echo "$B" > "$P/rollback-source.txt" && echo "$RPHASE" > "$P/rollback-phase.txt" && echo "$RBIMG" > "$P/rollback-image.txt" &&
+echo "ROLLBACK-SOURCE $B IMAGE $RBIMG PHASE $RPHASE" &&
 (cd "$B" && shasum -a 256 -c SHA256SUMS) > "$P/rollback-sha256sums-check.txt" 2>&1 &&
 esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
 rgate &&
@@ -677,11 +681,18 @@ echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
 
-- *Expect:* the folder path, `ROLLBACK-SOURCE` with the selected folder and phase (also recorded in `rollback-source.txt` and `rollback-phase.txt`), `rgate: rollback image …, bound for phase …`, `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
-- **Fails closed before any device access:** a phase other than `rehearsal` or `migration` (including the unedited placeholder), a relative or unedited `RB`, or a folder without `flash.bin`, `mac.txt` and `SHA256SUMS` stops the chain before it creates a folder. `RPHASE` and `RB` are set on the block's own first line, so they never inherit values left in the shell by an earlier step.
-- **Fails closed before any write:** a source or phase other than the bound one (for example `P0` while `P1` is bound), or a missing or invalid session, stops `rgate` before its device checks. The safety read already taken is kept as evidence. Then its usual checks against the selected source ([Stage 1](#stage-1-install-launcher-write)): this device, security off, a complete safety read that matches the flash, and an image that verifies with the session's layout.
-- Checkpoint folders (`C`, `F`, `R1`–`R4`, `R6`) are not rollback images: they hold `flash-current.bin`, not `flash.bin`, so the file check stops the block. `rgate` would accept a Launcher-layout read only as the bound image, with its Launcher context (8j), and this guide never binds one.
-- Then 7c's verification with every `$P0` replaced by `$RB` (set by this block), and 7d's boot checks. The rollback has succeeded only when that verification passes ([below](#if-something-goes-wrong)).
+- *Expect:* the folder path, `ROLLBACK-SOURCE` with the selected folder, image and phase (also recorded in `rollback-source.txt`, `rollback-image.txt` and `rollback-phase.txt`), `rgate: rollback image …, bound for phase … (standalone layout)` or `(launcher layout)`, `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- **Fails closed before any device access,** before it creates a folder:
+  - a phase other than `rehearsal`, `migration` or `operational`, including the unedited placeholder;
+  - an image name other than exactly `flash.bin` or `flash-current.bin`, including the unedited placeholder, any path (`./flash.bin`, `sub/flash.bin`, `/…/flash.bin`) and any other file;
+  - a relative or unedited `RB`, or a folder without that image, `mac.txt` and `SHA256SUMS`;
+  - **a `SHA256SUMS` that doesn't list the image exactly once, in a well-formed file.** Every line must be 64 lower-case hex digits, two spaces and a plain file name (no path, no binary-mode `*`, no other spacing or line ending), and exactly one line's name must equal `RBIMG`, compared as a string, never as a pattern. A missing entry, a duplicate (even with the same digest), another spelling of the same file, or any malformed line stops the block. cardlab takes the first line that names the image, with or without a path or a `*`, and `shasum -c` checks every line; requiring exactly one well-formed entry keeps both on the same digest.
+  
+  `RPHASE`, `RB` and `RBIMG` are set on the block's own first line, so they never inherit values left in the shell by an earlier step.
+- **Fails closed before any write:** a source, image or phase other than the bound one (for example `P1` with `RPHASE=migration` while `O1` is bound for `operational`, `R4`'s folder, or `flash.bin` named where the session binds `flash-current.bin`), an image whose SHA-256 differs from the bound one, or a missing or invalid session, stops `rgate` before its device checks. The safety read already taken is kept as evidence. Then its usual checks against the selected source ([Stage 1](#stage-1-install-launcher-write)): this device, security off, a complete safety read that matches the flash, and an image that verifies with the session's layout context.
+- **Checkpoint folders** (`C`, `F`, `R1`–`R4`, `R6`) hold `flash-current.bin`, and the block now accepts that name, but `rgate` accepts a folder only when the session binds it, with its layout context. This guide binds one Launcher-layout read, `O1`, after it has been validated and accepted ([operational recovery point](#operational-recovery-point-o1)); `R4` and the other checkpoints stay unbound.
+- **Gate-only twin.** The agent runs it first, read-only: the block with `rgate`'s trailing ` &&` and the three lines after it removed, so it ends at `rgate`. It writes nothing; its folder keeps the safety read and `rgate`'s records, with no `write-flash.log`. It's also the hardware check of a new binding (`O1`'s, below).
+- **Then, before anything boots,** 7c with the same `RB` and `RBIMG` (its Launcher variant for a Launcher-layout source such as `O1`), then 7d's boot checks and 7e's final read (their Launcher variants likewise). The rollback has succeeded only when 7c prints `RESTORE-OK` ([below](#if-something-goes-wrong)); for a Launcher-layout source it is complete only with 7e's `RESTORED-STATE-OK` as well.
 
 ## Real migration
 
