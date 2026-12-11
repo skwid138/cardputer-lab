@@ -93,7 +93,7 @@ shasum -a 256 .cache/research/firmware-catalog/bin/meshtastic-2.7.26/firmware-m5
 
 Binaries of the [catalog's candidate leads](../../docs/ecosystem/firmware-compatibility.md#candidate-leads-not-rated-2026-12-10) for #73, read as data and never executed. **They are not catalogued:** an entry here is a placement prediction, not a class. `results/candidates-2026-12-10.json` holds the inspector's output, in this table's order.
 
-| Image | Firmware (commit) | Source | SHA-256 | Upstream digest | Launcher 3.0.0 [V inspector] |
+| Image | Firmware (commit) | Source | SHA-256 | Upstream digest | Launcher 3.0.0 placement [model: inspector replay] |
 |---|---|---|---|---|---|
 | `flock-you.ino.bin` | Cypher Flock (`9da9ea6`) | repository file dkyazzentwatwa/cypher-flock `build/m5stack.esp32.m5stack_cardputer/` (no releases) | `c9ea7fbbec002e877f92ef946111e513706d62873a59ebd4dafa7622347469d7` | blob hash matches the tree | app-only, slot 0x160000, fits |
 | `flock-you.ino.merged.bin` | Cypher Flock (`9da9ea6`) | same | `3d9ba0eb47629391fd755bc32fa3ef98b6f47c5e9682931d6b877a53df8a4488` | blob hash matches the tree | `littlefs` 0x9E0000 requested: layout menu (H7) |
