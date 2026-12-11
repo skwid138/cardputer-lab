@@ -31,8 +31,8 @@ TWIN='echo SESSION-MATCHES-SELECTION'
 O1A='echo NEWEST-SNAPSHOT'
 O1B='echo O1-COMPARED | tee'
 O1C='echo O1-ACCEPTED | tee'
-O1D='^umask 077 && W="" && O1="$BK/O1_DIR_NAME"'
-DRYBIND='^( W="" && BK=DRY_FOLDER &&'
+O1D='^umask 077 && W='
+DRYBIND='BK=DRY_FOLDER'
 DRYRUN='echo DRYRUN-READY'
 
 setup() {
@@ -1140,7 +1140,7 @@ no_final_read() {
 
 @test "7e Launcher variant: only the newest 7c, of the newest restore, read after that restore's write" {
   local case_
-  for case_ in newer-7c later-restore read-before-write other-restore; do
+  for case_ in newer-7c later-restore read-before-write other-restore changed-read; do
     fresh_bk
     booted_after_restore
     case "$case_" in
@@ -1151,6 +1151,7 @@ no_final_read() {
         : >"$CALLS"
         ;;
       read-before-write) touch -t 201901010000 "$RV/flash-current.bin" ;;
+      changed-read) poke "$RV/flash-current.bin" 0x500 0x00 ;;
       other-restore)
         mkdir -m 700 "$BK/20261211-120000-emergency-restore"
         printf '%s\n' "$BK/20261211-120000-emergency-restore" >"$RV/restore-folder.txt"
@@ -1713,11 +1714,12 @@ session_unchanged() { # the session still binds P1, and nothing was archived
 @test "O1c (stale or forged comparison record): the reports and verify.json are read again, and changed evidence is refused" {
   setup_operational
   run_o1a
-  local case_
+  local case_ pristine="$BATS_TEST_TMPDIR/o1-read"
+  cp -Rp "$O1" "$pristine"
   for case_ in coredump passed region pair unallocated identity verified baseline empty duplicate changed; do
     chmod -R u+w "$O1"
-    rm -f "$O1/compare.json" "$O1/unallocated.json" "$O1/accounting.txt" "$O1/o1-compared.txt" "$O1/accounting-review.txt" "$O1/guest-baseline.txt"
-    (cd "$O1" && shasum -a 256 flash-current.bin verify.json mac.txt >SHA256SUMS)
+    rm -rf "${O1:?}"
+    cp -Rp "$pristine" "$O1"
     COMPARE_JSON="$(compare_json partition:mcdata partition:spiffs)"
     export COMPARE_JSON
     run_o1b
@@ -1739,6 +1741,20 @@ session_unchanged() { # the session still binds P1, and nothing was archived
     }
     refute_exists "$O1/o1-accepted.txt"
   done
+}
+
+@test "O1c: an existing acceptance is never redone, even with the checksum list restored to before it" {
+  setup_operational
+  run_o1a
+  run_o1b
+  review_all "$O1"
+  cp "$O1/SHA256SUMS" "$BATS_TEST_TMPDIR/sums-before-acceptance"
+  run_o1c
+  has O1-ACCEPTED
+  chmod u+w "$O1/SHA256SUMS" "$O1/guest-baseline.txt" "$O1/accounting-review.txt"
+  cp "$BATS_TEST_TMPDIR/sums-before-acceptance" "$O1/SHA256SUMS"
+  run_o1c
+  lacks O1-ACCEPTED
 }
 
 @test "O1c: a review half-recorded by an interrupted run is refused, and never listed twice" {
@@ -1811,6 +1827,8 @@ session_unchanged() { # the session still binds P1, and nothing was archived
   rm "$O1/o1-accepted.txt"
   run_o1d
   lacks RBIND-OK
+  lacks Traceback
+  lacks "HELD IN"
   printf '%s\n' O1-ACCEPTED >"$O1/o1-accepted.txt"
   mkdir -m 700 "$BK/20261211-120009-operational-snapshot"
   run_o1d
@@ -2009,6 +2027,32 @@ $(dry_text "$bad")"
     [ "$(folders o1-bind-operational)" = 0 ]
     refute_exists "$BK/20261211-125900-o1-bind-dryrun/recovery-session-history"
   done
+}
+
+@test "O1d-2: a W left in the shell by an earlier run is reset, so a refused run names no history file" {
+  setup_operational
+  accept_o1
+  run_o1d
+  has O1-BOUND-OPERATIONAL
+  local old="$BK/20261211-130000-o1-bind-operational"
+  run_text "W=$old
+FAKE_DATE=20261211-130005
+$(block_text "$O1D" O1_DIR_NAME="$(basename "$O1")")"
+  lacks RBIND-OK
+  lacks "HELD IN"
+}
+
+@test "O1d-1: a W left in the shell is reset even when the scratch-folder guard refuses" {
+  setup_operational
+  accept_o1
+  local other="$BK/other" old="$BATS_TEST_TMPDIR/old-w"
+  mkdir -m 700 "$other" "$other/recovery-session-history" "$old"
+  printf '%s\n' '{"synthetic": "binding"}' >"$old/session-before.json"
+  cp "$old/session-before.json" "$other/recovery-session-history/20261211T000000Z-migration-0.json"
+  run_text "W=$old
+$(dry_text "$other")"
+  lacks RBIND-OK
+  lacks "HELD IN"
 }
 
 @test "O1d-1: the preparation refuses an O1 whose evidence changed since its SHA256SUMS" {
