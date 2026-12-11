@@ -16,15 +16,16 @@ The reproducible evidence behind the binary facts in the [firmware compatibility
 
 | Item | Value |
 |---|---|
-| Date | 2026-12-01 |
+| Date | 2026-12-01. Meshtastic 2.7.26 added on 2026-12-10 |
 | Launcher rules from | bmorcelli/Launcher `3.0.0` `4b06de691df15b0fe6a9f09f56d1d107bbf32b12`: `src/sd_functions.cpp` (`updateFromSD`, `measureSdEspImage`, `effectiveSdAppSize`), `src/partition_install_layout.cpp`, `src/partition_table_model.cpp` |
 | Resident layout modelled | Launcher 3.0.0's own entries, `meshco` (ota_0, 0x170000 at 0x170000) and `mcdata` (SPIFFS, 0x70000 at 0x2E0000), as in the [migration guide](../../docs/guides/m5launcher-migration.md). "Later guest" adds the `spiffs` (0x70000 at 0x350000) that survives a deleted guest |
 | Python | CPython 3.12.15 (`uv run --no-project --python 3.12`). Standard library only |
 | Determinism | No randomness. The output depends only on the image bytes |
+| Replay (2026-12-10) | The inspector at this revision, run over the 33 cached images of 2026-12-01 in their recorded order with CPython 3.15.2, reproduced `results/images.json` byte for byte. Meshtastic's entry was then appended by the same run with its image last |
 
 ## Images
 
-Downloaded 2026-12-01 (Launcher, zbruceli and Bit Pirate on 2026-11-30, from the migration's pinned set). "Matches" means the local SHA-256 equals the digest the upstream release publishes for the asset. Meshtastic 2.7.26's ADV image sits inside a 170 MB release zip; it was parsed on 2026-11-30 and isn't re-inspected here.
+Downloaded 2026-12-01 (Launcher, zbruceli and Bit Pirate on 2026-11-30, from the migration's pinned set; Meshtastic on 2026-12-10). "Matches" means the local SHA-256 equals the digest the upstream release publishes for the asset. Meshtastic 2.7.26's ADV image sits inside a 170 MB release zip: the zip matches GitHub's published digest (`339650ced8b8c859751f04be69c6af845fea96baca1327518f199afd2595a9d4`, 170,272,165 bytes), and the image is the zip member below. It was parsed on 2026-11-30 and run through the inspector on 2026-12-10.
 
 | Image | Firmware (commit) | Source | SHA-256 | Upstream digest |
 |---|---|---|---|---|
@@ -61,6 +62,7 @@ Downloaded 2026-12-01 (Launcher, zbruceli and Bit Pirate on 2026-11-30, from the
 | `cardputer-full.bin` | Ratspeak handheld 2.3.5 (`aea4e9d`) | same | `fdaccebd1ac94db2dd53bd767206215708560564f8c99ce35f21bf2bfb4cfc64` | matches |
 | `roro9stack-v0.36.0-factory.bin` | roro9stack v0.36.0 (`a08ac17`) | Forgejo release twisla/roro9stack `v0.36.0` (self-hosted) | `3a7b12fe30087e80e15db3c70759529e28f34e78ec8a20b0d1c9076fe346d666` | matches its SHA256SUMS |
 | `K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin` | M5Stack Cardputer-Adv UserDemo ADV-V0.3 (`452db44`) | GitHub release m5stack/M5Cardputer-UserDemo `ADV-V0.3` | `7bb1532427c875445b16186b6139afa371f67ddbdc83ae5bfe4a9089c7883b74` | matches |
+| `firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin` | Meshtastic 2.7.26 (`54e0d8d`) | member of `firmware-esp32s3-2.7.26.54e0d8d.zip`, GitHub release meshtastic/firmware `v2.7.26.54e0d8d` | `fcac1774fa88b5bf44662bcefa74e33879a68c3e8b057b9bd441bec98f590959` | the zip matches |
 
 ## Reproduce
 
@@ -75,7 +77,16 @@ python3 -I -m unittest discover -s research/firmware-catalog/tests -v
 ```
 
 - *Expect:* each digest matches the table above, and the per-image entries match `results/images.json` (`file`, `sha256` and `launcher` are the fields the catalog uses).
-- The order of images in the output follows the command line.
+- The order of images in the output follows the command line. To reproduce `results/images.json` exactly, pass the images in its order, Meshtastic's last.
+- **Meshtastic** comes out of its release zip. Extract only the ADV image, into its own new directory:
+
+```sh
+mkdir -p .cache/research/firmware-catalog/zip/meshtastic-2.7.26 .cache/research/firmware-catalog/bin/meshtastic-2.7.26
+gh release download v2.7.26.54e0d8d --repo meshtastic/firmware --pattern 'firmware-esp32s3-2.7.26.54e0d8d.zip' --dir .cache/research/firmware-catalog/zip/meshtastic-2.7.26
+shasum -a 256 .cache/research/firmware-catalog/zip/meshtastic-2.7.26/firmware-esp32s3-2.7.26.54e0d8d.zip
+unzip -j .cache/research/firmware-catalog/zip/meshtastic-2.7.26/firmware-esp32s3-2.7.26.54e0d8d.zip firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin -d .cache/research/firmware-catalog/bin/meshtastic-2.7.26
+shasum -a 256 .cache/research/firmware-catalog/bin/meshtastic-2.7.26/firmware-m5stack-cardputer-adv-2.7.26.54e0d8d.factory.bin
+```
 
 ## Limitations
 
