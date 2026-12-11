@@ -34,6 +34,13 @@ python3 -I -B research/guest-environments/lifecycle/replay_post_stage8.py . MESH
 `searches.py` is deterministic (its random section uses `seed=7`); a re-run reproduced `results/searches.txt` byte
 for byte. The tests use synthetic images and states built in the test; no firmware binary is in Git.
 
+**2026-12-11, enable verification:** after the enable fix (`EnableVerification`, in the regression table below), both
+results files were regenerated with the commands above (CPython 3.12.15). `results/searches.txt` changed only in its
+model hash. Every count and finding is unchanged: the cut schedules come from uninterrupted traces, which the fix leaves
+as they were, and neither the oracle nor `finished()` inspects the image, so the false "done" was invisible to them (the
+bootloader fell back to the resident). A second run reproduced it byte for byte. `results/mutation-checks.txt` changed in its model hash and adds M18–M22 and the M21+M22
+double mutant; M11 and S5 now also fail the new tests.
+
 ## Provenance
 
 | Item | Value |
@@ -144,7 +151,7 @@ Flaws the model found in the first safeguard draft, each now a regression:
 
 ## Mutation checks
 
-`results/mutation-checks.txt`: **29 of 31 mutants killed** (including the M1+M2 double mutant).
+`results/mutation-checks.txt`: **33 of 37 mutants killed** (including the M1+M2 and M21+M22 double mutants).
 
 - **M1 (skip the read-back before the sidecar) — equivalent:** a generation is committed only when its file verifies
   against its sidecar at use (`gens()`), so a bad file is never used either way; with that check also removed (M1+M2) the
