@@ -1,6 +1,6 @@
 # M5Launcher migration: resident MeshCore plus one guest (Cardputer ADV)
 
-> **Status: rehearsal complete; disposable hardware session complete (2026-12-08); real migration (Stage 8) not yet run.**
+> **Status: rehearsal complete; disposable hardware session complete (2026-12-08); real migration (Stage 8) complete on 2026-12-10 and accepted by the owner the same day.** The device now runs Launcher 3.0.0 with the resident MeshCore build and the real identity in `mcdata`, and Bit Pirate v1.8 as the guest. `P1` is still the bound rollback image, and restoring it undoes the migration.
 > - The tooling and gates are tested offline: `tools/cardlab`, plus bats tests for `tools/recovery`.
 > - **Rehearsal attempt 1 (2026-12-01)** failed at Stage 3/4: this guide omitted **Apply Changes**, so the rename was never written, Bit Pirate's install shared MeshCore's partition, and the disposable identity was lost ([findings](../research/m5launcher-rehearsal-attempt-1.md)).
 > - **The rehearsal passed Stages 1–7 on hardware** with a disposable identity (Stages 1–2 in attempt 1; Stages 3–7 in attempt 2, 2026-12-02, continuing from attempt 1's device state), then restored the pre-migration read byte for byte and verified the real identity on the mesh ([record](../research/m5launcher-rehearsal-attempt-2.md)). The stages below include its corrections.
@@ -38,7 +38,7 @@
 >   - 8a's verification confirms that its new attempt is `P1`'s newest before it checks anything; a run that can't make a newer attempt (a name collision, a folder that can't be created, a clock behind an existing attempt) stops, and a stop rule, not a check, keeps an earlier attempt from being accepted or used after it;
 >   - 8j generates, checks and records its `DIFF`, `FILE` and `FILES` reports in the chain, as 8a does, once per `R4`, and records the agent's review only when every line is explained.
 >
->   **The real identity's migration and its operation under Launcher have not run.** The changed blocks are parse-checked and run against stubbed device commands (`tools/recovery/tests/guide-stage8.bats`). They adapt checks that ran in the disposable session, but these exact blocks haven't run on hardware.
+>   The changed blocks are parse-checked and run against stubbed device commands (`tools/recovery/tests/guide-stage8.bats`). **Stage 8 then ran them once on the real device (2026-12-10),** through private owner-run scripts that held them verbatim with literal paths and values. That covers their success paths only; their failure paths are still stub-tested only.
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)). Stage 8's on-device steps and grouped tests (8d, 8h, 8i) need their own approvals too.
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 

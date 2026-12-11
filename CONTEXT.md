@@ -23,7 +23,7 @@ _Avoid_: T114 procedures borrowed from ESP32 (they do not apply)
 ### Firmware
 
 **zbruceli MeshCore**:
-`zbruceli/meshcore_cardputer`, the standalone MeshCore firmware for the Cardputer that currently holds the lab's identity.
+`zbruceli/meshcore_cardputer`, a MeshCore firmware for the Cardputer that works from its own keyboard and screen as well as with the MeshCore companion app.
 _Avoid_: "Bruce's MeshCore", "Bruce" (see Flagged ambiguities)
 
 **Bruce**:
