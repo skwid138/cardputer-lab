@@ -2,7 +2,7 @@
 
 Status: **desk research** (2026-11-30), from official schematics, datasheets and pinned upstream source; see [Sources](#sources). A few items have since been **observed on the lab's device** during the migration work (2026-12-02 to 2026-12-10): see [Observed on the lab's device](#observed-on-the-labs-device). Everything else still needs physical validation.
 
-Labels: **[V]** verified against a cited primary source · **[V device]** observed on the lab's device (read-only flash reads, or the owner's observations where stated; the evidence is private and #5 summarizes it) · **[S]** secondary/community · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved/conflicting.
+Labels: **[V]** verified against a cited primary source · **[V device]** observed on the lab's device (read-only flash reads, or the owner's observations where stated; the evidence is private, and #5 and #51 summarize it) · **[S]** secondary/community · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved/conflicting.
 
 ## At a glance
 
@@ -124,14 +124,14 @@ With the side switch **off**, hold **G0**, connect USB-C, then release G0 [V] [1
 
 ## Observed on the lab's device
 
-One Cardputer ADV with its Cap LoRa-1262, during the migration rehearsal (2026-12-02), the disposable session (2026-12-05 to 2026-12-07) and Stage 8 (2026-12-10), all under #5. These are observations made while running firmware, not hardware characterisation.
+One Cardputer ADV with its Cap LoRa-1262, during the migration rehearsal (2026-12-02, #5), the disposable session (2026-12-05 to 2026-12-07, #51) and Stage 8 (2026-12-10, #5). These are observations made while running firmware, not hardware characterisation.
 
 - **Flash:** Stage 8's full reads were each 8,388,608 bytes (8 MiB), verified against the device with esptool's `verify-flash` [V device].
 - **Security features off:** no secure boot and no flash encryption on the reads [V device]. Keep it that way: the project never enables them.
 - **Download mode:** entered with G0 as [below](#rom-download-mode-for-backupflash-owner-operated). The lab's procedure removes the Cap first, so whether the Cap interferes is still open [?][HW].
-- **LoRa with TCXO at 1.8 V:** zbruceli MeshCore builds, which drive the TCXO at 1.8 V, exchanged direct and private-channel messages both ways with a peer node on the US preset (about 910 MHz), with the Cap and a 915 MHz antenna fitted (owner's observations, last on 2026-12-10) [V device]. That shows the radio works at 1.8 V at short range. It measures neither frequency error nor margin, so the [TCXO question](#cap-lora-1262) stays open.
+- **LoRa with TCXO at 1.8 V:** zbruceli MeshCore builds, which drive the TCXO at 1.8 V, exchanged direct and private-channel messages both ways with a peer node on the US preset (about 910 MHz), with the Cap and a 915 MHz antenna fitted (owner's observations, last on 2026-12-10) [V device]. That shows the radio works at 1.8 V; the distance wasn't recorded. It measures neither frequency error nor margin, so the [TCXO question](#cap-lora-1262) stays open.
 - **Not exercised:** GNSS, the speaker and microphone, IR, Grove, battery capacity and current draw.
-- **Firmware behaviour seen only without the Cap** (not a hardware finding): with the Cap removed, MeshCore's phone link over Bluetooth failed, and MeshCore took about 10 s longer to start. The causes are not established (#80).
+- **Firmware behaviour seen only without the Cap** (not a hardware finding): with the Cap removed, MeshCore's phone link over Bluetooth failed, and MeshCore took about 10 s longer to start (owner's stopwatch). From source, the slower start is MeshCore's SX1262 probe retrying for about 10 s when no radio answers: established from source, not yet confirmed on hardware. The phone-link failure follows from the same `radio_ok` gate, under which MeshCore's main loop never services the companion link [V zbruceli `src/main.cpp:293-297` @ `a06ed3a`, unchanged in the lab build; #80].
 
 ## Open hardware questions (validation checklist)
 
