@@ -236,9 +236,10 @@ class StockCounterexamples(unittest.TestCase):
         self.assertFalse([n for n in st.sd.files if n.startswith('/bkp/') and n.endswith('.bin')])
 
     def test_meshcores_tile_backs_up_and_restores_the_guests_partition(self):
-        """#77 owner mismatch: on R4 `s_meshco = spiffs`; the tile resolves partitions by
-        label (backup_manager.cpp:289-305, 423-424), so MeshCore's "Restore Last Data"
-        writes an older guest capture over the guest's newer data."""
+        """#77 owner mismatch: on R4 `s_meshco = spiffs` [V registry read]; with an index entry
+        listing `spiffs` for MeshCore (synthetic here: the device's index wasn't read), the
+        tile resolves partitions by label (backup_manager.cpp:289-305, 423-424), so MeshCore's
+        "Restore Last Data" writes an older guest capture over the guest's newer data."""
         st, v = seq(lf.initial('C/S2', S), S, [('backup', 'meshco'), ('use', 'bitpirate')])
         num = lf.app_num(lf.PKG['meshcore']['path'])
         filed = [n for n in st.sd.files if n.startswith(f'/bkp/{num}')]
@@ -251,7 +252,8 @@ class StockCounterexamples(unittest.TestCase):
 
     def test_partition_manager_backup_is_filed_under_the_first_listing_app(self):
         """findAppNumByPartitionLabel (backup_manager.cpp:207-222) returns the first index
-        entry that lists the label; on R4 that is MeshCore's, not the guest's."""
+        entry that lists the label [V]; in this synthetic index that is MeshCore's (on the
+        device only if its entry lists `spiffs` and comes first: the index wasn't read)."""
         _t, st, status = lf.run(lf.initial('C/S2', S), S, lf.stock_pm_backup, 'spiffs')
         self.assertEqual(status, 'filed:meshcore')
         self.assertEqual(lf.findable(erase_spiffs(st), 'bitpirate', S), 'sd-misfiled')

@@ -17,7 +17,7 @@ authorized the same day). The findings, the architecture comparison and the prop
 | `searches.py` | Deeper deterministic and seeded searches (about 40 s) → `results/searches.txt` |
 | `mutation_checks.py` | Targeted mutation checks of the model's guards (about a minute) → `results/mutation-checks.txt` |
 | `results/replay-post-stage8-public.json` | The replay's output from the public firmware images |
-| `../tests/test_lifecycle_replay.py`, `../tests/test_lifecycle_flows.py` | Deterministic regressions and the fast seeded subset (59 tests, about 2 s), run in CI by the existing research step |
+| `../tests/test_lifecycle_replay.py`, `../tests/test_lifecycle_flows.py` | Deterministic regressions and the fast seeded subset (63 tests, about 3 s), run in CI by the existing research step |
 
 ## Reproduce
 
@@ -40,8 +40,8 @@ for byte. The tests use synthetic images and states built in the test; no firmwa
 |---|---|
 | Date | 2026-12-10/11 |
 | Python | CPython 3.12.15 (`uv`-managed), standard library only |
-| Launcher | `3.0.0` `4b06de691df15b0fe6a9f09f56d1d107bbf32b12` (citations are file:line at this commit); 3.1.0 `20f41f0` for the headroom figure only |
-| Keyboot | myLibBuilder `0e6e513` `patches/esp-idf/components/bootloader/subproject/main/bootloader_start.c`; `CONFIG_BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=n` (`configs/defconfig.common.append:71`) |
+| Launcher | `3.0.0` `4b06de691df15b0fe6a9f09f56d1d107bbf32b12` (citations are file:line at this commit). Headroom: the public release assets `Launcher-m5stack-cardputer.bin` 3.0.0 `de1f3f285f9873e4cc083c6e11281e610acfed4049e9b8381b2c752a4dc4adee` (app image 1,366,144 B, 10,112 B left in app0) and 3.1.0 (`20f41f0`) `5f3f74c8db15e83af428aaed6e51bfe7d7d2b11f555838293a4e13e18fecb25a` (1,321,392 B, 54,864 B left) |
+| Keyboot | myLibBuilder `0e6e513` `patches/esp-idf/components/bootloader/subproject/main/bootloader_start.c`; `CONFIG_BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=n` (`patches/esp32-arduino-lib-builder/configs/defconfig.common.append:71`) |
 | ESP-IDF | v5.5.4 `735507283d` `bootloader_utility.c` (`:195-196`, `:276-291`, `:310-320`, `:379-470`, `:491-515`, `:579-629`) |
 | Reused, unmodified | `harness/nor.py`, `harness/sdcard.py`; `cardlab.partitions`, `cardlab.otadata`, `cardlab.image._compacted_offsets`; `research/firmware-catalog/inspect_images.py` |
 | Original replay | SHA-256 `7fe0e195bdbc31bc626d98e93a2c53d28978aaebe5d59a1d84de1ab7bdc497a8` (first commit of this folder); its output `8e30d53b3fa84c82b402085a1ce6f69f10bf93f5a0a6c8ff66410a4d1fcce88b` |
@@ -98,8 +98,14 @@ byte-identical. `normalize_ota=True` adds Launcher's OTA renumbering after a del
 - **Apps exit cleanly:** the model checks what a firmware starts on and records what it leaves; unflushed runtime state
   and a firmware's own crash consistency are out of scope. A firmware that finds foreign or torn data is flagged at
   start, whether it would format (Meshtastic, `begin(true)`) or adopt it.
-- **Not modelled:** FAT internals, the 3.1.0 "Update" path and its stale partition cache, the partition manager's
-  Format/Rename/Edit Size, Wi-Fi/OTA installs, payload-carrying images, BLE bond stashing, encryption.
+- **Not modelled:** FAT internals, the 3.1.0 "Update" path and its stale partition cache, the install's fallback
+  restore through the partition map cached at boot (`restorePartitionFromBackup`, `sd_functions.cpp:749-751`; used only
+  when the direct restore fails), the partition manager's Format/Rename/Edit Size, Wi-Fi/OTA installs,
+  payload-carrying images, BLE bond stashing, encryption.
+- **The record region:** the model's `REC` sectors sit outside the partition table, so no modelled operation can move or
+  erase them. A real record partition would need the fork to exclude it from delete, compaction and the partition
+  manager; stock compaction would move it
+  (`test_stock_compaction_would_move_a_record_partition_at_the_end_of_flash`).
 
 ## Counterexamples and their regressions
 
@@ -114,8 +120,8 @@ Stock Launcher 3.0.0 [model; V source]:
 | `test_a_short_backup_is_indexed_and_later_restored` | An unreported short write becomes the "last backup" (#19/#20) [I: the fault] | `backup_manager.cpp:353-371` |
 | `test_a_torn_index_write_orphans_every_backup` | A torn index removes every prompt; backups become orphans (#19) | `backup_manager.cpp:45-62`; `app_registry.cpp:437-440, 595-603`; `sd_functions.cpp:669-691` |
 | `test_a_failed_backup_does_not_stop_the_delete`, `test_a_backup_that_fails_after_the_prompt_does_not_stop_the_delete` | No card: no prompt; a failed write: an error, then the delete (#18) | `app_registry.cpp:437-454` |
-| `test_meshcores_tile_backs_up_and_restores_the_guests_partition` | With `s_meshco = spiffs`, MeshCore's tile files the guest's data and later overwrites the guest's newer data (#77) | `backup_manager.cpp:289-305, 423-429` |
-| `test_partition_manager_backup_is_filed_under_the_first_listing_app` | The partition manager files the guest's `spiffs` under MeshCore | `partitioner.cpp:795-830`; `backup_manager.cpp:207-222` |
+| `test_meshcores_tile_backs_up_and_restores_the_guests_partition` | With `s_meshco = spiffs` [V registry read] and an index entry listing `spiffs` for MeshCore [I: synthetic; the device's index wasn't read], MeshCore's tile files the guest's data and later overwrites the guest's newer data (#77) | `backup_manager.cpp:289-305, 423-429` |
+| `test_partition_manager_backup_is_filed_under_the_first_listing_app` | The partition manager files `spiffs` under the first index entry that lists it [V]; in the synthetic index that is MeshCore's [I for the device] | `partitioner.cpp:795-830`; `backup_manager.cpp:207-222` |
 | `test_an_nvs_wipe_removes_the_delete_backup_prompt` | After a guest's `nvs_flash_erase`, delete asks nothing; the next install overwrites the guest's state (H5) | `app_registry.cpp:110-113, 437-440, 588-603` |
 | `test_rdata_delete_cut_leaves_the_identity_in_no_table` | R-data's first offload: a cut while Bit Pirate moves over `mcdata`'s old offset leaves the identity only in flash no table lists | `partition_table_model.cpp:389-489, 491-543` |
 | `test_cs2_guest_delete_cut_never_touches_the_identity`, `test_a_torn_table_write_bricks` | Deleting the C/S2 guest moves only `spiffs` and never touches `mcdata`; only the table write can brick (#24) | `partition_table_model.cpp:491-543` |
