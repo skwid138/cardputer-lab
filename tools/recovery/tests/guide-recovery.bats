@@ -5,12 +5,12 @@
 # runs it, under zsh -f, after tools/recovery/recovery.sh is sourced: rgate, rbind, macrec and security_ok are the
 # real helpers. esp and cardlab are stubs; python3, jq, shasum, cmp, realpath and the filesystem are real.
 #
-# The esp stub models the device as one file ($FLASH_NOW): a read copies it, verify-flash compares a file with it,
-# and a write replaces it. The cardlab stub models the rollback-image check that rbind and rgate make (image verify
-# --sha256sums): cardlab's own checksum-list match (the first line naming the image, as image.py's _sums_entry)
-# and the layout, read from a tag byte in the synthetic image ('S' standalone, 'L' Launcher), which must match the
-# context passed. Every other cardlab call returns the report and status a test sets; cardlab's own rules are
-# tested in tools/cardlab/tests. Synthetic 8 MiB images and fake values only.
+# The esp stub models the device as one file ($FLASH_NOW): a read copies it, verify-flash compares a file with it
+# (the file's own length, as esptool does), and a write replaces it; fault modes inject failed, corrupt, truncated
+# or stale reads and failed writes. The cardlab stub is a small model (cardlab_model.py below): an image's layout is
+# a tag byte in the synthetic image ('S' standalone, 'L' Launcher), roles must match it, and the rollback-image
+# check that rbind and rgate make also models cardlab's checksum-list match. Reports are the ones a test sets;
+# cardlab's own rules are tested in tools/cardlab/tests. Synthetic 8 MiB images and fake values only.
 # The JSON reports below live in exported variables as data; nothing re-parses them as shell.
 # shellcheck disable=SC2089,SC2090
 
@@ -60,37 +60,85 @@ setup() {
   UNALLOC_RC=0
   STUB_DIR="$BATS_TEST_TMPDIR"
   export LIB BK CALLS MAC_NOW FLASH_NOW VERIFY_JSON VERIFY_RC COMPARE_JSON COMPARE_RC UNALLOC_RC STUB_DIR
-  cat >"$STUB_DIR/rollback_verify.py" <<'PY'
-import hashlib, json, sys
+  cat >"$STUB_DIR/cardlab_model.py" <<'PY'
+# The cardlab stub: a small model of what these blocks rely on, never cardlab's own parsing (tools/cardlab/tests).
+# An image is valid when it is 8 MiB with a layout tag at 0x8000 ('S' standalone, 'L' Launcher). Roles must be
+# given exactly for a Launcher image, and an identity source must be another valid image named with its own
+# layout's partition. The rollback-image check (verify --sha256sums, as rbind and rgate call it) also models
+# cardlab's checksum-list match: the first line naming the image (image.py _sums_entry). Every other call prints
+# the report a test sets, with "passed" false when the model or the test's status (VERIFY_RC, COMPARE_RC,
+# UNALLOC_RC) says so.
+import hashlib, json, os, sys
 
-image, sums, context, rc = sys.argv[1:5]
-name = image.rsplit("/", 1)[-1]
-blob = open(image, "rb").read()
-recorded = None
-for line in open(sums).read().splitlines():
-    parts = line.split()
-    if len(parts) >= 2 and parts[-1].lstrip("*").split("/")[-1] == name:
-        recorded = parts[0].lower()
-        break
-layout = {b"S": "standalone", b"L": "launcher"}.get(blob[0x8000:0x8001])
-contexts = {
-    "standalone": "",
-    "launcher": "--resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs",
-}
-spiffs = {"type": "data", "subtype": "spiffs"}
-tables = {
-    "standalone": {"partitions": [dict(spiffs, label="spiffs")]},
-    "launcher": {"partitions": [dict(spiffs, label="mcdata"), dict(spiffs, label="spiffs")]},
-}
-ok = (
-    rc == "0"
-    and len(blob) == 0x800000
-    and recorded == hashlib.sha256(blob).hexdigest()
-    and layout is not None
-    and context == contexts[layout]
-)
-print(json.dumps({"version": 1, "passed": ok, "partition_table": tables.get(layout, {"partitions": []})}))
-sys.exit(0 if ok else 1)
+SIZE = 0x800000
+ROLES = ["--resident", "mcdata", "--resident-size", "0x70000", "--guest", "spiffs", "--guest-size", "0x70000",
+         "--guest-filesystem", "littlefs"]
+SPIFFS = {"type": "data", "subtype": "spiffs"}
+TABLES = {"S": {"partitions": [dict(SPIFFS, label="spiffs")]},
+          "L": {"partitions": [dict(SPIFFS, label="mcdata"), dict(SPIFFS, label="spiffs")]}}
+
+
+def image(path):
+    try:
+        blob = open(path, "rb").read()
+    except OSError:
+        return None, b""
+    tag = blob[0x8000:0x8001].decode("latin-1") if len(blob) == SIZE else ""
+    return (tag if tag in ("S", "L") else None), blob
+
+
+def roles_ok(tag, args):
+    has = any(args[i:i + len(ROLES)] == ROLES for i in range(len(args)))
+    return has if tag == "L" else "--resident" not in args
+
+
+def opt(args, name):
+    return args[args.index(name) + 1] if name in args[:-1] else None
+
+
+def emit(variable, ok, rc_variable):
+    ok = ok and os.environ.get(rc_variable, "0") == "0"
+    report = json.loads(os.environ[variable])
+    if not ok:
+        report["passed"] = False
+    print(json.dumps(report))
+    sys.exit(0 if ok else 1)
+
+
+command, args = sys.argv[1:3], sys.argv[3:]
+if command == ["image", "verify"] and args[1:2] == ["--sha256sums"]:
+    tag, blob = image(args[0])
+    name = args[0].rsplit("/", 1)[-1]
+    recorded = None
+    for line in open(args[2]).read().splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*").split("/")[-1] == name:
+            recorded = parts[0].lower()
+            break
+    ok = (os.environ.get("ROLLBACK_VERIFY_RC", "0") == "0" and tag is not None
+          and recorded == hashlib.sha256(blob).hexdigest() and args[3:] == (ROLES if tag == "L" else []))
+    print(json.dumps({"version": 1, "passed": ok, "partition_table": TABLES.get(tag, {"partitions": []})}))
+    sys.exit(0 if ok else 1)
+if command == ["image", "verify"]:
+    tag, _ = image(args[0])
+    ok = tag is not None and roles_ok(tag, args[1:])
+    source = opt(args, "--identity-source")
+    if source is not None:
+        source_tag, _ = image(source)
+        ok = (ok and source_tag is not None and os.path.realpath(source) != os.path.realpath(args[0])
+              and opt(args, "--identity-source-partition") == {"S": "spiffs", "L": "mcdata"}[source_tag])
+    emit("VERIFY_JSON", ok, "VERIFY_RC")
+if command == ["image", "compare"]:
+    tag_a, _ = image(args[0])
+    tag_b, _ = image(args[1])
+    emit("COMPARE_JSON", tag_a is not None and tag_a == tag_b and roles_ok(tag_a, args[2:]), "COMPARE_RC")
+if command == ["image", "compare-unallocated"]:
+    tag_a, _ = image(args[0])
+    tag_b, _ = image(args[1])
+    ok = tag_a is not None and tag_a == tag_b and os.environ.get("UNALLOC_RC", "0") == "0"
+    print(json.dumps({"version": 1, "passed": ok}))
+    sys.exit(0 if ok else 1)
+sys.exit(9)
 PY
   STUBS="$STUB_DIR/stubs.zsh"
   cat >"$STUBS" <<'ZSH'
@@ -98,6 +146,9 @@ source "$LIB"
 date() {
   if [[ -n ${FAKE_DATE-} && "$*" == *"+%Y%m%d-%H%M%S"* ]]; then print -r -- "$FAKE_DATE"; else command date "$@"; fi
 }
+# The device is $FLASH_NOW. Fault modes: READ_FAIL, READ_CORRUPT (one byte flipped in the copy), READ_TRUNCATE
+# (the first 4 MiB), READ_FROM (a stale read: another file's bytes), VERIFY_FLASH_LIES (verify-flash always
+# passes), WRITE_FAIL. verify-flash compares only the file's own length at its offset, as esptool 5.7.0 does.
 esp() {
   print -r -- "esp $*" >>"$CALLS"
   case "$1" in
@@ -106,9 +157,17 @@ esp() {
       print -r -- "Secure Boot: ${SECURE_BOOT:-Disabled}"
       print -r -- 'Flash Encryption: Disabled'
       ;;
-    read-flash) cp "$FLASH_NOW" "$4" ;;
-    verify-flash) [[ -n ${VERIFY_FLASH_LIES-} ]] || cmp -s "$3" "$FLASH_NOW" ;;
+    read-flash)
+      [[ -z ${READ_FAIL-} ]] || { print -r -- 'A fatal error occurred: read failed (stub)'; return 2; }
+      cp "${READ_FROM:-$FLASH_NOW}" "$4" || return 1
+      [[ -z ${READ_CORRUPT-} ]] || python3 -I -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(0x400000); b = f.read(1); f.seek(0x400000); f.write(bytes([b[0] ^ 0xFF]))' "$4"
+      [[ -z ${READ_TRUNCATE-} ]] || python3 -I -c 'import sys; f = open(sys.argv[1], "r+b"); f.truncate(0x400000)' "$4"
+      ;;
+    verify-flash)
+      [[ -n ${VERIFY_FLASH_LIES-} ]] || python3 -I -c 'import sys; o = int(sys.argv[1], 0); f = open(sys.argv[2], "rb").read(); d = open(sys.argv[3], "rb").read(); sys.exit(0 if f and d[o:o + len(f)] == f else 1)' "$2" "$3" "$FLASH_NOW"
+      ;;
     write-flash)
+      [[ -z ${WRITE_FAIL-} ]] || { print -r -- 'A fatal error occurred: write failed (stub)'; return 2; }
       cp "${@[-1]}" "$FLASH_NOW" || return 1
       print -r -- 'Wrote 8388608 bytes at 0x00000000 in 0.1 seconds (stub).'
       print -r -- 'Hash of data verified.'
@@ -119,22 +178,7 @@ esp() {
 }
 cardlab() {
   print -r -- "cardlab $*" >>"$CALLS"
-  case "$1 $2" in
-    "image verify")
-      if [[ $4 == --sha256sums ]]; then
-        python3 -I "$STUB_DIR/rollback_verify.py" "$3" "$5" "${(j: :)@[6,-1]}" "${ROLLBACK_VERIFY_RC:-0}"
-        return
-      fi
-      print -r -- "$VERIFY_JSON"
-      return $VERIFY_RC
-      ;;
-    "image compare") print -r -- "$COMPARE_JSON"; return $COMPARE_RC ;;
-    "image compare-unallocated")
-      if [[ $UNALLOC_RC == 0 ]]; then print -r -- '{"version": 1, "passed": true}'; else print -r -- '{"version": 1, "passed": false}'; fi
-      return $UNALLOC_RC
-      ;;
-    *) return 9 ;;
-  esac
+  python3 -I "$STUB_DIR/cardlab_model.py" "$@"
 }
 [[ -z ${BLOCK_CWD-} ]] || cd "$BLOCK_CWD"
 ZSH
