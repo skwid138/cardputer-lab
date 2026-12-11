@@ -156,8 +156,31 @@ class StockCounterexamples(unittest.TestCase):
         st, v = seq(lf.initial('C/S2', S), S, [('launch', 'bitpir'), ('backup', 'bitpir'), ('use', 'bitpirate')])
         self.assertIsNone(v)
         s2 = cut(st, S, ('restore', 'bitpir'), 'restore-write-spiffs-2')
-        _s, v, _o = lf.after_cut(s2, S, 'PO', 'auto')
-        self.assertEqual(v, 'INV1:bitpirate-ran-on-torn-data')
+        for reset in ('PO', 'SW'):
+            _s, v, _o = lf.after_cut(s2, S, reset, 'auto')
+            self.assertEqual(v, 'INV1:bitpirate-ran-on-torn-data', reset)
+
+    def test_gap_a_does_not_depend_on_the_countdown(self):
+        """With `bootToApp` off, power-on stays in Launcher, but any software-class reset
+        still boots the selected guest on torn data (the keyboot alone)."""
+        d = lf.Design(boot_to_app=False)
+        st, v = seq(lf.initial('C/S2', d), d, [('launch', 'bitpir'), ('backup', 'bitpir'), ('use', 'bitpirate')])
+        s2 = cut(st, d, ('restore', 'bitpir'), 'restore-write-spiffs-2')
+        self.assertEqual(lf.after_cut(s2, d, 'PO', 'auto')[2], 'launcher:L')
+        self.assertEqual(lf.after_cut(s2, d, 'SW', 'auto')[1], 'INV1:bitpirate-ran-on-torn-data')
+
+    def test_without_auto_backup_delete_never_asks_and_install_restores_unasked(self):
+        """`autoBackup` off (app_registry.cpp:438; sd_functions.cpp:678-689): the delete takes no
+        backup even when the owner would choose one, and a reinstall restores without asking."""
+        d = lf.Design(auto_backup=False)
+        st, v = seq(lf.initial('C/S2', d), d, [('backup', 'bitpir'), ('use', 'bitpirate')])
+        files = sorted(st.sd.files)
+        _t, st, status = act(st, d, 'delete', 'bitpir', 'backup')
+        self.assertEqual((status, sorted(st.sd.files)), ('deleted', files))
+        _t, st, status = act(st, d, 'install', 'bitpirate', 'fresh')
+        self.assertEqual(status, 'installed')
+        self.assertEqual(lf.fs_state(lf.Ctx(st, d).units(lf.Ctx(st, d).entry('spiffs')))[:2], ('ok', 'bitpirate'))
+        self.assertNotEqual(lf.fs_state(lf.Ctx(st, d).units(lf.Ctx(st, d).entry('spiffs')))[2], st.g('bitpirate')[0])
 
     def test_a_rotted_backup_is_restored_without_a_check(self):
         """#20: restore erases, then writes whatever the file holds (:434-465) and says

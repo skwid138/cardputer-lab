@@ -254,24 +254,34 @@ class Design:
              guest slot and a data slot written in place; no routine table write).
     barrier  require a capture to be re-verified in a later session before its source is
              overwritten (closes SD-REVERT at the cost of a reboot per replace).
+
+    Launcher's own settings (stored in its config; the device's values were not read).  The
+    defaults are Launcher's (main.cpp:161-162, 167):
+    boot_to_app  the boot screen's countdown launches an app (`bootToApp`; app_registry.cpp:297-302);
+    auto_backup  delete asks the backup question and install asks "Restore Data / Fresh Install"
+                 (`autoBackup`); without it delete never asks and install restores unasked
+                 (app_registry.cpp:438; sd_functions.cpp:678-689).
+    `bootTimer` (4 s; the countdown is 1 s + bootTimer) only sets the countdown's length.
     """
 
     def __init__(self, kind='stock', gate='magic', record='dedicated', unknown='refuse', slots='dynamic',
-                 barrier=False):
+                 barrier=False, boot_to_app=True, auto_backup=True):
         assert kind in ('stock', 'hardened') and gate in ('magic', 'otadata', 'none')
         assert record in ('dedicated', 'nvs') and unknown in ('refuse', 'free') and slots in ('dynamic', 'fixed')
         self.kind, self.gate, self.record, self.unknown, self.slots, self.barrier = (
             kind, gate, record, unknown, slots, barrier)
+        self.boot_to_app, self.auto_backup = boot_to_app, auto_backup
 
     @property
     def hardened(self):
         return self.kind == 'hardened'
 
     def __repr__(self):
+        settings = ''.join(f',{k}=False' for k in ('boot_to_app', 'auto_backup') if not getattr(self, k))
         if not self.hardened:
-            return 'stock'
+            return f'stock({settings[1:]})' if settings else 'stock'
         return f'hardened(gate={self.gate},record={self.record},unknown={self.unknown},slots={self.slots}' + (
-            ',barrier)' if self.barrier else ')')
+            ',barrier' if self.barrier else '') + settings + ')'
 
 
 STOCK = Design()
@@ -668,7 +678,7 @@ def stock_delete(ctx, label, choice='backup'):
     num = ctx.st.nvs_get(('l_apps', 'n_' + label))
     entries = ctx.stock_index() if num else None
     ent = next((x for x in entries or () if x['appNum'] == num), None)
-    if num and ent and ent['data']:                          # the prompt needs NVS + index (:437-454)
+    if ctx.d.auto_backup and num and ent and ent['data']:   # the prompt needs autoBackup, NVS, index (:437-454)
         if choice == 'cancel':
             return 'cancelled'
         if choice == 'backup':
@@ -708,7 +718,8 @@ def stock_install(ctx, app, choice='restore'):
     entries = ctx.stock_index()
     prev = next((x for x in entries or () if x['appNum'] == num), None)
     restorable = [d for d in (prev or {}).get('data', []) if d['filepath'] and ctx.sd_read(d['filepath']) is not None]
-    restore = bool(restorable) and choice == 'restore'      # "Previous backup found. Restore?" (:669-691)
+    # "Previous backup found. Restore?" only with autoBackup; without it, restore unasked (:669-691).
+    restore = bool(restorable) and (choice == 'restore' or not ctx.d.auto_backup)
     if image is None:
         return 'no-image'
     yield from write_image(ctx, app, app_e, [image[i * UNIT:(i + 1) * UNIT] for i in range(len(image) // UNIT)])
@@ -1238,7 +1249,7 @@ def auto_launch(st, design):
     listed, reboot (a software reset) and let the keyboot boot otadata's choice
     (launcherBootCurrentApp, app_registry.cpp:297-302).  A hardened Launcher first refuses
     while an op is in flux or the selected app's data isn't its own."""
-    if not listed_apps(st):
+    if not design.boot_to_app or not listed_apps(st):
         return 'L'
     if design.hardened:
         ctx = Ctx(st, design)
