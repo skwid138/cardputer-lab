@@ -845,12 +845,36 @@ def disable_image(ctx, e):
         yield Op(f'disable-{e[0]}', [('prog', maddr(e[3]), b'\x00')])
 
 
+def image_matches(fl, e, app):
+    """`image_ok`: the slot's image, its magic taken as 0xE9, equals the package (SHA-256
+    against D, the digest the record pins; the model's packages are fixed, so D is
+    `package_bytes(app)`'s and needs no card)."""
+    img = b''.join(fl.read(maddr(e[3]) + i * SECTOR, UNIT) for i in range(3))
+    return hashlib.sha256(b'\xe9' + img[1:]).digest() == hashlib.sha256(package_bytes(app)).digest()
+
+
+def enabled_ok(fl, e, app):
+    """ENABLED: magic 0xE9, the whole image equal to the package, and the bootloader's own
+    check.  Never `byte 0 == 0xE9` alone: a torn erase of sector 0 can leave 0xE9 over garbage."""
+    return fl.read(maddr(e[3]), 1) == b'\xe9' and image_matches(fl, e, app) and valid_image(fl, e) == app
+
+
 def enable_image(ctx, e, app):
-    """Magic 0xFF -> 0xE9; a disabled (0x00) header is rewritten from the SD package first."""
-    h = ctx.head(e)
-    if h == 0xE9:
+    """Make slot `e` ENABLED for `app`; True only when `enabled_ok` holds afterwards.
+
+    Already ENABLED: nothing to write.  PENDING (magic 0xFF over the package's image): program
+    the magic.  Anything else (disabled, a cut header rewrite, 0xE9 over garbage): disable it
+    if it reads 0xE9, restore sector 0 from the verified SD package and check the image again,
+    then program the magic; read back, and disable again on a mismatch.  False leaves the slot
+    not enabled: no verified package on SD, or an image that differs beyond sector 0.
+    Found in review (2026-12-11): this returned True whenever byte 0 read 0xE9 and
+    programmed the magic over any 0xFF header, so a recovery after a cut header rewrite
+    reported the op done over a header the bootloader rejects."""
+    if enabled_ok(ctx.st.fl, e, app):
         return True
-    if h != 0xFF:
+    if not (ctx.head(e) == 0xFF and image_matches(ctx.st.fl, e, app)):
+        if ctx.head(e) == 0xE9:
+            yield from disable_image(ctx, e)                 # unknown: never left reading 0xE9
         try:
             pkg = ctx.sd_read(PKG[app]['path'])
         except SDAbsent:
@@ -858,8 +882,13 @@ def enable_image(ctx, e, app):
         if pkg != package_bytes(app):
             return False
         yield write_op(f'rewrite-head-{e[0]}', ctx.st.fl, maddr(e[3]), b'\xff' + pkg[1:UNIT])
+        if not image_matches(ctx.st.fl, e, app):
+            return False                                     # a full image rewrite is needed
     yield Op(f'enable-{e[0]}', [('prog', maddr(e[3]), b'\xe9')])
-    return True
+    if enabled_ok(ctx.st.fl, e, app):                        # read back
+        return True
+    yield from disable_image(ctx, e)
+    return False
 
 
 def h_write_data(ctx, e, blob, tag):
