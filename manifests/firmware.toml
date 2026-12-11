@@ -28,8 +28,8 @@
 # Metadata (size, digest, tag commit, license) checked against the GitHub API on 2026-12-02.
 # Storage behaviour: docs/ecosystem/firmware-compatibility.md, guest catalog (PR #35, 2026-12-01).
 # Classes: the same catalog, re-rated under owner policy A2 (2026-12-03).
-# Hardware records: rehearsal attempt 2 (2026-12-02), the disposable session's S1 (2026-12-06) and
-# Stage 8, the real migration (2026-12-10), all under #5.
+# Hardware records: rehearsal attempt 2 (2026-12-02, #5), the disposable session's S1 (2026-12-06,
+# #51) and Stage 8, the real migration (2026-12-10, #5).
 
 schema = 1
 
@@ -126,7 +126,7 @@ open_issues = [
   "a digit shortcut at the splash sometimes needs several presses (#81)",
   "its registry links MeshCore to spiffs, which is the guest's partition in this layout, so the MeshCore tile's Backup Data and Restore Last Data would act on the guest's data (source and a registry read; not exercised)",
 ]
-evidence = "Stage 8 of the migration (issue #5): owner-run approved steps; private read-only checkpoint reads verified with cardlab"
+evidence = "Stage 8 of the migration (issue #5): owner-run steps, each approved or accepted as recorded; agent-run read-only checkpoint reads verified with cardlab"
 
 # --- zbruceli MeshCore v0.5.0 (the resident) ------------------------------------------------------
 
@@ -210,11 +210,13 @@ scope = [
   "its app slot rewritten with the same image through the lab's slot-write gate: exactly the planned range changed",
 ]
 not_validated = [
-  "Bluetooth with the Cap removed (not tried with this asset in S1; the lab builds' phone link failed without the Cap)",
   "the real identity under Launcher (since Stage 8 the resident is the lab build, not this asset)",
 ]
-open_issues = ["pairing needed the phone's stale bond removed first"]
-evidence = "disposable session S1 (issue #5); private checkpoint reads verified with cardlab"
+open_issues = [
+  "pairing needed the phone's stale bond removed first",
+  "Bluetooth with the Cap removed, tried once in S1: the phone app didn't see the node (#80)",
+]
+evidence = "disposable session S1 (issue #51): radio and Bluetooth results owner-observed; agent-run read-only checkpoint reads verified with cardlab"
 
 # --- ESP32 Bit Pirate v1.8 (guest; daily-use library, selected for the SD card) ------------------
 
@@ -300,7 +302,7 @@ not_validated = [
   "the bus and peripheral tools (UART, I2C, SPI, 1-Wire, JTAG scan, logic analyser)",
   "every other function",
 ]
-evidence = "Stage 8 of the migration (issue #5): owner-run approved steps; private read-only checkpoint reads verified with cardlab"
+evidence = "Stage 8 of the migration (issue #5): owner-run steps, each approved or accepted as recorded; agent-run read-only checkpoint reads verified with cardlab"
 
 # --- Bruce 1.16.1 (guest; daily-use library, not selected for the SD card) ------------------------
 
