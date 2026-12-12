@@ -378,3 +378,29 @@ ls -l tests/fixtures/*.spiffs.bin
 ```
 
 The script refuses to run unless the downloaded file's SHA-256 matches the pinned value.
+
+## Fixed-slot lifecycle files ([#9](https://github.com/skwid138/cardputer-lab/issues/9))
+
+Read-only helpers for the Launcher fork's managed fixed-slot lifecycle (`skwid138/Launcher` `09a0674`). Mirrors of the
+fork's formats, not the fork's code; synthetic or sanitised files only.
+
+```sh
+uv run cardlab pkg manifest /path/to/firmware.bin --app-id fixture-a --version 0.1.0 --format fixture-lfs-1 --output /path/to/new/manifest.json
+uv run cardlab pkg check /path/to/manifest.json --image /path/to/firmware.bin --dir-name fixture-a
+uv run cardlab lcrec decode /path/to/lcrec-region.bin
+```
+
+- **`pkg manifest`** builds the package manifest for a guest whose state is only the managed data partition (`spiffs`,
+  LittleFS, `0x70000`): size and SHA-256 from the image, admission flags of an admitted guest. It refuses an image that
+  is not an ESP32-S3 image or does not fit the `0x3E0000` app slot, and any field `parseManifest` would refuse. `--output`
+  writes a new file and never overwrites.
+- **`pkg check`** applies the same rules to an existing manifest (unknown keys, the 1 KiB loader buffer, admission, the
+  data shape) and optionally its image.
+- **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
+  `RecordStore::load` does: `ok`, `blank`, `corrupt`, `ambiguous` or `foreign`, with each ring sector's state, the record
+  in force (operation, owner, marks) and each app's latest generation. **Fails closed**: an unknown version, a bad
+  length or hash, a bad field or trailing bytes make a copy invalid; only `ok` and `blank` exit 0. Note the fork's own
+  reading that a single bad sector 0 is a cut first write and reads `blank`. Vectors in `tests/vectors/lcrec/` come from
+  the fork's own encoder (`gen_vectors.cpp`, fork `09a0674`, `RecordStore` on its `FakeFlash`) and carry the fork's
+  `load()` verdict, which the decoder must reproduce. The layout fingerprint equals the one pinned in the fork's
+  `test_lifecycle.cpp`. Never point it at a real device read.

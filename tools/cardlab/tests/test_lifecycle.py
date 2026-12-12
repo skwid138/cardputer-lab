@@ -1,0 +1,356 @@
+"""Package manifests and the lcrec decoder.
+
+The record vectors in ``vectors/lcrec/vectors.json`` come from the Launcher fork's own encoder
+(``gen_vectors.cpp``, fork 09a0674): each carries the fork's own ``RecordStore::load`` verdict and
+decoded fields, which the decoder here must reproduce. Synthetic data only.
+"""
+
+import hashlib
+import json
+import struct
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cardlab import lifecycle
+from cardlab.cli import main
+
+VECTORS = json.loads((Path(__file__).parent / "vectors/lcrec/vectors.json").read_text())
+# kCardputerFingerprint in the fork's test/host/lifecycle/test_lifecycle.cpp at 09a0674
+FORK_FINGERPRINT = "8b467cf8dd9ced1ade37ef251c4eccdd02c1dae1848cc93689727994fb2e23fa"
+TRACKED_MANIFESTS = sorted(
+    (Path(__file__).parents[3] / "fixtures/synthetic-guests/manifests").glob("*/manifest.json")
+)
+
+
+def dump_of(vector: dict[str, Any]) -> bytes:
+    out = b""
+    for hexed in vector["sectors"]:
+        copy = bytes.fromhex(hexed) if hexed else b""
+        out += copy.ljust(lifecycle.SECTOR, b"\xff")
+    return out
+
+
+def reseal(copy: bytes) -> bytes:
+    """Recompute a copy's trailing SHA-256 after a deliberate edit (so only the edit is wrong)."""
+    payload = struct.unpack_from("<H", copy, 6)[0]
+    body = copy[: lifecycle.HEADER + payload]
+    return (body + hashlib.sha256(body).digest()).ljust(lifecycle.COPY_BYTES, b"\xff")
+
+
+def vector(name: str) -> dict[str, Any]:
+    return next(v for v in VECTORS["vectors"] if v["name"] == name)
+
+
+def run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, dict[str, Any] | None, str]:
+    code = main(list(args))
+    captured = capsys.readouterr()
+    return code, json.loads(captured.out) if captured.out else None, captured.err
+
+
+def test_the_fingerprint_matches_the_forks_pinned_value() -> None:
+    assert lifecycle.cardputer_adv_fingerprint().hex() == FORK_FINGERPRINT
+    assert VECTORS["layout_fingerprint"] == FORK_FINGERPRINT
+
+
+@pytest.mark.parametrize("v", VECTORS["vectors"], ids=lambda v: v["name"])
+def test_the_decoder_reaches_the_forks_verdict(v: dict[str, Any]) -> None:
+    got = lifecycle.decode_region(dump_of(v), VECTORS["ring_sectors"])
+    assert got["status"] == v["fork_load"]
+    if v["fork_load"] != "ok":
+        assert "record" not in got
+        return
+    want, rec = v["fork_record"], got["record"]
+    assert rec["seq"] == want["seq"]
+    assert rec["next_gen"] == want["next_gen"]
+    assert rec["slot"]["app"] == want["slot_app"]
+    assert rec["data"]["owner"] == want["data_owner"]
+    assert lifecycle._PHASE.index(rec["op"]["phase"]) == want["phase"]
+    assert lifecycle._CHOICE.index(rec["op"]["choice"]) == want["choice"]
+    assert rec["op"]["target"] == want["target"]
+    assert rec["op"]["restore"]["gen"] == want["restore_gen"]
+    assert rec["marks"] == want["marks"]
+
+
+def test_the_wrapped_ring_names_the_newest_copy_and_each_apps_latest_generation() -> None:
+    got = lifecycle.decode_region(dump_of(vector("wrapped_ring_pending_restore")))
+    assert got["active_sector"] == 2  # 11 writes round-robin over 8 sectors: sector (11 - 1) % 8
+    assert [e["state"] for e in got["entries"]].count("valid") == 8
+    assert got["latest_generation_per_app"] == {"alpha": 3, "bravo": 5}
+    assert got["record"]["op"]["phase"] == "writing"
+    assert got["record"]["op"]["choice"] == "restore"
+
+
+def test_a_copy_with_an_unknown_version_is_never_decoded_even_with_a_good_hash() -> None:
+    dump = bytearray(dump_of(vector("one_record")))
+    copy = bytearray(dump[: lifecycle.COPY_BYTES])
+    struct.pack_into("<H", copy, 4, 2)
+    dump[: lifecycle.COPY_BYTES] = reseal(bytes(copy))
+    got = lifecycle.decode_region(bytes(dump))
+    assert got["entries"][0]["state"] == "invalid"
+    assert "unsupported record version 2" in got["entries"][0]["reason"]
+    assert got["status"] == "blank"  # the fork's reading of a lone bad sector 0 (a cut first write)
+    # ...but with another record present it is a corrupt region, never a silent pick.
+    other = bytearray(dump_of(vector("one_record")))
+    dump[lifecycle.SECTOR * 3 : lifecycle.SECTOR * 3 + lifecycle.COPY_BYTES] = other[
+        : lifecycle.COPY_BYTES
+    ]
+    dump[lifecycle.SECTOR * 3 + 4 : lifecycle.SECTOR * 3 + 6] = b"\x02\x00"
+    assert lifecycle.decode_region(bytes(dump))["status"] == "corrupt"
+
+
+# Offsets in a copy: seq at 8, fingerprint at 12, next_gen at 44, slot state at 48, slot app at 49.
+@pytest.mark.parametrize(
+    ("what", "offset", "value"),
+    [
+        ("slot state out of range", 48, 7),
+        ("app id with a capital", 50, ord("A")),
+        ("bytes after the text terminator", 60, 1),
+    ],
+)
+def test_a_resealed_copy_with_a_bad_field_is_invalid(what: str, offset: int, value: int) -> None:
+    dump = bytearray(dump_of(vector("one_record")))
+    copy = bytearray(dump[: lifecycle.COPY_BYTES])
+    copy[offset] = value
+    dump[: lifecycle.COPY_BYTES] = reseal(bytes(copy))
+    # a second written sector keeps the first-write-cut rule from reading this as blank
+    dump[lifecycle.SECTOR : lifecycle.SECTOR + lifecycle.COPY_BYTES] = (
+        b"\x00" * lifecycle.COPY_BYTES
+    )
+    got = lifecycle.decode_region(bytes(dump))
+    assert got["entries"][0]["state"] == "invalid", what
+    assert got["status"] == "corrupt"
+
+
+def test_a_resealed_copy_with_a_longer_payload_than_the_fields_is_invalid() -> None:
+    dump = bytearray(dump_of(vector("one_record")))
+    copy = bytearray(dump[: lifecycle.COPY_BYTES])
+    payload = struct.unpack_from("<H", copy, 6)[0]
+    longer = bytearray(copy[: lifecycle.HEADER + payload]) + b"\x00"  # one byte past the last field
+    struct.pack_into("<H", longer, 6, payload + 1)
+    dump[: lifecycle.COPY_BYTES] = (bytes(longer) + hashlib.sha256(longer).digest()).ljust(
+        lifecycle.COPY_BYTES, b"\xff"
+    )
+    dump[lifecycle.SECTOR : lifecycle.SECTOR + lifecycle.COPY_BYTES] = (
+        b"\x00" * lifecycle.COPY_BYTES
+    )
+    got = lifecycle.decode_region(bytes(dump))
+    assert got["entries"][0]["state"] == "invalid"
+    assert "trailing" in got["entries"][0]["reason"]
+
+
+def test_a_short_dump_is_refused_and_extra_bytes_are_ignored() -> None:
+    with pytest.raises(ValueError, match="at least 8 sectors"):
+        lifecycle.decode_region(b"\xff" * (7 * lifecycle.SECTOR))
+    full = dump_of(vector("one_record")) + b"\xff" * 0x8000  # a whole 64 KiB lcrec partition
+    assert lifecycle.decode_region(full)["status"] == "ok"
+
+
+def test_the_decoder_never_reports_ok_without_a_valid_unambiguous_copy() -> None:
+    for v in VECTORS["vectors"]:
+        got = lifecycle.decode_region(dump_of(v))
+        if got["status"] == "ok":
+            assert sum(e["state"] == "valid" for e in got["entries"]) >= 1
+            assert "active_sector" in got
+        else:
+            assert "latest_generation_per_app" not in got
+
+
+def test_cli_lcrec_decode_reports_json_version_1_and_the_exit_code(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = tmp_path / "good.bin"
+    good.write_bytes(dump_of(vector("one_record")))
+    code, report, _ = run(capsys, "lcrec", "decode", str(good))
+    assert code == 0
+    assert report
+    assert report["version"] == 1
+    assert report["status"] == "ok"
+    bad = tmp_path / "ambiguous.bin"
+    bad.write_bytes(dump_of(vector("ambiguous_same_seq")))
+    code, report, err = run(capsys, "lcrec", "decode", str(bad))
+    assert code == 1
+    assert report
+    assert report["passed"] is False
+    assert report["status"] == "ambiguous"
+    assert "FAILED" in err
+    blank = tmp_path / "blank.bin"
+    blank.write_bytes(dump_of(vector("blank")))
+    assert run(capsys, "lcrec", "decode", str(blank))[0] == 0
+    short = tmp_path / "short.bin"
+    short.write_bytes(b"\xff" * 100)
+    assert run(capsys, "lcrec", "decode", str(short))[0] == 2
+    assert run(capsys, "lcrec", "decode", str(tmp_path / "missing.bin"))[0] == 2
+
+
+def image_bytes(size: int = 5000, chip: int = 9) -> bytes:
+    return bytes([0xE9, 3, 2, 0x20]) + b"\0" * 8 + struct.pack("<H", chip) + b"\0" * (size - 14)
+
+
+def test_generated_manifest_passes_the_forks_parse_rules_and_matches_the_image(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = tmp_path / "firmware.bin"
+    image.write_bytes(image_bytes())
+    out = tmp_path / "manifest.json"
+    args = [
+        "pkg",
+        "manifest",
+        str(image),
+        "--app-id",
+        "fixture-a",
+        "--version",
+        "0.1.0",
+        "--format",
+        "fixture-lfs-1",
+    ]
+    code, report, _ = run(capsys, *args, "--output", str(out))
+    assert code == 0
+    assert report
+    assert report["version"] == 1
+    doc = json.loads(out.read_text())
+    assert doc == report["manifest"]
+    assert doc["image"] == {
+        "file": "fixture-a-0.1.0.bin",
+        "size": 5000,
+        "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+    }
+    assert doc["data"] == {
+        "label": "spiffs",
+        "subtype": 130,
+        "size": 0x70000,
+        "fs": "littlefs",
+        "format": "fixture-lfs-1",
+    }
+    assert doc["admission"] == {
+        "fs_only": True,
+        "nvs_state": False,
+        "raw_flash": False,
+        "self_update": False,
+    }
+    assert lifecycle.manifest_problems(out.read_text(), "fixture-a") == []
+    code, report, _ = run(
+        capsys, "pkg", "check", str(out), "--image", str(image), "--dir-name", "fixture-a"
+    )
+    assert code == 0
+    assert report
+    assert report["admitted"] is True
+    # never overwrites
+    assert run(capsys, *args, "--output", str(out))[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("override", "expect"),
+    [
+        (["--app-id", "Fixture-A"], "app_id invalid"),
+        (["--app-id", "a" * 49], "app_id invalid"),
+        (["--format", "bad format"], "data.format invalid"),
+        (["--name", "n" * 33], "name must be"),
+        (["--image-file", "../x.bin"], "image.file invalid"),
+        (["--image-file", "x.img"], "image.file invalid"),
+    ],
+)
+def test_generator_refuses_what_launcher_would(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], override: list[str], expect: str
+) -> None:
+    image = tmp_path / "firmware.bin"
+    image.write_bytes(image_bytes())
+    base = {"--app-id": "fixture-a", "--version": "1", "--format": "fixture-lfs-1"}
+    for key, value in zip(override[::2], override[1::2], strict=True):
+        base[key] = value
+    argv = ["pkg", "manifest", str(image)] + [x for kv in base.items() for x in kv]
+    code, report, _ = run(capsys, *argv)
+    assert code == 1
+    assert report
+    assert any(expect in p for p in report["problems"])
+
+
+def test_generator_refuses_a_wrong_chip_and_an_image_that_does_not_fit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, blob, needle in (
+        ("c3.bin", image_bytes(chip=5), "another chip"),
+        ("text.bin", b"hello world, not an image at all", "magic"),
+        ("big.bin", image_bytes(lifecycle.APP_SLOT_SIZE + 1), "exceeds the managed app slot"),
+    ):
+        path = tmp_path / name
+        path.write_bytes(blob)
+        code, report, _ = run(
+            capsys,
+            "pkg",
+            "manifest",
+            str(path),
+            "--app-id",
+            "x1",
+            "--version",
+            "1",
+            "--format",
+            "f1",
+        )
+        assert code == 1, name
+        assert report
+        assert any(needle in p for p in report["problems"]), name
+
+
+def test_check_catches_what_the_loader_refuses(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = image_bytes()
+    good = lifecycle.build_manifest(
+        "fixture-a", "Fixture A", "1", "fixture-a.bin", image, "fixture-lfs-1"
+    )
+
+    def check(doc: Any, *extra: str) -> tuple[int, dict[str, Any]]:
+        path = tmp_path / "manifest.json"
+        path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
+        code, report, _ = run(capsys, "pkg", "check", str(path), *extra)
+        assert report
+        return code, report
+
+    assert check(good)[0] == 0
+    unknown = {**good, "extra": 1}
+    assert check(unknown)[0] == 1
+    assert check({**good, "schema": 2})[0] == 1
+    assert check({k: v for k, v in good.items() if k != "admission"})[0] == 1
+    for flag in ("nvs_state", "raw_flash", "self_update"):  # parses, but the guest is not admitted
+        code, report = check({**good, "admission": {**good["admission"], flag: True}})
+        assert code == 1
+        assert report["admitted"] is False
+    code, report = check({**good, "admission": {**good["admission"], "fs_only": False}})
+    assert code == 1
+    wrong_shape = {**good, "data": {**good["data"], "size": 0x20000}}
+    assert check(wrong_shape)[0] == 1
+    assert (
+        check({**good, "admission": {**good["admission"], "fs_only": 1}})[0] == 1
+    )  # not a JSON boolean
+    assert check("not json")[0] == 1
+    assert (
+        check(json.dumps(good).replace("fixture-lfs-1", "x" * 1100))[0] == 1
+    )  # over the loader's buffer
+    assert check(good, "--dir-name", "fixture-b")[0] == 1
+    other = tmp_path / "other.bin"
+    other.write_bytes(image_bytes() + b"\0")
+    assert check(good, "--image", str(other))[0] == 1
+    assert run(capsys, "pkg", "check", str(tmp_path / "missing.json"))[0] == 2
+
+
+@pytest.mark.skipif(not TRACKED_MANIFESTS, reason="no tracked fixture manifests")
+@pytest.mark.parametrize("path", TRACKED_MANIFESTS, ids=lambda p: p.parent.name)
+def test_tracked_fixture_manifests_are_valid_admitted_and_fit_the_managed_slot(
+    path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, report, _ = run(capsys, "pkg", "check", str(path), "--dir-name", path.parent.name)
+    assert code == 0
+    assert report
+    assert report["admitted"] is True
+    doc = json.loads(path.read_text())
+    assert doc["image"]["size"] <= lifecycle.APP_SLOT_SIZE
+    assert doc["data"]["format"] == "fixture-lfs-1"
+
+
+def test_tracked_manifests_name_distinct_apps_and_images() -> None:
+    docs = [json.loads(p.read_text()) for p in TRACKED_MANIFESTS]
+    assert len(docs) == 2
+    assert len({d["app_id"] for d in docs}) == 2
+    assert len({d["image"]["sha256"] for d in docs}) == 2
