@@ -40,6 +40,10 @@ jobs:
       - name: firmware catalog inspector checks
         working-directory: .
         run: uv run --no-project --python 3.12 python -I -m unittest discover -s research/firmware-catalog/tests -v
+      # Synthetic guest fixtures (#9): host tests of the fixture core (ASan/UBSan) and its Python mirror.
+      - name: synthetic guest fixture host tests
+        working-directory: .
+        run: bash fixtures/synthetic-guests/test/host/run.sh
 
   recovery:
     name: recovery helpers (shellcheck, bats incl. zsh)
