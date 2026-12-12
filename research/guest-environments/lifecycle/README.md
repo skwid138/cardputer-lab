@@ -17,7 +17,7 @@ authorized the same day). The findings, the architecture comparison and the prop
 | `searches.py` | Deeper deterministic and seeded searches (about 40 s) → `results/searches.txt` |
 | `mutation_checks.py` | Targeted mutation checks of the model's guards (about a minute) → `results/mutation-checks.txt` |
 | `results/replay-post-stage8-public.json` | The replay's output from the public firmware images |
-| `../tests/test_lifecycle_replay.py`, `../tests/test_lifecycle_flows.py` | Deterministic regressions and the fast seeded subset (63 tests, about 3 s), run in CI by the existing research step |
+| `../tests/test_lifecycle_replay.py`, `../tests/test_lifecycle_flows.py` | Deterministic regressions and the fast seeded subset (66 tests, about 3 s), run in CI by the existing research step |
 
 ## Reproduce
 
@@ -33,6 +33,13 @@ python3 -I -B research/guest-environments/lifecycle/replay_post_stage8.py . MESH
 
 `searches.py` is deterministic (its random section uses `seed=7`); a re-run reproduced `results/searches.txt` byte
 for byte. The tests use synthetic images and states built in the test; no firmware binary is in Git.
+
+**2026-12-11, enable verification:** after the enable fix (`EnableVerification`, in the regression table below), both
+results files were regenerated with the commands above (CPython 3.12.15). `results/searches.txt` changed only in its
+model hash. Every count and finding is unchanged: the cut schedules come from uninterrupted traces, which the fix leaves
+as they were, and neither the oracle nor `finished()` inspects the image, so the false "done" was invisible to them (the
+bootloader fell back to the resident). A second run reproduced it byte for byte. `results/mutation-checks.txt` changed in its model hash and adds M18–M22 and the M21+M22
+double mutant; M11 and S5 now also fail the new tests.
 
 ## Provenance
 
@@ -140,17 +147,22 @@ Flaws the model found in the first safeguard draft, each now a regression:
 | `test_restoring_the_same_app_keeps_its_newer_live_data` | "Replace with the same app, restore" rolled the app's newer live data back | Keep the app's own live data |
 | `test_a_resumed_replace_never_swaps_in_an_older_generation` | A retry after the restored generation rotted silently used an older one | Pin the generation in the record |
 | `test_an_interrupted_keep_finishes_without_any_generation` | Liveness: recovery of an interrupted keep demanded a generation, leaving the guest disabled | Finish a keep without data writes |
+| `EnableVerification.*` (found in review, 2026-12-11) | The enable counted a header reading 0xE9 as enabled and programmed 0xE9 over any 0xFF header, so recovery after a cut header rewrite reported the op done over an image the bootloader rejects | "Enabled" = the whole image equals the package; otherwise restore sector 0 from the package first |
 
 ## Mutation checks
 
-`results/mutation-checks.txt`: **29 of 31 mutants killed** (including the M1+M2 double mutant).
+`results/mutation-checks.txt`: **33 of 37 mutants killed** (including the M1+M2 and M21+M22 double mutants).
 
 - **M1 (skip the read-back before the sidecar) — equivalent:** a generation is committed only when its file verifies
   against its sidecar at use (`gens()`), so a bad file is never used either way; with that check also removed (M1+M2) the
   tests fail.
 - **M3 (skip the verify after writing data) — equivalent under the modelled faults:** a write either completes or a cut
   ends the session; a non-crash program failure (a worn or failing cell) isn't modelled. The check stays in the contract.
-- Killed: every safeguard guard (M2, M4–M17), the modelled stock and boot behaviour the counterexamples rely on (S1–S7),
+- **M21, M22 (no image check after restoring sector 0; no read-back after the enable) — each equivalent, because the
+  other catches it:** under the modelled faults a magic programmed over a matching image always verifies, and an image
+  that differs beyond sector 0 is refused either before or after the magic; with both removed (M21+M22) the tests fail.
+  Both checks stay in the contract.
+- Killed: every safeguard guard (M2, M4–M20, M21+M22), the modelled stock and boot behaviour the counterexamples rely on (S1–S7),
   the `bootToApp` and `autoBackup` settings (S8, S9)
   and the replay's overlap, renumbering and `spiffs`-survival rules (R1–R3). The first run exposed three untested paths
   and an ESP-IDF slot-indexing gap in the boot model; all four are fixed and covered.
