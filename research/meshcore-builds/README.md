@@ -127,6 +127,10 @@ The deployed combination plus the three newer fork branches, as one lab build: [
 - **CI builds this recipe** (since 2026-12-12, [#82](https://github.com/skwid138/cardputer-lab/issues/82); [Build-only CI (C4)](#build-only-ci-c4)). The firmware job builds it with `--repo` on both runners, like the target, with the same flags and the same cache (the pins are identical). It fails if the build is not a deployment candidate or does not build `0.5.0-lab.2+253aacb5`.
   - **On macOS ARM64 the masked digest is enforced** (`5b06fca1…`), as for the target. The recipe has the target's prefix maps and toolchain, and the recorded value was built with a core path other than the target's recorded one. With that same core path, `combined-opt` reproduced the target's recorded masked digest (above). The exact digests are reported only.
   - **On Linux it is reported**, as for the target.
+  - **First CI builds** (PR [#93](https://github.com/skwid138/cardputer-lab/pull/93), 2026-12-12, cache restored): both deployment candidates of `0.5.0-lab.2+253aacb5` from source tar `a49fcfea…`.
+    - macOS ARM64: 1,424,176 B (= recorded), masked digest `5b06fca1…`, a **match** with a third core path;
+    - Linux X64: 1,424,016 B, masked `298b1189…` (reported).
+    - The target still matched `abf10341…` on macOS in the same run.
   - The suite job also covers it: its bats suite reconstructs every recipe, checks each tar against the recorded one, and runs the composition check and its mutants.
 - **Provenance:** 2026-12-11, macOS 26.7.3 arm64, git 2.56.1, jq 1.8.2. The recipe has the same pins and flags as `combined-opt`. cardlab ran on Python 3.12.15, and `mc-test-build.sh` was unchanged from `main`.
 
