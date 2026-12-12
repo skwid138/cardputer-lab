@@ -1,0 +1,82 @@
+{
+  "format": "cardputer-lab/meshcore-build-recipe/1",
+  "name": "combined-opt-2",
+  "version_base": "0.5.0-lab.2",
+  "source": {
+    "base": {
+      "repository": "https://github.com/zbruceli/meshcore_cardputer",
+      "commit": "a06ed3ac10977ea53f1c337c759d14ec924903c6",
+      "tree": "0bc61e2b2486c71865b2e61c1ec2d9a12c5d7463"
+    },
+    "patches": [
+      {
+        "name": "fork PR #1",
+        "repository": "https://github.com/skwid138/meshcore_cardputer",
+        "branch": "fix/no-silent-format",
+        "commit": "7f27c7dd99cced1817ca91468524b6307c3feef1",
+        "tree": "4348ccad06de847a589d91173178c238f08d6ed2"
+      },
+      {
+        "name": "fork PR #2",
+        "repository": "https://github.com/skwid138/meshcore_cardputer",
+        "branch": "feat/data-partition-by-label",
+        "commit": "010cfcb8f20a4160d4f90aefb828e8bc1daac752",
+        "tree": "3c28615ba1ca2a3e7d77e2e2582b48f91e02da9f"
+      },
+      {
+        "name": "fork PR #4 (stacked on fork PR #3)",
+        "repository": "https://github.com/skwid138/meshcore_cardputer",
+        "branch": "feat/offline-radio-unavailable",
+        "commit": "64c8db50bd9fd7af2285c8bb620685876a912736",
+        "tree": "1171014042225de91211487a0c264eaead4e03c0"
+      },
+      {
+        "name": "fork PR #5",
+        "repository": "https://github.com/skwid138/meshcore_cardputer",
+        "branch": "feat/log-app-composed-sends",
+        "commit": "5a1a380c23e4dd3c9f33aba59d28e322c1a6d97a",
+        "tree": "d698a4a863959dfc9834f9a814a5ccfea8ca1a90"
+      },
+      {
+        "name": "fork PR #6",
+        "repository": "https://github.com/skwid138/meshcore_cardputer",
+        "branch": "feat/utf8-display-transliteration",
+        "commit": "aa8632139aba4e0e0073663509d132e58f364bbe",
+        "tree": "6baedf09f12f7ec513f077518f6a7834d16d53a0"
+      }
+    ],
+    "conflicts_resolved": [
+      "README.md",
+      "src/chat_client.h",
+      "src/main.cpp",
+      "test/host/run.sh"
+    ],
+    "tree": "d7a66a6599ffd196d2052d8e9fc6d9580a2508f4"
+  },
+  "build": {
+    "env": "cardputer_adv_lora1262",
+    "source_date_epoch": "1797026084",
+    "flags": [
+      "-D DATA_PARTITION='\"mcdata\"'",
+      "-D DATA_PARTITION_STRICT=1",
+      "-ffile-prefix-map=@FW@=arduino-esp32",
+      "-ffile-prefix-map=@TREE@=.",
+      "-fno-exceptions"
+    ]
+  },
+  "pins": {
+    "platformio_core": "6.2.0.post1",
+    "platform": {
+      "name": "espressif32",
+      "version": "6.11.0"
+    },
+    "packages": {
+      "framework-arduinoespressif32": "3.20017.241212+sha.dcc1105b",
+      "tool-esptoolpy": "1.40501.0",
+      "tool-scons": "4.41101.0",
+      "toolchain-riscv32-esp": "8.4.0+2021r2-patch5",
+      "toolchain-xtensa-esp32s3": "8.4.0+2021r2-patch5"
+    },
+    "libdeps_sha256": "2137862d0f16759cdcd9daa900113f0d02a44d900af0e97c4d240a51b79b4f7b"
+  }
+}
