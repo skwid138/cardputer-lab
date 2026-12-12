@@ -183,7 +183,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.scope.outputs.os) }}
     env:
-      RECIPES: combined-opt combined
+      # Every published recipe (checked below). The first one's source seeds the library cache.
+      RECIPES: combined-opt combined-opt-2 combined
       # PlatformIO Core is pioarduino 6.2.0.post1. This PyPI wheel has the same RECORD as the
       # lab cache's installation; it is checked by SHA-256 before it is installed.
       PIOARDUINO_WHEEL: pioarduino-6.2.0.post1-py3-none-any.whl
@@ -205,11 +206,12 @@ jobs:
         melopero/Melopero RV3028@1.2.0
         electroniccats/CayenneLPP@1.6.1
         densaugeo/base64@1.4.0
-      # The recorded candidates (README, "Hardware candidates"), built on the owner's Mac.
-      # The fallback has no prefix map, so its digests depend on the build and core paths.
-      # masked: the target's firmware.bin without the 65 bytes the PlatformIO core path changes
-      # (see the compare step); enforced on masked_host, whose toolchain package is the recorded
-      # build's. Other hosts' toolchain packages embed other build paths (README, C4).
+      # The recorded builds (README, "Hardware candidates" and "Integration candidate"), built on
+      # the owner's Mac. The fallback has no prefix map, so its digests depend on the build and core
+      # paths. masked: firmware.bin without the 65 bytes the PlatformIO core path changes (see the
+      # compare step), for the recipes built with the prefix maps; enforced on masked_host, whose
+      # toolchain package is the recorded build's. Other hosts' toolchain packages embed other build
+      # paths (README, C4). source_tar: the --integrate tar of the recipe's tree.
       RECORDED: |
         {"combined-opt": {"role": "target", "firmware_version": "0.5.0-lab.1+8f9fc03b",
           "bytes": 1417376,
@@ -217,13 +219,22 @@ jobs:
           "elf": "2256ae571a4ee6fb7d5da796bfafa6e076ced755787f78a2026b41cf8cb3f97d",
           "masked": "abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6",
           "masked_host": "macOS-ARM64",
+          "source_tar": "31c5de0bb83004cb830fad995f402091e651b72bba947c923dddce3a41c9e4e3",
+          "path_dependent": false},
+         "combined-opt-2": {"role": "integration candidate", "firmware_version": "0.5.0-lab.2+253aacb5",
+          "bytes": 1424176,
+          "bin": "44939498be88472a543903cf4923fe140ffdad202cea6f2cda20afa3a0494cc1",
+          "elf": "94f006cdb052751197751fb835294a4775efa994b4efa06c005d877ea23b5488",
+          "masked": "5b06fca18374db2659665980f4b57fa716c084b571dee1d5a732a48644f3a004",
+          "masked_host": "macOS-ARM64",
+          "source_tar": "a49fcfeab387916ecca715152a9c85aa758643a4db3a22ff7ed3490dc6ca7831",
           "path_dependent": false},
          "combined": {"role": "fallback", "firmware_version": "0.5.0-lab.1+12750f77",
           "bytes": 1504832,
           "bin": "2208722eea7b206829c1ff6004d2431991f4a97b88e50e7617fb9290c9666608",
           "elf": "17dffedea3c9a99c5d2347bb19a279bcc1d0bf738047a6715deb200335113230",
+          "source_tar": "31c5de0bb83004cb830fad995f402091e651b72bba947c923dddce3a41c9e4e3",
           "path_dependent": true}}
-      RECORDED_SOURCE_TAR_SHA256: 31c5de0bb83004cb830fad995f402091e651b72bba947c923dddce3a41c9e4e3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -239,6 +250,26 @@ jobs:
           jq --version
           echo "W=$RUNNER_TEMP/mc" >>"$GITHUB_ENV"
           echo "LAB_CACHE=$RUNNER_TEMP/lab-cache" >>"$GITHUB_ENV"
+
+      - name: Every published recipe is built and recorded
+        run: |
+          # A recipe added to recipes/ must be built here and have a recorded build to compare with.
+          missing=0
+          for f in research/meshcore-builds/recipes/*.json; do
+            r=$(basename "$f" .json)
+            case " $RECIPES " in
+              *" $r "*) ;;
+              *)
+                echo "::error::recipe $r is not in RECIPES"
+                missing=1
+                ;;
+            esac
+            if [ "$(jq -r --arg r "$r" '.[$r].firmware_version' <<<"$RECORDED")" = null ]; then
+              echo "::error::recipe $r has no recorded build in RECORDED"
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - name: Fetch the pinned commits from the public repositories
         run: |
@@ -451,8 +482,8 @@ jobs:
               echo "::error::$r is not a deployment candidate"
               fail=1
             fi
-            if [ "$tar" != "$RECORDED_SOURCE_TAR_SHA256" ]; then
-              echo "::warning::$r: the reconstructed source tar is $tar, not the recorded $RECORDED_SOURCE_TAR_SHA256"
+            if [ "$tar" != "$(rec "$r" source_tar)" ]; then
+              echo "::warning::$r: the reconstructed source tar is $tar, not the recorded $(rec "$r" source_tar)"
             fi
             size_note="$bytes"
             if [ "$bytes" != "$(rec "$r" bytes)" ]; then size_note="$bytes (recorded $(rec "$r" bytes))"; fi
@@ -486,7 +517,7 @@ jobs:
           done
           {
             echo
-            echo "Masked SHA-256: firmware.bin without its embedded ELF SHA-256 (0xb0, 32 B), the checksum byte and the appended image SHA-256, the bytes a different PlatformIO core path changes. The target's must match on $(rec combined-opt masked_host); elsewhere it is reported."
-            echo "Recorded source tar: \`$RECORDED_SOURCE_TAR_SHA256\`."
+            echo "Masked SHA-256: firmware.bin without its embedded ELF SHA-256 (0xb0, 32 B), the checksum byte and the appended image SHA-256, the bytes a different PlatformIO core path changes. It must match for every recipe with a recorded masked digest on that recipe's recorded host ($(rec combined-opt masked_host)); elsewhere it is reported."
+            for r in $RECIPES; do echo "Recorded source tar of \`$r\`: \`$(rec "$r" source_tar)\`."; done
           } >>"$GITHUB_STEP_SUMMARY"
           exit "$fail"

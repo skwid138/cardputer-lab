@@ -11,7 +11,7 @@ The MeshCore builds for the disposable hardware session: the stock control, the 
   - **C1:** lightweight recipe-based integration builds from clean upstream mirrors, ordered independent contribution patches, pinned inputs and verified source trees.
   - **C2:** local builds; the artifacts are retained privately (git-ignored). No binary is in Git. Durable snapshots or tracked conflict resolutions only where work would otherwise be unreproducible.
   - **C3:** deterministic lab versions, `0.5.0-lab.1+<short recipe digest>`. Interoperability-sensitive protocol identifiers are preserved; provenance records the full recipe digest.
-- **Not a release.** C4–C10 were approved on 2026-12-03. C4 is centralized build-only CI in cardputer-lab on Linux and macOS runners, using the shared recipes, with no workflows on upstream-facing branches. It is implemented: [Build-only CI (C4)](#build-only-ci-c4) runs this suite and builds both recipes from public pinned inputs. None of C4–C10 is a prerequisite for these builds.
+- **Not a release.** C4–C10 were approved on 2026-12-03. C4 is centralized build-only CI in cardputer-lab on Linux and macOS runners, using the shared recipes, with no workflows on upstream-facing branches. It is implemented: [Build-only CI (C4)](#build-only-ci-c4) runs this suite and builds every recipe from public pinned inputs. None of C4–C10 is a prerequisite for these builds.
 
 ## Hardware candidates: versioned recipe builds (built 2026-12-03)
 
@@ -124,11 +124,10 @@ The deployed combination plus the three newer fork branches, as one lab build: [
   - **The splash cannot tell the versions apart [I].** As for the target, it is expected to show only `MeshCore Cardputer v0.5.0-lab`, the same for `lab.1` and `lab.2`; use Settings or the serial line.
   - **The serial boot line changes** with PR #4 to `MeshCore Cardputer v<version>, boot ok at <ms> ms, free heap …`. Its `… v<version>, boot ok` prefix still matches what is described above for the target.
 - **Interoperability-sensitive identifiers:** unchanged. No patch touches `platformio.ini` or the MeshCore pin, and the image still reports `cardputer-v0.5.0`. The branches do change what the app sees (for example, the refusal reply without a radio); their pull requests describe it.
-- **CI builds no firmware from this recipe.** The `meshcore-builds` firmware job builds `combined-opt` and `combined` only. The suite job does cover it [V, locally]:
-  - it fetches every recipe's commits;
-  - its bats suite reconstructs every recipe and checks each tar against the recorded one;
-  - it runs the composition check and its mutants;
-  - it checks this recipe's version and digest.
+- **CI builds this recipe** (since 2026-12-12, [#82](https://github.com/skwid138/cardputer-lab/issues/82); [Build-only CI (C4)](#build-only-ci-c4)). The firmware job builds it with `--repo` on both runners, like the target, with the same flags and the same cache (the pins are identical). It fails if the build is not a deployment candidate or does not build `0.5.0-lab.2+253aacb5`.
+  - **On macOS ARM64 the masked digest is enforced** (`5b06fca1…`), as for the target. The recipe has the target's prefix maps and toolchain, and the recorded value was built with a core path other than the target's recorded one. With that same core path, `combined-opt` reproduced the target's recorded masked digest (above). The exact digests are reported only.
+  - **On Linux it is reported**, as for the target.
+  - The suite job also covers it: its bats suite reconstructs every recipe, checks each tar against the recorded one, and runs the composition check and its mutants.
 - **Provenance:** 2026-12-11, macOS 26.7.3 arm64, git 2.56.1, jq 1.8.2. The recipe has the same pins and flags as `combined-opt`. cardlab ran on Python 3.12.15, and `mc-test-build.sh` was unchanged from `main`.
 
 ## Recipe format
@@ -418,8 +417,8 @@ The [`meshcore-builds`](../../.github/workflows/meshcore-builds.yml) workflow ru
 - **Triggers:** manual dispatch, plus pull requests and pushes to `main` that change this folder, `tools/cardlab/src`, `manifests/firmware.toml` or the workflow.
 - **Build tooling** (ubuntu-latest and macos-latest): shellcheck (`-S warning`), shfmt (`-i 2 -ci`, bats dialect for the suite) and `bats research/meshcore-builds/tests`.
   - Before bats, the job fetches every recipe's base and patch commits by id from the public repositories, as the firmware job does.
-  - bats runs with `MC_FORK_REPO` set and `REQUIRE_MC_FORK_REPO=1`, so the reconstruction and app-link tests never skip there. This covers recipes the firmware job does not build, such as `combined-opt-2`.
-- **Firmware builds:** always on ubuntu-latest. On macos-latest only on manual dispatch, when this folder or the workflow changes, or on a push of several commits, which the scope check does not diff. Only those files can change the firmware bytes; cardlab and the manifest decide only the checks. Each run:
+  - bats runs with `MC_FORK_REPO` set and `REQUIRE_MC_FORK_REPO=1`, so the reconstruction and app-link tests never skip there.
+- **Firmware builds:** always on ubuntu-latest. On macos-latest only on manual dispatch, when this folder or the workflow changes, or on a push of several commits, which the scope check does not diff. Only those files can change the firmware bytes; cardlab and the manifest decide only the checks. Each run builds every recipe in [`recipes/`](recipes/) (`combined-opt`, `combined-opt-2`, `combined`); a recipe that is not built or has no recorded build fails the job. Each run:
   1. fetches the recipes' base and patch commits by id from the public repositories into a scratch bare repository;
   2. runs `--describe --repo` and `--integrate` for each recipe;
   3. builds a fresh `LAB_CACHE` from public sources, cached under a key derived from the recipes' `pins`:
@@ -428,9 +427,9 @@ The [`meshcore-builds`](../../.github/workflows/meshcore-builds.yml) workflow ru
      - the seeded libraries at the versions under Provenance. Every library's content equals the lab seed's [V, first CI runs]. Two PlatformIO records are rewritten to the lab seed's form: MeshCore's `.piopm` moves out of `.git`, which is dropped, and the registry `id` in each library's `.piopm` is set to null;
      - the manifest digest must then equal `pins.libdeps_sha256`, and the build checks it again;
   4. builds each recipe with `--repo`, so every check in "Checks on a recipe build" runs and each build must be a deployment candidate;
-  5. compares each `firmware.bin` with the recorded candidate. The job summary gets each version, size, slot headroom, erase range and digest.
-- **Masked digest:** the SHA-256 of `firmware.bin` without the 65 bytes the core path changes. Those are the embedded ELF SHA-256 at 0xb0 (zeroed), the checksum byte (zeroed) and the appended image SHA-256 (dropped). For the recorded target it is `abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6`. That value comes from a local rebuild of the target from the public commits, which reproduced `e9763c66…` byte for byte. The masked check is drift detection only: deployment writes the exact retained artifact that passed hardware acceptance, never a CI build.
-- **Failure policy:** a job fails when a check or build fails, when a recipe no longer builds its recorded version, or when a build is not a deployment candidate. It also fails when the target's masked digest differs on macOS ARM64. Exact digests are reported, not enforced:
+  5. compares each `firmware.bin` with the recorded build. The job summary gets each version, size, slot headroom, erase range and digest, and each recipe's recorded source tar.
+- **Masked digest:** the SHA-256 of `firmware.bin` without the 65 bytes the core path changes. Those are the embedded ELF SHA-256 at 0xb0 (zeroed), the checksum byte (zeroed) and the appended image SHA-256 (dropped). For the recorded target it is `abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6`; for the integration candidate `combined-opt-2`, `5b06fca1…` ([above](#integration-candidate-82-79-80-built-2026-12-11)). The target's value comes from a local rebuild of the target from the public commits, which reproduced `e9763c66…` byte for byte. The masked check is drift detection only: deployment writes the exact retained artifact that passed hardware acceptance, never a CI build.
+- **Failure policy:** a job fails when a check or build fails, when a recipe no longer builds its recorded version, or when a build is not a deployment candidate. It also fails when the masked digest of the target or the integration candidate differs on macOS ARM64. Exact digests are reported, not enforced:
   - **Exact digests can't match on a runner.** A runner's core path is not the recorded build's, and the core path changes the embedded ELF hash [V, above].
   - **The masked digest is enforced on macOS ARM64.** There the toolchain package is the recorded build's, so a mismatch means the public pinned inputs no longer reproduce the candidate's code and data. Possible causes are a package changed under its pinned version (pins are by version only), a script change or a changed runner toolchain.
   - **On Linux it is reported.** The Linux toolchain package embeds other build paths (above), so its image differs as expected. Those differences are not regressions.
