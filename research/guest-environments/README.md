@@ -29,7 +29,7 @@ These are the host-side models behind the guest-environment research for M5Launc
 | `tests/test_supplemental.py` | Rebuilds each supplemental track and replays its decisive counterexamples and costs (about 2 s), run in CI |
 | `results/` | Regenerated outputs and the explained design-D counterexamples ([`counterexamples.md`](results/counterexamples.md)) |
 | `lifecycle/` | [Lifecycle Stage 0](lifecycle/README.md) (2026-12-10/11, #9, #77): the post-Stage-8 placement replay, a byte-level model of stock Launcher 3.0.0's data flows and boot selection with a minimal safeguard set (reusing `harness/nor.py` and `harness/sdcard.py`), searches and mutation checks. Findings: [`docs/research/lifecycle-stage0.md`](../../docs/research/lifecycle-stage0.md) |
-| `tests/test_lifecycle_replay.py`, `tests/test_lifecycle_flows.py` | The lifecycle regressions and fast seeded subset (63 tests, about 3 s), run in CI |
+| `tests/test_lifecycle_replay.py`, `tests/test_lifecycle_flows.py` | The lifecycle regressions and fast seeded subset (66 tests, about 3 s), run in CI |
 
 ## Provenance
 

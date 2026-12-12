@@ -224,7 +224,10 @@ The contract the model supports for a minimum proof of concept. Each clause cite
 6. **Fail-closed boot after an incomplete install or restore.** Extending stock's deferred image header: write the
    incoming image with magic 0xFF (or keep the installed one disabled) until its data is verified and recorded as its own; then enable it (0xFF → 0xE9), then select
    it in otadata, then clear the op. Never rely on clearing otadata (it boots `ota_0`) or on Launcher's countdown alone
-   (soft resets bypass Launcher) [model: `BootGate`, M5, M11].
+   (soft resets bypass Launcher) [model: `BootGate`, M5, M11]. "Enabled" means the whole image equals the package
+   (magic 0xE9, SHA-256 equal to the recorded digest, the bootloader's own check), never "byte 0 reads 0xE9": otherwise
+   restore the header from the verified package and check again before programming the magic [model:
+   `EnableVerification`, M18–M20; added 2026-12-11].
 7. **Launcher at power-on.** With an op recorded: no auto-launch; offer resume, abort (only before any data was
    overwritten), an older verified generation, a deliberate fresh start, or leave the app disabled. Auto-launch only an
    app that owns its data [model: M10, M11, M13].

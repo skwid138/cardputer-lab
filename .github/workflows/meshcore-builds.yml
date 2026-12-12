@@ -2,7 +2,9 @@
 # research/meshcore-builds, on Linux and macOS runners, from the same recipes and script as the
 # local builds. Nothing runs on the upstream-facing firmware branches.
 #
-# - suite: the build tooling's own checks (shellcheck, shfmt, bats) on both runners.
+# - suite: the build tooling's own checks (shellcheck, shfmt, bats) on both runners. bats also gets every
+#   recipe's pinned public commits, so it reconstructs each recipe's tree and source tar and checks the app-link
+#   composition (app-link-check.sh) on the trees that have it.
 # - firmware: fetches the recipes' pinned public commits, reconstructs the source (--integrate),
 #   installs the pinned PlatformIO toolchain, builds every recipe with --repo, and reports each
 #   firmware.bin digest against the recorded candidates (research/meshcore-builds/README.md).
@@ -93,6 +95,7 @@ jobs:
           shfmt --version
           jq --version
           git --version
+          c++ --version | head -1
           uv run --offline --no-project --python 3.12 python --version
           # --integrate and the suite's integration tests need git merge-tree with trees (2.45).
           IFS=. read -r major minor _ <<<"$(git --version | sed 's/^git version //')"
@@ -102,13 +105,34 @@ jobs:
           fi
       - name: shellcheck
         run: >-
-          shellcheck -S warning research/meshcore-builds/mc-test-build.sh
+          shellcheck -S warning research/meshcore-builds/mc-test-build.sh research/meshcore-builds/app-link-check.sh
           research/meshcore-builds/tests/*.bats research/meshcore-builds/tests/fixtures/pio
       - name: shfmt
         run: |
-          shfmt -i 2 -ci -d research/meshcore-builds/mc-test-build.sh research/meshcore-builds/tests/fixtures/pio
+          shfmt -i 2 -ci -d research/meshcore-builds/mc-test-build.sh research/meshcore-builds/app-link-check.sh \
+            research/meshcore-builds/tests/fixtures/pio
           shfmt -ln bats -i 2 -ci -d research/meshcore-builds/tests/*.bats
+      - name: Fetch every recipe's pinned commits from the public repositories
+        run: |
+          git init -q --bare "$RUNNER_TEMP/fork.git"
+          for r in research/meshcore-builds/recipes/*.json; do
+            jq -r '[.source.base] + .source.patches | .[] | "\(.repository) \(.commit)"' "$r"
+          done | LC_ALL=C sort -u | while read -r url commit; do
+            case "$url" in
+              https://github.com/*) ;;
+              *)
+                echo "::error::not a public GitHub repository: $url"
+                exit 1
+                ;;
+            esac
+            git -C "$RUNNER_TEMP/fork.git" fetch -q --no-tags "$url" "+$commit:refs/pinned/$commit"
+          done
       - name: bats
+        env:
+          # The recipe reconstruction and app-link tests run against these commits; required here, so they never
+          # skip in CI.
+          MC_FORK_REPO: ${{ runner.temp }}/fork.git
+          REQUIRE_MC_FORK_REPO: "1"
         run: bats research/meshcore-builds/tests
 
   scope:

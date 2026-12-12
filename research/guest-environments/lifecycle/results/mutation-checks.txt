@@ -1,5 +1,5 @@
 # Lifecycle mutation checks, 2026-12-11; tests run with CPython 3.12.15
-# research/guest-environments/lifecycle/launcher_flows.py SHA-256 745c3ce17a94ec46ccbdba3b72d94868f4e719c7f32dd8807bb36226412bfe6a
+# research/guest-environments/lifecycle/launcher_flows.py SHA-256 31e87026f77108b54e15472485109764a23bbe1b97f257c734b871d5fb3fb33f
 # research/guest-environments/lifecycle/replay_post_stage8.py SHA-256 7df1f2903d6010e8149137c6211556d70eb18330d830ad73b1d595b65df76f4e
 # A mutant is KILLED when at least one of the lifecycle tests fails; equivalent survivors: see lifecycle/README.md
 M1 capture read-back skipped: SURVIVED (0 failing: )
@@ -13,18 +13,24 @@ M7 no capture before overwrite: KILLED (14 failing: test_every_design_runs_the_m
 M8 same-app restore not turned into keep: KILLED (1 failing: test_an_interrupted_keep_finishes_without_any_generation)
 M9 restored generation not pinned: KILLED (1 failing: test_a_resumed_replace_never_swaps_in_an_older_generation)
 M10 launch without owner check: KILLED (1 failing: test_clearing_otadata_is_safe_only_where_a_resident_is_ota_0)
-M11 countdown ignores a pending op: KILLED (2 failing: test_clearing_otadata_is_safe_only_where_a_resident_is_ota_0, test_the_outgoing_guest_is_disabled_before_its_capture)
+M11 countdown ignores a pending op: KILLED (4 failing: test_clearing_otadata_is_safe_only_where_a_resident_is_ota_0, test_a_header_reading_0xe9_over_garbage_is_not_enabled, test_an_image_whose_body_differs_from_the_package_is_never_enabled, test_the_outgoing_guest_is_disabled_before_its_capture)
 M12 restore without owner-mismatch check: KILLED (1 failing: test_a_restore_never_targets_another_apps_partition)
 M13 keep recovery demands a generation: KILLED (1 failing: test_an_interrupted_keep_finishes_without_any_generation)
 M14 record not A/B (always sector 0): KILLED (1 failing: test_an_interrupted_keep_finishes_without_any_generation)
 M15 barrier does not pause: KILLED (2 failing: test_a_durability_barrier_closes_it_under_the_reboot_durability_assumption, test_random_schedules_with_sd_reverts_need_the_barrier)
 M16 restore verified generation not required (h_restore_own): KILLED (1 failing: test_a_restore_never_targets_another_apps_partition)
 M17 replace precheck: missing card not refused: KILLED (1 failing: test_no_sd_refuses_the_replace_before_any_write)
+M18 enable trusts byte 0 reading 0xE9: KILLED (1 failing: test_a_header_reading_0xe9_over_garbage_is_not_enabled)
+M19 enable programs the magic over any 0xFF header: KILLED (1 failing: test_a_cut_header_rewrite_is_never_enabled_over_what_it_left)
+M20 a header reading 0xE9 is not disabled before its rewrite: KILLED (1 failing: test_a_header_reading_0xe9_over_garbage_is_not_enabled)
+M21 no image check after restoring sector 0: SURVIVED (0 failing: )
+M21+M22 no image check after restoring sector 0 and no read-back: KILLED (1 failing: test_an_image_whose_body_differs_from_the_package_is_never_enabled)
+M22 no read-back after the enable: SURVIVED (0 failing: )
 S1 stock install sets boot after the restore (model fidelity): KILLED (1 failing: test_cut_during_install_restore_boots_the_guest_on_torn_data)
 S2 stock delete aborts on a failed backup (model fidelity): KILLED (1 failing: test_a_backup_that_fails_after_the_prompt_does_not_stop_the_delete)
 S3 boot: power-on does not prefer Launcher: KILLED (5 failing: test_launcher_on_key_makes_power_on_boot_the_app_unless_held, test_power_on_boots_launcher_and_other_resets_boot_otadatas_choice, test_clearing_otadata_is_safe_only_where_a_resident_is_ota_0, test_recovery_with_no_card_waits_and_the_resident_keeps_working...)
 S4 boot: no otadata write from the initial state: KILLED (1 failing: test_cleared_otadata_boots_ota_0_and_the_bootloader_rewrites_otadata)
-S5 boot: no fallback to other slots: KILLED (4 failing: test_recovery_with_no_card_waits_and_the_resident_keeps_working, test_an_invalid_ota_image_falls_back_to_the_others_then_launcher, test_a_short_capture_is_never_committed_and_the_guest_stays_safe, test_the_outgoing_guest_is_disabled_before_its_capture)
+S5 boot: no fallback to other slots: KILLED (6 failing: test_a_header_reading_0xe9_over_garbage_is_not_enabled, test_an_image_whose_body_differs_from_the_package_is_never_enabled, test_recovery_with_no_card_waits_and_the_resident_keeps_working, test_an_invalid_ota_image_falls_back_to_the_others_then_launcher...)
 S6 compaction: no OTA renumbering: KILLED (1 failing: test_after_offloading_meshcore_the_renumbered_guest_boots_on_any_soft_reset)
 S7 moves erase their source too: KILLED (1 failing: test_cs2_guest_delete_cut_never_touches_the_identity)
 S8 countdown ignores bootToApp (model fidelity): KILLED (1 failing: test_gap_a_does_not_depend_on_the_countdown)

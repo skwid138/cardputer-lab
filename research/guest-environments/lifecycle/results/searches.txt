@@ -1,6 +1,6 @@
 # Lifecycle Stage 0 searches [model]
 
-- Python 3.12.15; launcher_flows.py SHA-256 745c3ce17a94ec46ccbdba3b72d94868f4e719c7f32dd8807bb36226412bfe6a
+- Python 3.12.15; launcher_flows.py SHA-256 31e87026f77108b54e15472485109764a23bbe1b97f257c734b871d5fb3fb33f
 - Launcher 3.0.0 `4b06de6`; keyboot myLibBuilder `0e6e513`; ESP-IDF v5.5.4 boot selection
 - NOR faults: program ('prefix', 'bits'), erase ('partial', 'preprog') (solid only); SD: torn writes, optional SD-REVERT of the session's writes at the cut
 - Next boot: power-on class (PO) or software class (SW); then nobody touches the device (auto) or the owner opens Launcher (owner). Deterministic: no seeds except section 5

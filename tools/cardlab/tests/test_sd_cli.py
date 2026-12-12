@@ -661,7 +661,8 @@ def test_a_passing_plan_is_not_daily_use_readiness(
     state, blockers = readiness(report)
     assert state == "not-ready"
     assert blockers == [
-        "incompatible or unassessed firmware: /firmware/incompatible/v1.0/incompatible.bin",
+        "held-out, incompatible or unassessed firmware: "
+        "/firmware/incompatible/v1.0/incompatible.bin",
         "versions the manifest doesn't list (unassessed): /firmware/guest/v0.9/guest.bin",
         "unknown files under /firmware: /firmware/guest/v1.0/notes.txt",
         "1 AppleDouble (._*) file(s)",
@@ -669,7 +670,7 @@ def test_a_passing_plan_is_not_daily_use_readiness(
         "offer them)",
     ]
     assert report["bin_files_outside_library"] == 2
-    assert "READINESS not-ready: incompatible or unassessed firmware" in err
+    assert "READINESS not-ready: held-out, incompatible or unassessed firmware" in err
     assert "passed means only that the additive copies can be made" in err
     # Reported, not removed: the plan still proposes only the copy.
     assert {a["action"] for a in report["actions"]} == {"skip", "copy"}

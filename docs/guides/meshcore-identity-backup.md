@@ -2,7 +2,7 @@
 
 > **Status:**
 > - **L1 (read, MAC capture, security check) and L2 (offline verification) are validated** on the lab device (2026-11-30).
-> - **R1 (full restore) is validated once** on the lab device (2026-12-02, migration rehearsal Stage 7): behind `rgate`, the device became byte-identical to the backup, and the restored identity passed the [verification checklist](#verification-checklist-after-any-restore-or-migration) with the peer node ([record](../research/m5launcher-rehearsal-attempt-2.md)). R2 and R3 have not been run.
+> - **R1 (full restore) is validated once** on the lab device (2026-12-02, migration rehearsal Stage 7): behind `rgate`, the device became byte-identical to the backup, and the restored identity passed the [verification checklist](#verification-checklist-after-any-restore-or-migration) with the peer node ([record](../research/m5launcher-rehearsal-attempt-2.md)). R2 has not been run. R3's procedure (the migration guide's repack and partition write) ran once with the real identity in Stage 8 (2026-12-10).
 >
 > Steps that read the device are non-destructive. Steps that **write** to the device are marked **WRITE** and need an explicit owner decision every time.
 
@@ -291,13 +291,15 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 
 The checksum line must say `OK`, and the summary must end with `passed`.
 
+This preamble, the `rbind` below and R1–R2 are for a **standalone** backup, in the stock layout (one SPIFFS partition, named `spiffs`). A Launcher-layout image needs its layout context: without the roles, `verify` and `compare` can't establish which partition holds the identity ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). Such an image is restored only through the migration guide's [emergency rollback](m5launcher-migration.md#emergency-rollback-write), with the context its binding records.
+
 The last line shows the current recovery session. Its `phase`, `backup_dir` and `image` must be the restore you mean. If there is none (`jq` can't open the file), bind this backup (offline; ends with `RBIND-OK`):
 
 ```sh
 umask 077 && rbind --phase restore --standalone
 ```
 
-- **During the M5Launcher migration** the session binds `P0` for phase `rehearsal` or `P1` for `migration`, so this section's `RPHASE=restore` is refused. Use the migration guide's [emergency rollback](m5launcher-migration.md#emergency-rollback-write) instead: it selects its source and phase explicitly.
+- **During and after the M5Launcher migration** the session binds `P0` for phase `rehearsal`, `P1` for `migration`, or, once the operational recovery point is bound, `O1` for `operational` (a Launcher-layout image of the migrated configuration). So this section's `RPHASE=restore` is refused. Use the migration guide's [emergency rollback](m5launcher-migration.md#emergency-rollback-write) instead: it selects its source, image and phase explicitly, and its post-restore checks (7c–7e, with Launcher variants) use the image's layout.
 
 - **A session for another phase or backup** is replaced only deliberately, with `rbind --phase restore --replaces OLD_PHASE --standalone`. `rbind` then names the binding it replaced.
   - **This backup, bound for another phase:** rebinding it is enough.
@@ -341,7 +343,7 @@ cardlab image compare "$IMG" "$P/flash-current.bin" > "$P/compare.json"
 umask 077 && RPHASE=restore && rgate && esp write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$IMG"
 ```
 
-**R2: SPIFFS only.** Use this only when the device still has the backup's partition table and the same firmware build, and only the data needs to go back. Before writing:
+**R2: SPIFFS only.** Use this only when the device still has the backup's partition table and the same firmware build, and only the data needs to go back. **Standalone layout only:** `r2check` refuses a Launcher-layout session, and the migrated layout has no partial restore here. Before writing:
 - `rgate` proves the safety read matches the device right now, and records its SHA-256.
 - `r2check` **recomputes** the comparison against that safety read, so an old report can't authorise the write. It requires:
   - the safety read to be the one `rgate` verified (the recorded SHA-256), checked before and after the comparison;
@@ -354,12 +356,12 @@ umask 077 && RPHASE=restore && rgate && esp write-flash --flash-mode keep --flas
 umask 077 && RPHASE=restore && rgate && r2check && r2extract && esp write-flash 0x670000 "$P/backup-spiffs.bin"
 ```
 
-**R3: into an M5Launcher layout.** Superseded by the [M5Launcher migration guide](m5launcher-migration.md): the identity is repacked into a dedicated 0x70000 `mcdata` partition with Espressif's `spiffsgen.py`, then written behind `pgate`. **Rehearsed with a disposable identity** (migration guide Stage 6, 2026-12-02); not yet run with the real identity.
+**R3: into an M5Launcher layout.** Superseded by the [M5Launcher migration guide](m5launcher-migration.md): the identity is repacked into a dedicated 0x70000 `mcdata` partition with Espressif's `spiffsgen.py`, then written behind `pgate`. **Rehearsed with a disposable identity** (migration guide Stage 6, 2026-12-02), then **run once with the real identity** (migration guide 8b and 8f, Stage 8, 2026-12-10), on one device with the pinned versions.
 
 **After any restore:**
 - esptool v5 verifies every write automatically [V] [9].
-- `esp` leaves the chip in download mode, so power-cycle to boot.
-- Run the verification checklist below.
+- `esp` leaves the chip in download mode. For a standalone image, power-cycle to boot, then run the verification checklist below.
+- **For a Launcher-layout image, don't power-cycle yet.** First the migration guide's 7c Launcher variant, the exact restoration before boot; only after it prints `RESTORE-OK`, 7d's Launcher variant (the boot checks, with the checklist), then 7e's (a final read that accounts for every change after boot).
 - Never use `--encrypt`, `--force` or `erase-flash` as part of a restore.
 - An interrupted write is recoverable: the ROM is unaffected. Don't boot. Re-enter download mode and start again from the preamble, in a new folder: its new safety read becomes evidence of the partly written state, and the first folder keeps the pre-restore read. Another attempt is a new write with its own approval.
 
