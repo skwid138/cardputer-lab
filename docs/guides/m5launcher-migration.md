@@ -44,6 +44,12 @@
 >   - the lab build's strict label mount; Launcher's countdown, digit shortcuts and the owner's timings; the NimBLE-only bond stash;
 >   - the Stage 8 stale-bytes observation; 8i's re-pair steps; 8j's expectations for `/msgs`, the stored position and an unchanged file count;
 >   - the Acceptance results.
+> - **Updated for [#76](https://github.com/skwid138/cardputer-lab/issues/76), the operational recovery point:**
+>   - the [emergency rollback](#emergency-rollback-write) names its phase (`rehearsal`, `migration` or `operational`) and its image (`flash.bin` or `flash-current.bin`) literally, checked against exactly one well-formed `SHA256SUMS` entry; its gate-only twin checks the typed selection against the session offline first;
+>   - 7c is generalised to the restored source and the restore that ran, with Launcher-layout variants of 7c–7e for a source like `O1`; 7e's review is recorded once, and only for the newest final read of the newest restore and its passed 7c; the emergency block, its twin, 7c and 7e's read each refuse, before the device, a new folder that isn't the newest of its kind (a clock behind);
+>   - the [operational recovery point](#operational-recovery-point-o1), O1a–O1e: a fresh read, its comparison with `R4`, its accounting and acceptance, the binding's scratch rehearsal and live run, and a gate-only hardware check.
+>
+>   **Implemented and stub-tested only** (`tools/recovery/tests/guide-recovery.bats`): none of these blocks has run on hardware. `O1` doesn't exist yet, and `P1` stays bound until O1d-2. Stage 7 (2026-12-02) ran the earlier 7c.
 > - Steps marked **WRITE** change the device or the SD card and need explicit owner approval at the time. The owner runs them ([owner-operated gated writes](#owner-operated-gated-writes)). Stage 8's on-device steps and grouped tests (8d, 8h, 8i) need their own approvals too.
 > - Plan, rationale and tracking: issue [#5](https://github.com/skwid138/cardputer-lab/issues/5).
 
@@ -183,8 +189,9 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 
 - **Bindings in this guide:**
   - rehearsal: `P0`, phase `rehearsal`, standalone ([Stage 1](#stage-1-install-launcher-write));
-  - real migration: `P1`, phase `migration`, standalone ([8a](#real-migration)). From then on `rgate` refuses `P0`.
-- **`RPHASE` is set literally on the first line of every `rgate` block, of 8e2's `egate` block, of 8e3's `fgate` block and of 8f's `pgate` block** (`RPHASE=rehearsal` or `RPHASE=migration`; `egate`, `fgate` and the migration's `pgate` check the session too, the rehearsal's `pgate` in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing.
+  - real migration: `P1`, phase `migration`, standalone ([8a](#real-migration)). From then on `rgate` refuses `P0`;
+  - after the migration: `O1`, phase `operational`, with its Launcher context ([operational recovery point](#operational-recovery-point-o1)). It replaces `P1`'s binding, so from then on `rgate` refuses `P1`: restoring `P1` would undo the migration, and needs its own approved `rbind --replaces operational` first.
+- **`RPHASE` is set literally on the first line of every `rgate` block, of 8e2's `egate` block, of 8e3's `fgate` block and of 8f's `pgate` block** (`RPHASE=rehearsal`, `RPHASE=migration` or `RPHASE=operational`; `egate`, `fgate` and the migration's `pgate` check the session too, the rehearsal's `pgate` in 6c doesn't use it), never inherited from an earlier block and never read from the session (`jq -r .phase`): either would make the phase check check nothing. The emergency rollback's source folder `RB` and image name `RBIMG` are literal on that line too, for the same reason.
 - **Rebinding** to any other image (an older backup while a newer one is authoritative, or a Launcher-layout read) is `rbind … --replaces CURRENT_PHASE`, **its own approval**. `rbind` archives the replaced binding in `$BK/recovery-session-history/`. No gate option skips the session.
 - The session prevents operator mistakes (the wrong folder, a binding left from an earlier phase, the wrong layout). It is not an authorization mechanism: anyone who can run the helpers can rebind.
 
@@ -283,7 +290,7 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
   - a unique, operation-specific name and mode 0400, outside the repository;
   - literal paths and digests, never secrets; never committed or published;
   - a gate-only twin for every write, which the agent runs first;
-  - for a binding script, a dry run against an empty scratch folder first.
+  - for a binding script, a dry run against a scratch folder first.
 
   Creating a script never authorizes running it. Earlier scripts and their evidence are kept unchanged.
 - **Each gate run's records stay separate** ([#42](https://github.com/skwid138/cardputer-lab/issues/42)). A gate writes its records under fixed names in its folder (`$P`; for `pgate`, the rollback read's folder). Running it again there, as the owner's block does after the agent's gate-only run, first moves the earlier run's records into `$P/gate-history/UTC_TIME-before-GATE/` (with `-N` for runs in the same second), so both runs stay on record. If they can't be moved, the gate prints `…; nothing was written` and stops before it touches the device.
@@ -291,9 +298,10 @@ Every host **WRITE** is run by the owner as one chained command, after the agent
 - **Session variables:**
   - `BK`, `FWCACHE`, `LAUNCHER`, `P0`, `P1`, `PORT` and `SPIFFSGEN`;
   - the stage folders `F`, `R1`, `R6` (rehearsal) and `S7R`, `L`, `A`, `R2`, `R2R`, `E`, `D`, `X`, `V`, `R3`, `S`, `T`, `U`, `R4` (Stage 8);
+  - after the migration, `O1`, the [operational recovery point](#operational-recovery-point-o1)'s snapshot folder: O1a creates it, and every later block sets it literally from the folder O1a printed;
   - the write blocks inherit `PORT`, and an unset `PORT` stops `esp`.
   
-  The block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, the emergency rollback's `RB`, and 8e3's `BUILD` and `FWSHA` are literal in the block itself. A gate's own variables (`B`, `IMG`, `P`; `SRC`, `VOL` for `pgate`; `FW`, `SLOT…` for `fgate`; `GUEST…`, `ERASE…` for `egate`) are set on the block's first lines, never inherited.
+  The block the agent hands over sets each one to its literal path at the top, so it doesn't depend on earlier shell state. `RPHASE`, the emergency rollback's `RB` and `RBIMG`, and 8e3's `BUILD` and `FWSHA` are literal on the block's own first line, never inherited and never read from the session. A gate's own variables (`B`, `IMG`, `P`; `SRC`, `VOL` for `pgate`; `FW`, `SLOT…` for `fgate`; `GUEST…`, `ERASE…` for `egate`) are set on the block's first lines, never inherited.
 - **Single app-slot writes** (`fgate`, `fcheck`; [#48](https://github.com/skwid138/cardputer-lab/issues/48)) deploy the selected resident build in [8e3](#real-migration). Every other firmware here is installed by Launcher from SD. The [runbook's helper list](meshcore-identity-backup.md#session-setup-every-session-including-restores) describes them.
 
 ## Stage 0: prerequisites
@@ -627,16 +635,34 @@ grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 - **No `GATE-OK`:** nothing was written. If `rgate` names the recovery session (another source or phase, or none), check the binding ([recovery session](#recovery-session)); don't rebind without approval.
 - The write prints nothing while it runs (attempt 2: about 23 s for 8 MiB). **Don't interrupt it or unplug the device**; wait for the summary.
 
-**7c. Post-restore verification (read-only, before booting):**
+**7c. Post-restore verification (read-only, before booting).** Its first line names the restored source as the restore did, and the restore's folder: for Stage 7, `RB` is `P0`'s folder, `RBIMG=flash.bin`, and `RESTORE_DIR_NAME` the folder's name (the last part of the path) that 7b printed; after an [emergency rollback](#emergency-rollback-write), the folder, image name and folder that block selected and printed. Unedited placeholders stop the block before it touches the device. This block is for a **standalone** source (`P0`, `P1`); a Launcher-layout source (`O1`) uses its Launcher variant below.
 
 ```sh
-umask 077 && V="$BK/$(date +%Y%m%d-%H%M%S)-stage7-postwrite" &&
-mkdir -m 700 "$V" && macrec "$V/mac.txt" && cmp -s "$P0/mac.txt" "$V/mac.txt" && security_ok "$V/security.txt" && esp verify-flash 0x0 "$P0/flash.bin" && esp read-flash 0 ALL "$V/flash-current.bin" && esp verify-flash 0x0 "$V/flash-current.bin" && cmp "$P0/flash.bin" "$V/flash-current.bin" && cardlab image compare "$P0/flash.bin" "$V/flash-current.bin" > "$V/compare.json" && echo RESTORE-OK
+umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && EP="$BK/RESTORE_DIR_NAME" && IMG="$RB/$RBIMG" &&
+[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && (cd "$RB" && shasum -a 256 -c SHA256SUMS) &&
+grep -q '^Hash of data verified' "$EP/write-flash.log" && [ "$IMG" -ef "$(jq -r .image "$EP/session-now.json")" ] && [ "$(jq -r .image_sha256 "$EP/session-now.json")" = "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" ] &&
+RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" && mkdir -m 700 "$RV" && echo "$RV" && [ "$(find "$BK" -maxdepth 1 -name '*-postrestore' | sort | tail -n 1)" = "$RV" ] && echo NEWEST-RESTORE-VERIFICATION && echo "$EP" > "$RV/restore-folder.txt" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --identity-source "$IMG" --identity-source-partition spiffs > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
 ```
 
-- *Expect:* `RESTORE-OK`: the whole flash verifies against `P0`, and a fresh read is byte-identical to it (`compare` reports `identical: true`).
+- *Expect:* the source's `…: OK` lines, the folder path, `NEWEST-RESTORE-VERIFICATION`, two `Verification successful (digest matched)` lines, `PASS identity_matches_source`, `compare` passing, and `RESTORE-OK` (also in `$RV/restore-ok.txt`, written only when every step before it passed).
+- **Before it touches the device** it ties the check to the restore that ran: the source's `SHA256SUMS` still verifies; the restore's write log shows esptool's verified write; and the image is the file the restore's recorded session bound (`session-now.json`, which `rgate` wrote in that folder), with the bound SHA-256. So the image checked is the image written, as it was then. The restore's folder is recorded in `$RV/restore-folder.txt`.
+- **Its new folder must be the newest `…-postrestore` folder** (`NEWEST-RESTORE-VERIFICATION`, as 8a's attempts, RT.50), also before the device. A run whose clock is behind an existing 7c folder's name stops there ([folder names and the clock](#emergency-rollback-write)).
+- That establishes the **exact restoration, before anything boots:** the same device with security off, the whole flash verifying against the image, and a fresh read **byte-identical** to it (`cmp`; byte equality is the criterion, `verify-flash` compares digests). The identity file is compared with the restored image's own (`--identity-source "$IMG"`): the bound snapshot's identity in its own layout, not a fixed expectation of `P1`'s.
+- **No `RESTORE-OK`: don't boot.** Keep the device in download mode and report ([if something goes wrong](#if-something-goes-wrong)).
 
-**7d. Boot and verify [HW].**
+**7c, Launcher variant (a Launcher-layout source such as `O1`; read-only, before booting).** The same first line and checks, with the layout's roles: `mcdata` is the resident holding the identity, `spiffs` the guest's LittleFS.
+
+```sh
+umask 077 && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && EP="$BK/RESTORE_DIR_NAME" && IMG="$RB/$RBIMG" &&
+[ -f "$IMG" ] && [ -s "$RB/mac.txt" ] && (cd "$RB" && shasum -a 256 -c SHA256SUMS) &&
+grep -q '^Hash of data verified' "$EP/write-flash.log" && [ "$IMG" -ef "$(jq -r .image "$EP/session-now.json")" ] && [ "$(jq -r .image_sha256 "$EP/session-now.json")" = "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" ] &&
+RV="$BK/$(date +%Y%m%d-%H%M%S)-postrestore" && mkdir -m 700 "$RV" && echo "$RV" && [ "$(find "$BK" -maxdepth 1 -name '*-postrestore' | sort | tail -n 1)" = "$RV" ] && echo NEWEST-RESTORE-VERIFICATION && echo "$EP" > "$RV/restore-folder.txt" && macrec "$RV/mac.txt" && cmp -s "$RB/mac.txt" "$RV/mac.txt" && security_ok "$RV/security.txt" && esp verify-flash 0x0 "$IMG" && esp read-flash 0 ALL "$RV/flash-current.bin" && esp verify-flash 0x0 "$RV/flash-current.bin" && cmp "$IMG" "$RV/flash-current.bin" && cardlab image verify "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --identity-source "$IMG" --identity-source-partition mcdata > "$RV/verify.json" && cardlab image compare "$IMG" "$RV/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs > "$RV/compare.json" && echo RESTORE-OK | tee "$RV/restore-ok.txt"
+```
+
+- *Expect* as for 7c. A role-less `verify` or `compare` fails on this layout ([#44](https://github.com/skwid138/cardputer-lab/issues/44)), so the standalone block can never print `RESTORE-OK` here; and the Launcher variant fails on a standalone image (no `mcdata`). Running the wrong one writes nothing: run the other.
+- Nothing has booted, so `compare` keeps strict boot-slot equality (no `--expect-boot-b`).
+
+**7d. Boot and verify [HW].** For a standalone source (Stage 7, or an emergency rollback to `P0` during the rehearsal or to `P1`):
 - **Power-cycle** (Cap still removed). *Expect:* standalone MeshCore **without Launcher**, with the **real** My ID, the original contacts, channels and settings, and no onboarding. If onboarding appears, don't complete it; power off and report.
 - **Prepare the radio:** switch off and unplug, attach the Cap with an antenna, then power on. Confirm the frequency is inside 902–928 MHz (see [Radio, Cap and antenna](#radio-cap-and-antenna)).
 - **Check Bluetooth now, with the Cap fitted:** the companion app connects and synchronises without re-pairing (the restore brings back the original bond).
@@ -646,29 +672,103 @@ mkdir -m 700 "$V" && macrec "$V/mac.txt" && cmp -s "$P0/mac.txt" "$V/mac.txt" &&
   - the private channel works [HW].
 - **Then** switch off, unplug, and remove the Cap.
 
-**7e. Final restored-state read (read-only).** Download mode; runbook L1 into a new directory, then `cardlab image verify` with the **real** prefix and `cardlab image compare "$P0/flash.bin" <new read>`.
+**7d, Launcher variant [HW]** (after 7c's Launcher variant printed `RESTORE-OK`). The restore brings back the snapshot exactly, including its boot selection (MeshCore, launched last before `O1`'s read) and its Bluetooth bonds. Stop conditions are 8d's: onboarding, an unexpected restart, freeze, boot loop, prompt or layout menu means stop interacting, power off at a safe boundary and report.
+1. **Power-cycle** (Cap removed). *Expect:* Launcher's start screen, then MeshCore (started automatically after the countdown), with the **real** My ID, no onboarding, and the contacts and channels as of the snapshot. If onboarding appears, don't complete it; power off and report. Power off.
+2. **The guest launches:** power on, press Enter at Launcher's start screen, then Bit Pirate's tile → **Launch**. *Expect:* its first screen. Don't use its storage features or the Wi-Fi web terminal, so its partition stays exactly as restored (7e checks that). Power off.
+3. **Prepare the radio:** unpowered, attach the Cap with an antenna; power on, press Enter, then MeshCore's tile → **Launch** (Bit Pirate was launched last, so the countdown would start it). Confirm the frequency is inside 902–928 MHz.
+4. **Bluetooth, with the Cap fitted.** The bonds are the snapshot's. If the phone paired with the Cardputer again after the snapshot was read, the phone's bond is newer than the restored one: remove the Cardputer from the phone's Bluetooth settings first, then re-pair (as in 8i). *Expect:* the companion app connects and synchronises.
+5. **Run the runbook's [verification checklist](meshcore-identity-backup.md#verification-checklist-after-any-restore-or-migration) with the T114**, in full, as in 8i: the real My ID, settings, contact count, the private channel each way, a direct message each way shown as delivered, and no new or duplicate contact after an advert [HW].
+6. Switch off, unplug, and remove the Cap. MeshCore was launched last.
+
+**7e. Final restored-state read (read-only).** For a standalone source: download mode; runbook L1 into a new directory, then `cardlab image verify` of the new read with the **real** prefix and `--identity-source "$RB/$RBIMG"`, and `cardlab image compare "$RB/$RBIMG" <new read>`.
 - *Expect:* `verify` passes and `compare` **passes**, with `DIFF` only in data partitions: new messages, contacts auto-added from received adverts, and their advert blobs (`/bl/…`). Bootloader, table, apps and the identity file are identical.
 - Any other difference: stop and report.
 - Attempt 2: only the SPIFFS data partition changed; NVS stayed identical.
 
-### Emergency rollback (WRITE)
-
-When the device no longer matches any verified read (onboarding after a write, a boot loop, a guest that overwrote `mcdata`), Stage 7b's equality gate can't pass, by design. Restore with the block below, [owner-operated](#owner-operated-gated-writes): runbook R1's full restore, with this guide's explicit source and phase (the runbook's own `RPHASE=restore` is refused while this guide's session is bound). **It is a separate WRITE with its own approval:** never covered by the approval of the step that failed, and never started automatically. The safety read is kept as evidence; nothing in it is restored.
-
-**Select the rollback source and its phase first.** The block's first line names both, and the block stops until they hold the phase and the source's literal, absolute folder path:
-- **rehearsal (Stages 1–7):** `RPHASE=rehearsal` and `RB` = `P0`'s folder;
-- **real migration, from 8a on:** `RPHASE=migration` and `RB` = `P1`'s folder. Not `P0`: once 8a binds `P1`, `rgate` refuses `P0` (restoring it would discard everything saved since `P0`). Restoring `P0` then (a historical restore) needs a separately approved `rbind --replaces migration` that binds it first; no gate option skips the binding.
-
-Show the binding first, read-only ([recovery session](#recovery-session)). The phase and folder typed below must be the ones it names; the block doesn't read them from it.
+**7e, Launcher variant (read-only).** After 7d's Launcher variant; download mode, Cap removed. It separates the two kinds of change: 7c showed the **exact restoration** before boot; this read accounts for the **runtime changes** that booting and 7d's checks may make. Replace `RESTORE_VERIFICATION_DIR_NAME` with the folder 7c's Launcher variant printed:
 
 ```sh
-umask 077 && RPHASE=SELECT_REHEARSAL_OR_MIGRATION && RB=SELECT_P0_OR_P1_FOLDER &&
-{ [ "$RPHASE" = rehearsal ] || [ "$RPHASE" = migration ]; } &&
-[ "${RB#/}" != "$RB" ] && [ -f "$RB/flash.bin" ] && [ -s "$RB/mac.txt" ] && [ -f "$RB/SHA256SUMS" ] &&
-B="$RB" && IMG="$B/flash.bin" &&
-P="$BK/$(date +%Y%m%d-%H%M%S)-emergency-restore" && mkdir -m 700 "$P" && echo "$P" &&
-echo "$B" > "$P/rollback-source.txt" && echo "$RPHASE" > "$P/rollback-phase.txt" &&
-echo "ROLLBACK-SOURCE $B PHASE $RPHASE" &&
+umask 077 && PORT=/dev/cu.usbmodemXXXX && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME && IMG="$RB/$RBIMG" && RV="$BK/RESTORE_VERIFICATION_DIR_NAME" &&
+[ "$(find "$BK" -maxdepth 1 -name '*-postrestore' | sort | tail -n 1)" = "$RV" ] && [ "$(cat "$RV/restore-ok.txt")" = RESTORE-OK ] && cmp -s "$IMG" "$RV/flash-current.bin" &&
+EP="$(find "$BK" -maxdepth 1 -name '*-emergency-restore' | sort | tail -n 1)" && [ "$(cat "$RV/restore-folder.txt")" = "$EP" ] && [ "$RV/flash-current.bin" -nt "$EP/write-flash.log" ] &&
+(cd "$RB" && shasum -a 256 -c SHA256SUMS) && [ "$IMG" -ef "$(jq -r .image "$EP/session-now.json")" ] && [ "$(jq -r .image_sha256 "$EP/session-now.json")" = "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" ] &&
+RF="$BK/$(date +%Y%m%d-%H%M%S)-restored-final" && mkdir -m 700 "$RF" && echo "$RF" && [ "$(find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -n 1)" = "$RF" ] && echo NEWEST-FINAL-READ && echo "$RV" > "$RF/restore-verification.txt" &&
+macrec "$RF/mac.txt" && cmp -s "$RB/mac.txt" "$RF/mac.txt" && security_ok "$RF/security.txt" && esp read-flash 0 ALL "$RF/flash-current.bin" && esp verify-flash 0x0 "$RF/flash-current.bin" &&
+cardlab image verify "$RF/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --identity-source "$IMG" --identity-source-partition mcdata > "$RF/verify.json" &&
+cardlab image compare "$IMG" "$RF/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$RF/compare.json" &&
+jq -r '.regions[] | select(.equal == false) | "DIFF \(.name)"' "$RF/compare.json" > "$RF/accounting.txt" &&
+jq -r '.meshcore_files[] | select(.equal == false) | "FILE \(.name) in_image=\(.in_a) in_final=\(.in_b)"' "$RF/compare.json" >> "$RF/accounting.txt" &&
+jq -rn --slurpfile a "$RV/verify.json" --slurpfile b "$RF/verify.json" '"FILES image=\([$a[0].data_partitions[] | select(.label == "mcdata") | .files][0]) final=\([$b[0].data_partitions[] | select(.label == "mcdata") | .files][0])"' >> "$RF/accounting.txt" &&
+grep -Eq '^FILES image=[0-9]+ final=[0-9]+$' "$RF/accounting.txt" && cat "$RF/accounting.txt" &&
+jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:coredump"] == []' "$RF/compare.json" > /dev/null && echo COMPARE-OK &&
+cardlab image compare-unallocated "$IMG" "$RF/flash-current.bin" > "$RF/unallocated.json" && echo UNALLOCATED-OK &&
+(cd "$RF" && shasum -a 256 flash-current.bin verify.json compare.json unallocated.json accounting.txt restore-verification.txt > SHA256SUMS) && chmod 400 "$RF/flash-current.bin" "$RF/verify.json" "$RF/compare.json" "$RF/unallocated.json" "$RF/accounting.txt" "$RF/restore-verification.txt" &&
+jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$RF/compare.json" > /dev/null && echo NO-NEW-COREDUMP
+```
+
+- **Replace** `PORT`, `RB` and `RBIMG` as for the restore, and `RESTORE_VERIFICATION_DIR_NAME` with the folder's name (the last part of the path) that 7c's Launcher variant printed.
+- *Expect:* the source's `…: OK` lines, the folder path, `NEWEST-FINAL-READ`, `PASS identity_matches_source`, `PASS b_boots_expected_app`, the `DIFF`, `FILE` and `FILES` lines, `COMPARE-OK`, `UNALLOCATED-OK` and `NO-NEW-COREDUMP`.
+- **It starts only from the current restore's passed 7c,** and otherwise stops before the device is touched:
+  - the folder named is the newest `…-postrestore` folder, its `restore-ok.txt` holds `RESTORE-OK`, and its read is still byte-identical to the image;
+  - the restore it recorded is the newest `…-emergency-restore` folder, and 7c's read is newer than that restore's write log, so a later restore without its own 7c can't borrow an earlier one's record;
+  - the source's `SHA256SUMS` still verifies, and the image is the file that restore's session bound, with the bound SHA-256;
+  - its new folder is the newest `…-restored-final` folder (`NEWEST-FINAL-READ`, as 8a's attempts, RT.50). A run whose clock is behind an existing final read's name stops there, before the device ([folder names and the clock](#emergency-rollback-write)).
+- **What may change after boot:** `mcdata` (messages, contacts from adverts and their `/bl/…` blobs, settings changed during the checklist), `otadata` (the launches) and NVS (Launcher's bookkeeping, bond records, PHY calibration). The bootloader, the table, every app slot and the identity file must be identical to the image, the boot selection MeshCore's, and every unallocated byte unchanged. **The guest's `spiffs` is not in the allow-list:** it only launched to its first screen. A `coredump` change is recorded, then stops the chain before `NO-NEW-COREDUMP` (*Abnormal behaviour and the `coredump` region*, before 8a).
+- The reports are generated, printed and recorded in the chain, as in 8j (RT.51): a report that can't be generated stops it before `COMPARE-OK`, and the evidence is recorded in `$RF/SHA256SUMS` once `COMPARE-OK` and `UNALLOCATED-OK` passed, then made read-only: the read, `verify.json`, `compare.json`, `unallocated.json`, `accounting.txt` and `restore-verification.txt` (the 7c folder it started from), exactly these six. A run interrupted between the two leaves them writable; the review relies on the checksums, not on the file modes, and reads the reports again.
+- **Then account for every line** (the agent), as in 8j, into `$RF/accounting-review.txt` (the same line, `: `, its explanation). Then record it (the agent, host only):
+
+  ```sh
+  umask 077 && RF="$BK/RESTORED_FINAL_DIR_NAME" &&
+  [ "$(find "$BK" -maxdepth 1 -name '*-restored-final' | sort | tail -n 1)" = "$RF" ] && [ ! -e "$RF/restored-state-ok.txt" ] &&
+  RV="$(find "$BK" -maxdepth 1 -name '*-postrestore' | sort | tail -n 1)" && [ "$(cat "$RF/restore-verification.txt")" = "$RV" ] && [ "$(cat "$RV/restore-ok.txt")" = RESTORE-OK ] &&
+  EP="$(find "$BK" -maxdepth 1 -name '*-emergency-restore' | sort | tail -n 1)" && [ "$(cat "$RV/restore-folder.txt")" = "$EP" ] && [ "$RV/flash-current.bin" -nt "$EP/write-flash.log" ] &&
+  python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$RF/SHA256SUMS" flash-current.bin verify.json compare.json unallocated.json accounting.txt restore-verification.txt && [ "$(grep -c '' "$RF/SHA256SUMS")" = 6 ] && (cd "$RF" && shasum -a 256 -c SHA256SUMS) &&
+  jq -e '.passed == true and ([.checks[] | select(.name == "identity_matches_source") | .passed] == [true])' "$RF/verify.json" > /dev/null &&
+  jq -e --arg a "$(jq -r .image_sha256 "$EP/session-now.json")" --arg b "$(shasum -a 256 < "$RF/flash-current.bin" | cut -d ' ' -f 1)" '.passed == true and .a.sha256 == $a and .b.sha256 == $b and ([.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs"] == [])' "$RF/compare.json" > /dev/null && jq -e '.passed == true' "$RF/unallocated.json" > /dev/null &&
+  python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$RF/accounting.txt" "$RF/accounting-review.txt" &&
+  (cd "$RF" && shasum -a 256 accounting-review.txt >> SHA256SUMS) && chmod 400 "$RF/accounting-review.txt" "$RF/SHA256SUMS" &&
+  echo RESTORED-STATE-OK | tee "$RF/restored-state-ok.txt"
+  ```
+
+  - **Replace `RESTORED_FINAL_DIR_NAME`** with the folder's name (the last part of the path) that the final read printed. *Expect:* `…: OK` lines, then `RESTORED-STATE-OK` (also in `$RF/restored-state-ok.txt`, written only when every step before it passed). The review is recorded only when the block ends without an error and `$RF/restored-state-ok.txt` holds `RESTORED-STATE-OK`; the marker on screen alone isn't enough.
+  - **It reviews only the current rollback's final read.** It refuses, and records nothing, unless:
+    - that folder is the newest `…-restored-final` folder: a newer final read, even a failed one, retires it;
+    - the 7c folder it recorded is the newest `…-postrestore` folder and holds `RESTORE-OK`, the restore 7c recorded is the newest `…-emergency-restore` folder, and 7c's read is newer than that restore's write log. So a later restore, 7c or final read that printed its newest-folder line (`NEWEST-ROLLBACK-FOLDER`, `NEWEST-RESTORE-VERIFICATION` or `NEWEST-FINAL-READ`) retires every earlier final read, even if it failed afterwards or wrote nothing, and an earlier success never stands in for it;
+    - its `SHA256SUMS` is well formed and lists exactly the read's six files, each once and nothing else, and still verifies: a missing, duplicate or extra entry, or a path or `*` spelling, refuses it;
+    - the reports, read again (like O1c): `verify.json` passed with the identity matching the image; the comparison passed between the image the restore bound (the SHA-256 in that restore's `session-now.json`) and this read, with changes only in `mcdata`, `otadata` and NVS (so no `coredump` change); the unallocated comparison passed;
+    - every line of `accounting.txt` has an explanation (`UNEXPLAINED …` names one that hasn't).
+  - **One review per final read.** It refuses a folder that already holds `restored-state-ok.txt` or whose `SHA256SUMS` already lists a review, whether a run completed or stopped after recording part of it, so a review is never recorded twice.
+    - **A refusal that recorded nothing** (the folder's `SHA256SUMS` unchanged and no `restored-state-ok.txt`; for example an `UNEXPLAINED …` line, or a mistyped folder name) may be corrected and the review run again: complete the explanation, or name the folder.
+    - **A review that recorded part of itself** (its `SHA256SUMS` already lists `accounting-review.txt`, or the block failed after that, at its `chmod` or `tee`) is a finding: stop and report. Keep the folder as it is; never edit its records or run the review over it again. A new review needs a new 7e read, in a new folder.
+  - **The stop rule (as 8a's, RT.50).** These checks see only folders that exist. A restore, 7c or final read that stopped before it printed its newest-folder line made no newer folder, so an earlier one still looks current: it stopped at a precondition, at `mkdir` (a folder of that name exists, from the same second, or couldn't be created), or behind an existing folder's name ([folder names and the clock](#emergency-rollback-write)). After any failed restore, 7c or final read, don't record a review of an earlier read and don't use an earlier `RESTORED-STATE-OK`. Find the cause first. Then:
+    - a read-only step (7c, 7e's read) may run again within its own approval (7c's and 7e's reads are each approved separately);
+    - **another restore is a new WRITE with its own approval**, never covered by the earlier one.
+
+    Never remove or rename a folder.
+  - **What a later attempt costs.** A later restore that printed `NEWEST-ROLLBACK-FOLDER` and then wrote nothing (refused by `rgate`, or a failed safety read), or a 7c run by mistake after the boot, still retires the earlier final read. A 7c after the boot can't print `RESTORE-OK`, and a restore that wrote nothing has no verified write for 7c, so completing the rollback then needs another restore, with its own approval.
+- **The rollback to a Launcher-layout source is complete only when all three passed:** 7c's `RESTORE-OK` (the exact restoration), 7d's checks on the device (the owner's observations) and `RESTORED-STATE-OK` (the runtime changes, each explained). Anything else: stop and report.
+
+### Emergency rollback (WRITE)
+
+When the device no longer matches any verified read (onboarding after a write, a boot loop, a guest that overwrote `mcdata`), Stage 7b's equality gate can't pass, by design. Restore with the block below, [owner-operated](#owner-operated-gated-writes): runbook R1's full restore, with this guide's explicit source, image and phase (the runbook's own `RPHASE=restore` is refused while this guide's session is bound). **It is a separate WRITE with its own approval:** never covered by the approval of the step that failed, and never started automatically. The safety read is kept as evidence; nothing in it is restored.
+
+**Select the rollback source, its image and its phase first.** The block's first line names all three, and the block stops until they hold the phase, the source's literal, absolute folder path and the image's file name:
+- **rehearsal (Stages 1–7):** `RPHASE=rehearsal`, `RB` = `P0`'s folder and `RBIMG=flash.bin`;
+- **real migration, from 8a until the operational binding:** `RPHASE=migration`, `RB` = `P1`'s folder and `RBIMG=flash.bin`. Not `P0`: once 8a binds `P1`, `rgate` refuses `P0` (restoring it would discard everything saved since `P0`). Restoring `P0` then (a historical restore) needs a separately approved `rbind --replaces migration` that binds it first; no gate option skips the binding;
+- **after the migration, once `O1` is bound** ([operational recovery point](#operational-recovery-point-o1)): `RPHASE=operational`, `RB` = `O1`'s folder and `RBIMG=flash-current.bin`. Restoring `O1` discards everything since `O1`'s read; that survives only in the restore's safety read. Not `P1`: restoring it would undo the migration, and needs a separately approved `rbind --replaces operational` first.
+
+Show the binding first, read-only ([recovery session](#recovery-session)). The phase, folder and image typed below must be the ones it names (`phase`, `backup_dir`, and the file name of `image`); the block doesn't read them from it.
+
+```sh
+umask 077 && RPHASE=SELECT_PHASE && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME &&
+{ [ "$RPHASE" = rehearsal ] || [ "$RPHASE" = migration ] || [ "$RPHASE" = operational ]; } &&
+{ [ "$RBIMG" = flash.bin ] || [ "$RBIMG" = flash-current.bin ]; } &&
+[ "${RB#/}" != "$RB" ] && [ -f "$RB/$RBIMG" ] && [ -s "$RB/mac.txt" ] && [ -f "$RB/SHA256SUMS" ] &&
+python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$RB/SHA256SUMS" "$RBIMG" &&
+B="$RB" && IMG="$B/$RBIMG" &&
+P="$BK/$(date +%Y%m%d-%H%M%S)-emergency-restore" && mkdir -m 700 "$P" && echo "$P" && [ "$(find "$BK" -maxdepth 1 -name '*-emergency-restore' | sort | tail -n 1)" = "$P" ] && echo NEWEST-ROLLBACK-FOLDER &&
+echo "$B" > "$P/rollback-source.txt" && echo "$RPHASE" > "$P/rollback-phase.txt" && echo "$RBIMG" > "$P/rollback-image.txt" &&
+echo "ROLLBACK-SOURCE $B IMAGE $RBIMG PHASE $RPHASE" &&
 (cd "$B" && shasum -a 256 -c SHA256SUMS) > "$P/rollback-sha256sums-check.txt" 2>&1 &&
 esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
 rgate &&
@@ -677,11 +777,41 @@ echo WRITE-COMPLETED &&
 grep -hE "Wrote|Hash of data verified|Staying" "$P/write-flash.log"
 ```
 
-- *Expect:* the folder path, `ROLLBACK-SOURCE` with the selected folder and phase (also recorded in `rollback-source.txt` and `rollback-phase.txt`), `rgate: rollback image …, bound for phase …`, `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
-- **Fails closed before any device access:** a phase other than `rehearsal` or `migration` (including the unedited placeholder), a relative or unedited `RB`, or a folder without `flash.bin`, `mac.txt` and `SHA256SUMS` stops the chain before it creates a folder. `RPHASE` and `RB` are set on the block's own first line, so they never inherit values left in the shell by an earlier step.
-- **Fails closed before any write:** a source or phase other than the bound one (for example `P0` while `P1` is bound), or a missing or invalid session, stops `rgate` before its device checks. The safety read already taken is kept as evidence. Then its usual checks against the selected source ([Stage 1](#stage-1-install-launcher-write)): this device, security off, a complete safety read that matches the flash, and an image that verifies with the session's layout.
-- Checkpoint folders (`C`, `F`, `R1`–`R4`, `R6`) are not rollback images: they hold `flash-current.bin`, not `flash.bin`, so the file check stops the block. `rgate` would accept a Launcher-layout read only as the bound image, with its Launcher context (8j), and this guide never binds one.
-- Then 7c's verification with every `$P0` replaced by `$RB` (set by this block), and 7d's boot checks. The rollback has succeeded only when that verification passes ([below](#if-something-goes-wrong)).
+- *Expect:* the folder path, `NEWEST-ROLLBACK-FOLDER`, `ROLLBACK-SOURCE` with the selected folder, image and phase (also recorded in `rollback-source.txt`, `rollback-image.txt` and `rollback-phase.txt`), `rgate: rollback image …, bound for phase … (standalone layout)` or `(launcher layout)`, `GATE-OK`, `WRITE-COMPLETED`, and esptool's verified-write lines.
+- **Fails closed before any device access,** before it creates a folder:
+  - a phase other than `rehearsal`, `migration` or `operational`, including the unedited placeholder;
+  - an image name other than exactly `flash.bin` or `flash-current.bin`, including the unedited placeholder, any path (`./flash.bin`, `sub/flash.bin`, `/…/flash.bin`) and any other file;
+  - a relative or unedited `RB`, or a folder without that image, `mac.txt` and `SHA256SUMS`;
+  - **a `SHA256SUMS` that doesn't list the image exactly once, in a well-formed file.** Every line must be 64 lower-case hex digits, two spaces and a plain file name (no path, no binary-mode `*`, no other spacing or line ending), and exactly one line's name must equal `RBIMG`, compared as a string, never as a pattern. A missing entry, a duplicate (even with the same digest), a path or `*` spelling of the same file, or any malformed line stops the block. A line differing only in letter case names another file for cardlab and the check; on the Mac's case-insensitive volume `shasum -c` then checks the same file again, which is harmless. cardlab takes the first line that names the image, with or without a path or a `*`, and `shasum -c` checks every line; requiring exactly one well-formed entry keeps both on the same digest.
+  
+  `RPHASE`, `RB` and `RBIMG` are set on the block's own first line, so they never inherit values left in the shell by an earlier step.
+- **Fails closed after it creates its folder, still before any device access:** a folder that isn't the newest `…-emergency-restore` folder (no `NEWEST-ROLLBACK-FOLDER`; as 8a's attempts, RT.50).
+- **Folder names and the clock.** The rollback's folders (this block's, the twin's, 7c's and 7e's) are named by the host's local clock (`date`), and 7c and 7e use the newest of each kind to find the current rollback. So each of these blocks refuses, before the device, a new folder that doesn't sort after every existing folder of its kind: a clock set behind (by hand, a time-zone change, or the end of daylight saving time) stops the block instead of leaving an earlier folder looking current. That folder stays, empty; nothing was written. Correct the clock if it is wrong. If an existing folder's name is ahead of the correct local time, stop and ask the owner. Never remove or rename a folder.
+- **Fails closed before any write:** a source, image or phase other than the bound one (for example `P1` with `RPHASE=migration` while `O1` is bound for `operational`, `R4`'s folder, or `flash.bin` named where the session binds `flash-current.bin`), an image whose SHA-256 differs from the bound one, or a missing or invalid session, stops `rgate` before its device checks. The safety read already taken is kept as evidence. Then its usual checks against the selected source ([Stage 1](#stage-1-install-launcher-write)): this device, security off, a complete safety read that matches the flash, and an image that verifies with the session's layout context.
+- **Checkpoint folders** (`C`, `F`, `R1`–`R4`, `R6`) hold `flash-current.bin`, and the block now accepts that name, but `rgate` accepts a folder only when the session binds it, with its layout context. This guide binds one Launcher-layout read, `O1`, after it has been validated and accepted ([operational recovery point](#operational-recovery-point-o1)); `R4` and the other checkpoints stay unbound.
+- **Gate-only twin (read-only).** The agent runs it first, with the same first line, and it is also the hardware check of a new binding (`O1`'s, below). It is the block above up to `rgate`, with no write, plus one **offline pre-check** before any folder or device access: the typed phase, folder and image, and the source's MAC record, must be the ones the session binds, compared read-only with `jq`, with the image's SHA-256 equal to the bound one. A stale selection then stops with nothing created and the device untouched, so that refusal can be shown even before the device is connected; a selection that passes goes on to the safety read and `rgate`, which need the device. Its folder is named `…-rollback-gate-only`, not `…-emergency-restore`. `rgate`'s own checks stay authoritative; the pre-check only makes the refusal earlier. The emergency block itself keeps its order: its session check is `rgate`'s, after the safety read.
+
+  ```sh
+  umask 077 && RPHASE=SELECT_PHASE && RB=SELECT_SOURCE_FOLDER && RBIMG=SELECT_IMAGE_NAME &&
+  { [ "$RPHASE" = rehearsal ] || [ "$RPHASE" = migration ] || [ "$RPHASE" = operational ]; } &&
+  { [ "$RBIMG" = flash.bin ] || [ "$RBIMG" = flash-current.bin ]; } &&
+  [ "${RB#/}" != "$RB" ] && [ -f "$RB/$RBIMG" ] && [ -s "$RB/mac.txt" ] && [ -f "$RB/SHA256SUMS" ] &&
+  python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$RB/SHA256SUMS" "$RBIMG" &&
+  SESSION="$BK/recovery-session.json" && [ "$(jq -r .phase "$SESSION")" = "$RPHASE" ] && [ "$RB" -ef "$(jq -r .backup_dir "$SESSION")" ] && [ "$RB/$RBIMG" -ef "$(jq -r .image "$SESSION")" ] && [ "$(jq -r .image_sha256 "$SESSION")" = "$(shasum -a 256 < "$RB/$RBIMG" | cut -d ' ' -f 1)" ] && [ "$(jq -r .device_mac "$SESSION")" = "$(cat "$RB/mac.txt")" ] && echo SESSION-MATCHES-SELECTION &&
+  B="$RB" && IMG="$B/$RBIMG" &&
+  P="$BK/$(date +%Y%m%d-%H%M%S)-rollback-gate-only" && mkdir -m 700 "$P" && echo "$P" && [ "$(find "$BK" -maxdepth 1 -name '*-rollback-gate-only' | sort | tail -n 1)" = "$P" ] && echo NEWEST-ROLLBACK-FOLDER &&
+  echo "$B" > "$P/rollback-source.txt" && echo "$RPHASE" > "$P/rollback-phase.txt" && echo "$RBIMG" > "$P/rollback-image.txt" &&
+  echo "ROLLBACK-SOURCE $B IMAGE $RBIMG PHASE $RPHASE" &&
+  (cd "$B" && shasum -a 256 -c SHA256SUMS) > "$P/rollback-sha256sums-check.txt" 2>&1 &&
+  esp read-flash 0 ALL "$P/flash-current.bin" > "$P/read-flash.log" 2>&1 &&
+  rgate
+  ```
+
+  - *Expect:* `SESSION-MATCHES-SELECTION`, the folder path (`…-rollback-gate-only`), `NEWEST-ROLLBACK-FOLDER` (the newest `…-rollback-gate-only` folder, as the emergency block's own check), `ROLLBACK-SOURCE …`, `rgate: rollback image …, bound for phase …` and `GATE-OK`. It writes nothing; its folder keeps the safety read and `rgate`'s records, with no `write-flash.log`.
+  - **No `SESSION-MATCHES-SELECTION`:** the typed selection isn't the bound one (or there is no session). No folder was created and nothing touched the device. Compare with the binding (read-only, [recovery session](#recovery-session)) and fix the typed values; never rebind to make it pass.
+  - The pre-check compares folders and images by file identity (`-ef`), as `rgate` does, and reads the session only to compare it with the typed values, never to supply them.
+- **Then, before anything boots,** 7c with the same `RB` and `RBIMG` and this block's folder (its Launcher variant for a Launcher-layout source such as `O1`), then 7d's boot checks and 7e's final read (their Launcher variants likewise). The rollback has succeeded only when 7c prints `RESTORE-OK` ([below](#if-something-goes-wrong)); for a Launcher-layout source it is complete only when all three have passed: 7c's `RESTORE-OK`, 7d's checks and 7e's `RESTORED-STATE-OK`.
+- **Approvals after the write:** the rollback's approval covers the write only. 7c's and 7e's reads are each approved separately, and 7d's checks on the device need one owner approval for the whole step, as 8i's do.
 
 ## Real migration
 
@@ -1152,7 +1282,7 @@ mkdir -m 700 "$V" && (cd "$X" && shasum -a 256 -c SHA256SUMS) && esp verify-flas
   - No change in `mcdata` is expected at this boot [I]. In rehearsal attempt 2, MeshCore's boot from a packed volume wrote nothing to it.
   - But the deployed build hasn't run on this repacked real filesystem before, so a successful boot alone doesn't establish that the data was preserved.
 - **`R3` is the verified post-migration state and the baseline for 8h,** but only when all of this passes. Without `COMPARE-OK` (for example any change in `mcdata`, or in the guest), stop and report it as a finding. Don't start 8h, and don't widen an allow-list to make it pass. Without `NO-NEW-COREDUMP`, follow *Abnormal behaviour and the `coredump` region* (before 8a).
-- **The full-image rollback image stays `P1`**, bound for `migration` (8a). `R3` could be an `rgate` image only once bound with its Launcher context (`--resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem …`) after a `SHA256SUMS` listing its image is recorded with it; this guide doesn't do that, so `P1` stays bound until the owner decides to rebind (8j).
+- **The full-image rollback image stays `P1`**, bound for `migration` (8a), for the rest of the migration. `R3` and the later checkpoints are never bound. A Launcher-layout read becomes an `rgate` image only through the [operational recovery point](#operational-recovery-point-o1) after 8j: a fresh read, validated against `R4` and accepted, then bound with its Launcher context as its own approved step.
 
 **8h. Save, switch and reload guest data (Cap removed; one owner approval for the whole step).** The guest's first storage use beside the real identity, as in Stage 4 steps 4–8. The agent presents the step before the approval: the intentional profile save, the switches and the reload, with their checkpoints and stop conditions. The approval covers that test activity only, not an unplanned install, table edit, retry, erase, repair or rollback. Each read is a [checkpoint read](#checkpoint-read-read-only) with the real prefix and `--identity-source "$P1/flash.bin" --identity-source-partition spiffs`. Each `compare` passes the roles and the app launched last ([comparing reads](#checkpoint-read-read-only)); the labels are the ones the table listing shows (`meshco` and `bitpir` in the rehearsal). A wrong label fails closed.
 1. **Save:** power on, press Enter, Bit Pirate's tile → Launch, and **save a disposable profile** (no real Wi-Fi or other credentials). This formats its own LittleFS `spiffs`. Note the profile's name. Power off.
@@ -1251,7 +1381,176 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 
     - *Expect:* `…: OK` lines, then the same list again ending with `accounting-review.txt: OK`. It refuses when the read or the comparison didn't record its evidence, when `R4`'s evidence changed, when the `coredump` region changed, or when a line has no explanation (`UNEXPLAINED …`), and then records nothing.
     - This records the review; it doesn't accept anything. **The owner reviews `accounting.txt`, `accounting-review.txt` and both blocks' output** before accepting the migration (#5).
-- **`R4` is the verified record of the accepted migrated state.** `P1` stays bound as the full-image rollback image. `R4` holds a `SHA256SUMS` listing its image and a `mac.txt`, so the owner may later bind it instead, as its own approved decision: `rbind --phase PHASE --replaces migration --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs` with `B` set to `R4` and `IMG` to its `flash-current.bin`. The [emergency rollback](#emergency-rollback-write) block expects a `flash.bin` and refuses `R4`'s folder, so it needs a guide revision before such a binding is relied on.
+- **`R4` is the verified record of the accepted migrated state.** It stays unchanged and unbound; `P1` stays bound as the full-image rollback image until the operational binding below replaces it. The device is used after `R4`, so restoring `R4` would discard that use: the operational recovery point is a fresh read, `O1`, proven against `R4`.
+
+### Operational recovery point (`O1`)
+
+After the migration, `P1` is still the bound rollback image, and restoring it would undo the migration and everything since. The operational recovery point replaces it with **`O1`**: a fresh verified read of the migrated configuration, compared with `R4`, with every difference explained and accepted, then bound for phase `operational` with its Launcher context ([#76](https://github.com/skwid138/cardputer-lab/issues/76)). It keeps the safeguards that protect `P1`: a verified read with its checksum list and MAC record, an explicit binding for a named phase, `rgate`'s device and image checks before any write, and a role-aware verification after a restore (7c–7e's Launcher variants).
+- **Approvals, each its own, each only after this revision is merged:** the `O1` read with its accounting and review (O1a–O1c); the binding's scratch rehearsal (O1d-1); the live binding (O1d-2); the gate-only hardware run (O1e). **No restore is performed to demonstrate the procedure.** The restore itself stays an emergency-only WRITE ([emergency rollback](#emergency-rollback-write)). Its blocks are stub-tested only (`tools/recovery/tests/guide-recovery.bats`) and haven't run on hardware. The underlying `rbind`/`rgate` path restored a disposable Launcher-layout image once, in S6 (private scripts; app slots identical before and after).
+- **`BK`, `P1` and `R4` are session variables:** the private script's header sets each to its literal absolute path ([owner-operated gated writes](#owner-operated-gated-writes)); no block below derives them, and `O1` is set literally on each block's first line.
+- **`P1` and `R4` stay unchanged:** no block below writes to them. Not every block checks both of their `SHA256SUMS`:
+  - O1a checks `P1`'s (`P1`'s image is the identity source, and the device's MAC must equal `P1`'s record), not `R4`'s;
+  - O1b checks `R4`'s, which must list `R4`'s recorded review, not `P1`'s;
+  - O1c checks neither list: it ties the comparison to `R4`'s image by its SHA-256, computed again, and to `O1`'s;
+  - O1d-1's preparation checks neither: only the list of its copy of `O1`. O1d-1's rehearsal and O1d-2 check both lists, with `P1`'s MAC record and the session's `P1` SHA-256;
+  - O1e (the gate-only twin) checks neither: it checks `O1`'s list and the session, and `rgate` checks `O1`'s image.
+- **Refreshing it** is recommended before significant firmware or layout experiments and after meaningful state changes, each time as its own approved step, not on a schedule. **A refresh isn't implemented here:** the blocks below validate and bind only the first snapshot, against `R4` and replacing `P1`'s `migration` binding, and a later snapshot (validated against the last accepted one, bound with `--replaces operational`) needs its own revision of them (a follow-up, tracked in [#76](https://github.com/skwid138/cardputer-lab/issues/76)).
+
+**Preconditions (the owner):** MeshCore launched last, so `otadata` selects `meshco`; then the device powered off, the Cap removed, and the device connected in download mode on one serial port.
+
+**O1a. Read and verify (read-only, the agent).** Into a new folder named by UTC time:
+
+```sh
+umask 077 && PORT=/dev/cu.usbmodemXXXX && PREFIX=XXXXXXXX && printf '%s\n' "$PREFIX" | grep -Eqx '[0-9A-Fa-f]{8}' && O1="$BK/$(date -u +%Y%m%d-%H%M%S)-operational-snapshot" &&
+mkdir -m 700 "$O1" && echo "$O1" && [ "$(find "$BK" -maxdepth 1 -name '*-operational-snapshot' | sort | tail -n 1)" = "$O1" ] && echo NEWEST-SNAPSHOT &&
+(cd "$P1" && shasum -a 256 -c SHA256SUMS) && macrec "$O1/mac.txt" && cmp -s "$P1/mac.txt" "$O1/mac.txt" && security_ok "$O1/security.txt" && esp read-flash 0 ALL "$O1/flash-current.bin" && esp verify-flash 0x0 "$O1/flash-current.bin" &&
+cardlab image verify "$O1/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-pubkey-prefix "$PREFIX" --identity-source "$P1/flash.bin" --identity-source-partition spiffs > "$O1/verify.json" &&
+(cd "$O1" && shasum -a 256 flash-current.bin verify.json mac.txt > SHA256SUMS) && chmod 400 "$O1/flash-current.bin" "$O1/verify.json" "$O1/mac.txt" && echo CHECKPOINT-OK
+jq -r '.checks[] | select(.passed == false) | .name' "$O1/verify.json"
+```
+
+- **Replace `XXXXXXXX`** with the real My ID prefix (8 hex digits) and `PORT` with the device's port. Unedited, the prefix stops the block before it creates a folder or touches the device. *Expect:* the folder path, `NEWEST-SNAPSHOT`, `P1`'s `…: OK`, `Verification successful (digest matched)`, `PASS identity_matches_source`, `CHECKPOINT-OK`, and no names from the last line.
+- That establishes: the same device (its MAC equal to `P1`'s record) with security off; a complete read that matches the flash; the migrated layout, with `mcdata` the first and lowest-offset SPIFFS partition of 0x70000, Launcher's registry established and no app linking `mcdata`; the guest's `spiffs` holding LittleFS; and the real identity file byte-identical to `P1`'s.
+- **No `--guest-sha256`:** the guest may have changed legitimately since `R4` (Bit Pirate used). Its change is accounted for in O1b and explained in O1c, never assumed.
+- **Its record:** `SHA256SUMS` (the image, `verify.json`, `mac.txt`) is written only after every check passed, just before `CHECKPOINT-OK`, and the three files become read-only.
+- **Only the newest snapshot counts** (as 8a's attempts, RT.50). Every later block refuses an `O1` that isn't the newest `…-operational-snapshot` in `BK`, so a run that printed `NEWEST-SNAPSHOT` and then failed supersedes every earlier snapshot. A run that stops before `NEWEST-SNAPSHOT` (no path: a folder of that name exists or couldn't be created; or a clock behind an existing snapshot's name) made no newer one: then **don't use an earlier snapshot**; find the cause and read again, within the approval. Never remove or rename a snapshot folder.
+
+**O1b. Compare with `R4` and generate the accounting (the agent, host only, read-only).** `O1` was read with MeshCore launched last, hence `--expect-boot-b meshco`:
+
+```sh
+umask 077 && O1="$BK/O1_DIR_NAME" &&
+[ "$(find "$BK" -maxdepth 1 -name '*-operational-snapshot' | sort | tail -n 1)" = "$O1" ] && [ ! -e "$O1/compare.json" ] &&
+grep -q '  verify\.json$' "$O1/SHA256SUMS" && (cd "$O1" && shasum -a 256 -c SHA256SUMS) && grep -q '  accounting-review\.txt$' "$R4/SHA256SUMS" && (cd "$R4" && shasum -a 256 -c SHA256SUMS) &&
+cardlab image compare "$R4/flash-current.bin" "$O1/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs --expect-boot-b meshco > "$O1/compare.json" &&
+jq -r '.regions[] | select(.equal == false) | "DIFF \(.name)"' "$O1/compare.json" > "$O1/accounting.txt" &&
+jq -r '.meshcore_files[] | select(.equal == false) | "FILE \(.name) in_r4=\(.in_a) in_o1=\(.in_b)"' "$O1/compare.json" >> "$O1/accounting.txt" &&
+jq -rn --slurpfile a "$R4/verify.json" --slurpfile b "$O1/verify.json" '"FILES r4=\([$a[0].data_partitions[] | select(.label == "mcdata") | .files][0]) o1=\([$b[0].data_partitions[] | select(.label == "mcdata") | .files][0])"' >> "$O1/accounting.txt" &&
+grep -Eq '^FILES r4=[0-9]+ o1=[0-9]+$' "$O1/accounting.txt" && cat "$O1/accounting.txt" &&
+jq -e '[.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:spiffs", "partition:coredump"] == []' "$O1/compare.json" > /dev/null && echo COMPARE-OK &&
+cardlab image compare-unallocated "$R4/flash-current.bin" "$O1/flash-current.bin" --expect-erased 0x730000:0xd0000 > "$O1/unallocated.json" && echo UNALLOCATED-OK &&
+(cd "$O1" && shasum -a 256 compare.json unallocated.json accounting.txt >> SHA256SUMS) && chmod 400 "$O1/compare.json" "$O1/unallocated.json" "$O1/accounting.txt" &&
+jq -e '[.regions[] | select(.equal == false) | .name] | index("partition:coredump") == null' "$O1/compare.json" > /dev/null && echo NO-NEW-COREDUMP && echo O1-COMPARED | tee "$O1/o1-compared.txt"
+```
+
+- **Replace `O1_DIR_NAME`** with the folder's name (the last part of the path O1a printed). *Expect:* `…: OK` lines for `O1` and `R4`, `PASS b_boots_expected_app`, the `DIFF`, `FILE` and `FILES` lines, `COMPARE-OK`, `UNALLOCATED-OK`, `NO-NEW-COREDUMP` and `O1-COMPARED` (also in `$O1/o1-compared.txt`, written only when every step before it passed).
+- That establishes, against the accepted state: the bootloader, the table and every app slot unchanged; the identity identical; the boot selection MeshCore's; the guest's filesystem kept; the free tail still erased and nothing else outside the partitions changed; no `coredump` change.
+- **It needs both records:** `O1`'s read record (its `SHA256SUMS` with `verify.json`) and `R4`'s recorded review (8j), both still verifying.
+- **The allow-list is `mcdata`, `otadata`, `nvs` and the guest's `spiffs`.** It only lets the chain finish recording; it accepts nothing. Every line still needs its explanation (O1c). `coredump` is admitted only so the evidence is recorded; a change stops the chain before `NO-NEW-COREDUMP` and `O1-COMPARED`.
+- **The reports are part of the chain, and there is one comparison per `O1`,** as in 8j (RT.51): a report that can't be generated stops it before `COMPARE-OK`, and the block refuses an `O1` that already holds a `compare.json`. After a failed O1b, a new comparison needs a new O1a read, and the failure is a finding for the owner first.
+- **Account for every line (the agent; nothing is accepted automatically),** within cardlab's reporting:
+  - `DIFF partition:nvs`: Bluetooth bonds, Launcher's bookkeeping (`last_app`, the bond owner tag), PHY calibration, Wi-Fi settings if used;
+  - `DIFF partition:otadata`: the launches since `R4`;
+  - `DIFF partition:mcdata` and its `FILE` lines: messages (`/msgs`, added or evicted), settings changed (`/prefs.json`, `/prefs`), contacts added from adverts (`/contacts3`, with their `/bl/…` blobs), channels only if they were edited (`/channels2`);
+  - `FILES`: the file counts, as in 8j; `FILE` covers only the files cardlab knows (RT.47). The agent may add a private supplemental per-file comparison by name and content that prints no contents, as for `R4`;
+  - **`DIFF partition:spiffs` (the guest):** only with the owner's recorded use of Bit Pirate since `R4` (what it saved). Without that record it is a finding.
+  - Anything else, or a line that can't be explained: stop and present it to the owner. Never widen the allow-list, and don't write an explanation for a change that isn't understood.
+
+**O1c. Record the review and accept `O1` (the agent, host only).** The review goes into `$O1/accounting-review.txt`, in 8a's format (each line of `accounting.txt`, then `: ` and its explanation). Then:
+
+```sh
+umask 077 && O1="$BK/O1_DIR_NAME" &&
+[ "$(cat "$O1/o1-compared.txt")" = O1-COMPARED ] && [ ! -e "$O1/o1-accepted.txt" ] && [ "$(grep -cE '  (accounting-review|guest-baseline)\.txt$' "$O1/SHA256SUMS")" = 0 ] &&
+[ "$(find "$BK" -maxdepth 1 -name '*-operational-snapshot' | sort | tail -n 1)" = "$O1" ] &&
+python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$O1/SHA256SUMS" flash-current.bin verify.json mac.txt compare.json unallocated.json accounting.txt && (cd "$O1" && shasum -a 256 -c SHA256SUMS) &&
+jq -e '.passed == true and ([.checks[] | select(.name == "identity_matches_source") | .passed] == [true])' "$O1/verify.json" > /dev/null &&
+jq -e --arg a "$(shasum -a 256 < "$R4/flash-current.bin" | cut -d ' ' -f 1)" --arg b "$(shasum -a 256 < "$O1/flash-current.bin" | cut -d ' ' -f 1)" '.passed == true and .a.sha256 == $a and .b.sha256 == $b and ([.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:spiffs"] == [])' "$O1/compare.json" > /dev/null && jq -e '.passed == true' "$O1/unallocated.json" > /dev/null &&
+python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$O1/accounting.txt" "$O1/accounting-review.txt" &&
+jq -r '.guest.sha256' "$O1/verify.json" > "$O1/guest-baseline.txt" && grep -Eqx '[0-9a-f]{64}' "$O1/guest-baseline.txt" &&
+(cd "$O1" && shasum -a 256 accounting-review.txt guest-baseline.txt >> SHA256SUMS) && chmod 400 "$O1/accounting-review.txt" "$O1/guest-baseline.txt" "$O1/SHA256SUMS" &&
+echo O1-ACCEPTED | tee "$O1/o1-accepted.txt"
+```
+
+- **Replace `O1_DIR_NAME`** as in O1b. *Expect:* `…: OK` lines for every listed file, then `O1-ACCEPTED` (also in `$O1/o1-accepted.txt`).
+- **It refuses, and records nothing,** unless: O1b's record holds `O1-COMPARED`; `O1` isn't accepted yet and is still the newest snapshot; its `SHA256SUMS` is well formed, lists each of its evidence files exactly once and still verifies; the comparison passed with changes only in the allowed regions (`coredump` not among them) and the unallocated comparison passed, read again from the reports themselves; and every line of `accounting.txt` has an explanation (`UNEXPLAINED …` names one that hasn't).
+- **The new guest baseline:** `guest-baseline.txt` records `O1`'s guest digest (`guest.sha256` from its `verify.json`), checksummed with the review; once `O1` is accepted, it is the guest reference in place of 8h step 2's digest. **No block reads it yet:** passing it as `--guest-sha256` in later checkpoints is a follow-up (tracked in [#76](https://github.com/skwid138/cardputer-lab/issues/76)).
+- **The owner reviews `accounting.txt`, `accounting-review.txt` and the output of O1a–O1c** before deciding on the binding. Acceptance is evidence for that decision, not an approval of it.
+
+**O1d. Bind `O1` for phase `operational`: a scratch rehearsal (O1d-1), then the live binding (O1d-2).** Host only: no step touches the device. Each step has its own approval, in that order: O1d-2 is asked for only after O1d-1 has passed and the real binding still names `P1`.
+
+**O1d-1. Scratch rehearsal (the agent, host only, its own approval).** It runs O1d-2's exact chain on private copies, so the live run's checks, `rbind` and post-checks have all run once before the owner's approval. First copy the session and `O1` into a new scratch folder:
+
+```sh
+umask 077 && O1="$BK/O1_DIR_NAME" && DRY="$BK/$(date -u +%Y%m%d-%H%M%S)-o1-bind-dryrun" && mkdir -m 700 "$DRY" && echo "$DRY" && cp -p "$BK/recovery-session.json" "$DRY/" && cp -Rp "$O1" "$DRY/" && (cd "$DRY/$(basename "$O1")" && shasum -a 256 -c SHA256SUMS) && echo DRYRUN-READY
+```
+
+- *Expect:* the scratch folder's path, `…: OK` lines and `DRYRUN-READY`. The copy's `SHA256SUMS` must verify.
+
+Then the rehearsal, in a subshell. `BK` is the scratch folder only inside it, set literally: **replace `DRY_FOLDER`** with the absolute path the preparation printed. The subshell refuses any `BK` that isn't an absolute `…-o1-bind-dryrun` folder, and the caller's `BK` and `W` stay as they were:
+
+```sh
+( W="" && BK=DRY_FOLDER && case "$BK" in /*-o1-bind-dryrun) ;; *) false ;; esac &&
+umask 077 && W="" && O1="$BK/O1_DIR_NAME" && B="$O1" && IMG="$B/flash-current.bin" &&
+[ "$(cat "$O1/o1-accepted.txt")" = O1-ACCEPTED ] && [ "$(find "$BK" -maxdepth 1 -name '*-operational-snapshot' | sort | tail -n 1)" = "$O1" ] &&
+python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$O1/SHA256SUMS" flash-current.bin verify.json mac.txt compare.json unallocated.json accounting.txt accounting-review.txt guest-baseline.txt && (cd "$O1" && shasum -a 256 -c SHA256SUMS) &&
+jq -e '.passed == true and ([.checks[] | select(.name == "identity_matches_source") | .passed] == [true])' "$O1/verify.json" > /dev/null &&
+jq -e --arg a "$(shasum -a 256 < "$R4/flash-current.bin" | cut -d ' ' -f 1)" --arg b "$(shasum -a 256 < "$O1/flash-current.bin" | cut -d ' ' -f 1)" '.passed == true and .a.sha256 == $a and .b.sha256 == $b and ([.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:spiffs"] == [])' "$O1/compare.json" > /dev/null && jq -e '.passed == true' "$O1/unallocated.json" > /dev/null &&
+python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$O1/accounting.txt" "$O1/accounting-review.txt" &&
+cmp -s "$P1/mac.txt" "$O1/mac.txt" && (cd "$P1" && shasum -a 256 -c SHA256SUMS) && (cd "$R4" && shasum -a 256 -c SHA256SUMS) &&
+jq -e --arg d "$(realpath "$P1")" --arg s "$(shasum -a 256 < "$P1/flash.bin" | cut -d ' ' -f 1)" '.phase == "migration" and .layout == "standalone" and .backup_dir == $d and .image_sha256 == $s' "$BK/recovery-session.json" > /dev/null &&
+W="$BK/$(date -u +%Y%m%d-%H%M%S)-o1-bind-operational" && mkdir -m 700 "$W" && echo "$W" && cp "$BK/recovery-session.json" "$W/session-before.json" &&
+rbind --phase operational --replaces migration --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs &&
+jq -e --arg d "$(realpath "$O1")" --arg i "$(realpath "$IMG")" --arg s "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" --arg m "$(cat "$O1/mac.txt")" '.phase == "operational" and .layout == "launcher" and .backup_dir == $d and .image == $i and .image_sha256 == $s and .device_mac == $m and .resident == "mcdata" and .resident_size == "0x70000" and .guest == "spiffs" and .guest_size == "0x70000" and .guest_filesystem == "littlefs"' "$BK/recovery-session.json" > /dev/null &&
+python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); h = [str(p) for p in sorted(pathlib.Path(sys.argv[2]).glob("*-migration-*.json")) if p.read_bytes() == s]; [print(x) for x in h]; sys.exit(0 if len(h) == 1 else 1)' "$W/session-before.json" "$BK/recovery-session-history" > "$W/history-file.txt" && cat "$W/history-file.txt" &&
+cp "$BK/recovery-session.json" "$W/session-after.json" && chmod 400 "$W/session-before.json" "$W/session-after.json" "$W/history-file.txt" &&
+echo O1-BOUND-OPERATIONAL | tee "$W/o1-bound.txt"
+[ -f "$W/session-before.json" ] && python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); [print("HELD IN " + str(p)) for p in sorted(pathlib.Path(sys.argv[2]).glob("*.json")) if p.read_bytes() == s]' "$W/session-before.json" "$BK/recovery-session-history"
+)
+```
+
+- **Replace `O1_DIR_NAME`** as in O1b, and `DRY_FOLDER` as above. Everything else is O1d-2's chain, unchanged.
+- *Expect:* O1d-2's full output (below), `O1-BOUND-OPERATIONAL` included, with every path inside the scratch folder. Then show the real binding, read-only ([recovery session](#recovery-session)): it must still name `P1` for `migration`, and `$BK/recovery-session-history/` must be unchanged. The scratch folder stays as the rehearsal's record.
+- **Why a subshell:** a prefix assignment (`BK=… umask 077 && …`) applies to its first command only, so the rest of the chain would run against the real `BK` and bind live; and `BK=… &&` in the owner's shell would leave `BK` pointing at the scratch folder for every later block.
+- **Anything else** (no `DRYRUN-READY`, no `O1-BOUND-OPERATIONAL`, or a changed real binding): stop and report; don't ask for O1d-2's approval.
+
+**O1d-2. The live binding (the owner, its own approval, after O1d-1 passed;** it writes `$BK/recovery-session.json` and moves `P1`'s binding into the history). First show the current binding ([recovery session](#recovery-session)); it must name `P1` for `migration`. Then:
+
+```sh
+umask 077 && W="" && O1="$BK/O1_DIR_NAME" && B="$O1" && IMG="$B/flash-current.bin" &&
+[ "$(cat "$O1/o1-accepted.txt")" = O1-ACCEPTED ] && [ "$(find "$BK" -maxdepth 1 -name '*-operational-snapshot' | sort | tail -n 1)" = "$O1" ] &&
+python3 -I -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("ascii", "replace"); l = t.split("\n")[:-1] if t.endswith("\n") else t.split("\n"); n = [x[66:] for x in l]; sys.exit(0 if all(re.fullmatch("[0-9a-f]{64}  [A-Za-z0-9._-]+", x) for x in l) and all(n.count(f) == 1 for f in sys.argv[2:]) else "SHA256SUMS is malformed, or does not list each required file exactly once")' "$O1/SHA256SUMS" flash-current.bin verify.json mac.txt compare.json unallocated.json accounting.txt accounting-review.txt guest-baseline.txt && (cd "$O1" && shasum -a 256 -c SHA256SUMS) &&
+jq -e '.passed == true and ([.checks[] | select(.name == "identity_matches_source") | .passed] == [true])' "$O1/verify.json" > /dev/null &&
+jq -e --arg a "$(shasum -a 256 < "$R4/flash-current.bin" | cut -d ' ' -f 1)" --arg b "$(shasum -a 256 < "$O1/flash-current.bin" | cut -d ' ' -f 1)" '.passed == true and .a.sha256 == $a and .b.sha256 == $b and ([.regions[] | select(.equal == false) | .name] - ["partition:mcdata", "partition:otadata", "partition:nvs", "partition:spiffs"] == [])' "$O1/compare.json" > /dev/null && jq -e '.passed == true' "$O1/unallocated.json" > /dev/null &&
+python3 -I -c 'import sys; a = open(sys.argv[1]).read().splitlines(); r = open(sys.argv[2]).read().splitlines(); m = [l for l in a if not any(x.startswith(l + ": ") and x[len(l) + 2:].strip() for x in r)]; [print("UNEXPLAINED " + l) for l in m]; sys.exit(0 if a and not m else 1)' "$O1/accounting.txt" "$O1/accounting-review.txt" &&
+cmp -s "$P1/mac.txt" "$O1/mac.txt" && (cd "$P1" && shasum -a 256 -c SHA256SUMS) && (cd "$R4" && shasum -a 256 -c SHA256SUMS) &&
+jq -e --arg d "$(realpath "$P1")" --arg s "$(shasum -a 256 < "$P1/flash.bin" | cut -d ' ' -f 1)" '.phase == "migration" and .layout == "standalone" and .backup_dir == $d and .image_sha256 == $s' "$BK/recovery-session.json" > /dev/null &&
+W="$BK/$(date -u +%Y%m%d-%H%M%S)-o1-bind-operational" && mkdir -m 700 "$W" && echo "$W" && cp "$BK/recovery-session.json" "$W/session-before.json" &&
+rbind --phase operational --replaces migration --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-filesystem littlefs &&
+jq -e --arg d "$(realpath "$O1")" --arg i "$(realpath "$IMG")" --arg s "$(shasum -a 256 < "$IMG" | cut -d ' ' -f 1)" --arg m "$(cat "$O1/mac.txt")" '.phase == "operational" and .layout == "launcher" and .backup_dir == $d and .image == $i and .image_sha256 == $s and .device_mac == $m and .resident == "mcdata" and .resident_size == "0x70000" and .guest == "spiffs" and .guest_size == "0x70000" and .guest_filesystem == "littlefs"' "$BK/recovery-session.json" > /dev/null &&
+python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); h = [str(p) for p in sorted(pathlib.Path(sys.argv[2]).glob("*-migration-*.json")) if p.read_bytes() == s]; [print(x) for x in h]; sys.exit(0 if len(h) == 1 else 1)' "$W/session-before.json" "$BK/recovery-session-history" > "$W/history-file.txt" && cat "$W/history-file.txt" &&
+cp "$BK/recovery-session.json" "$W/session-after.json" && chmod 400 "$W/session-before.json" "$W/session-after.json" "$W/history-file.txt" &&
+echo O1-BOUND-OPERATIONAL | tee "$W/o1-bound.txt"
+[ -f "$W/session-before.json" ] && python3 -I -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_bytes(); [print("HELD IN " + str(p)) for p in sorted(pathlib.Path(sys.argv[2]).glob("*.json")) if p.read_bytes() == s]' "$W/session-before.json" "$BK/recovery-session-history"
+```
+
+- **Replace `O1_DIR_NAME`** as in O1b. *Expect:* `…: OK` lines, the record folder's path, `rbind: replaced the binding for phase migration (…/flash.bin)`, `RBIND-OK phase operational: launcher rollback image …/flash-current.bin`, the history file's path, `O1-BOUND-OPERATIONAL` (also in `$W/o1-bound.txt`), then the last line's `HELD IN …` with that history file again.
+- **Nothing is bound unless all of this holds first,** with the reports and the review read again, because checksums alone don't establish acceptance:
+  - `O1`'s acceptance record holds `O1-ACCEPTED`, and `O1` is still the newest snapshot (a newer one, even a failed one, means validating that one instead);
+  - its `SHA256SUMS` is well formed, lists each of its eight files exactly once (as the emergency rollback will require of its image) and still verifies;
+  - the comparison passed with changes only in the allowed regions, no `coredump` change and the unallocated comparison passed; every line of the accounting has an explanation;
+  - `O1`'s MAC record equals `P1`'s, `P1` and `R4` are unchanged, and the current session binds `P1` for `migration`, standalone, with `P1`'s SHA-256. The block checks the session against these literal values and never takes a value from it.
+- **Then `rbind`** binds `O1` only if its image verifies with this Launcher context and `O1`'s `SHA256SUMS`, and moves `P1`'s binding into `$BK/recovery-session-history/`.
+- **After it:** the new session must name `O1`'s folder and image, phase `operational`, the Launcher context, `O1`'s SHA-256 and the same device, and exactly one history file must hold `P1`'s binding byte for byte (`history-file.txt`). The record folder `W` keeps the session before and after, read-only.
+- **The binding is done only when the current run prints `O1-BOUND-OPERATIONAL`** (a record never stands in for the current run's output). A rerun after success refuses at the session check: the session no longer binds `P1`.
+- **Safe stops: no `O1-BOUND-OPERATIONAL` means stop and report.** Nothing is retried, rebound by hand, moved back or rolled back automatically; each of those is its own approved step.
+  - **It stopped before the record folder's path** (a precondition failed): nothing was bound, and `P1` is still bound.
+  - **`rbind` refused before it replaced the binding** (no `rbind: replaced …` line): nothing was bound, and `P1` is still bound. `rbind` writes nothing on any of its checks.
+  - **`rbind` failed after moving `P1`'s binding** ("cannot put the new session in place; no session is bound now"): there is **no active session**, so every gate refuses and nothing can be written (it fails closed). The last line names the exact history file that holds `P1`'s binding, byte-identical to `$W/session-before.json`. Show the session (read-only; the `jq` line in [recovery session](#recovery-session) fails if there is none) and report that file. Don't copy it back by hand: rebinding is its own approved step.
+  - **A post-check failed after `RBIND-OK`:** a new session **is** active, but it isn't verified. Show it read-only and report it with the history file the last line names. Don't use it: run no gate, restore or rebinding against it until the owner decides.
+
+**O1e. Gate-only hardware validation (the agent, read-only, its own approval, after the binding).** Download mode, Cap removed. Run the [emergency rollback](#emergency-rollback-write)'s gate-only twin with `RPHASE=operational`, `RB` = `O1`'s folder and `RBIMG=flash-current.bin`.
+- *Expect:* `SESSION-MATCHES-SELECTION`, the folder path, `ROLLBACK-SOURCE … IMAGE flash-current.bin PHASE operational`, `rgate: rollback image …/flash-current.bin, bound for phase operational (launcher layout)` and `GATE-OK`. Nothing is written.
+- That shows on the real device: the session binds `O1` for this device and phase; the MAC; security off; a safety read that matches the flash; `O1` verifying with its Launcher context; and the session and image unchanged at the end.
+- **The negative cases are covered offline** by the tests, all refused before any write: `RPHASE=migration` with `P1`'s folder, `R4`'s folder, `RBIMG=flash.bin` in `O1`'s folder, an unlisted phase, and a malformed or ambiguous `SHA256SUMS`. The twin's pre-check refuses the stale ones before any folder or device access.
+- **Optionally, one refusal on the real session, with no device:** before connecting the device, run the twin once with `RPHASE=migration`, `RB` = `P1`'s folder and `RBIMG=flash.bin`. *Expect:* no `SESSION-MATCHES-SELECTION`, no folder path, and no device access.
+- A failure: before the device checks (a session message), fix the typed values; never rebind silently. A device check failing (MAC, security, safety read) or `O1` no longer verifying: stop and report; the binding stays. Rebinding `P1` (`rbind --replaces operational`) is its own approval.
+
+**`O1` is internal flash, not an SD backup.**
+- A restore of `O1` writes the 8 MiB flash only: the bootloader, the table, Launcher, MeshCore and its `mcdata`, Bit Pirate and its `spiffs`, NVS (Bluetooth bonds, Launcher's registry) and `otadata`.
+- **It neither captures nor restores the SD card,** which Launcher uses for installs and its own files [I]:
+  - the firmware files Launcher installs from (`/firmware/<id>/<version>/<asset>`, checked by `cardlab sd status`), needed to reinstall or add an app;
+  - Launcher's own files: `/config.conf`, `/downloads` and the partition backups in `/bkp`. `/bkp` holds no verified copy of `mcdata` ([rules while Launcher is installed](#rules-while-launcher-is-installed)) and is not part of this recovery point;
+  - anything an app writes to the card.
+- **Separate, verified SD backups are a future need,** for a separate future issue, with their own approval and integrity checks. Generalized SD synchronization is out of scope here.
 
 ## Acceptance
 
@@ -1286,15 +1585,18 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | A `DIFF`, `FILE` or `FILES` line can't be explained | A finding: don't write an explanation for it and don't accept `P1`. Present it to the owner. Never widen the allow-list |
 | 8a's acceptance prints no `P1-ACCEPTED` | Nothing was accepted. `UNEXPLAINED …` names a line without an explanation; otherwise the attempt holds no `P1-VERIFIED`, is already accepted, isn't `P1`'s newest attempt, or `P1` or its evidence changed since the verification (a `FAILED` line). Verify again in a new attempt if needed; never reuse an earlier one |
 | The binding or 8c stops before `rbind` or the safety read, with nothing more than a `cat: …: No such file or directory` line or `FAILED` lines | `P1`'s newest attempt holds no `P1-ACCEPTED`, or isn't the attempt named, or its `SHA256SUMS` no longer verifies or doesn't list the review, or `ACCEPTANCE_DIR_NAME` is unedited. Nothing was bound or written. A newer attempt (even a failed one) means verifying and accepting again in a new attempt, and so does any failed verification run, even one that made no newer attempt (row above) |
+| No recovery session after a failed O1d-2 (`rbind` moved `P1`'s binding to the history and couldn't put `O1`'s in place) | Nothing can be restored until a separately approved `rbind` binds a source again: every gate refuses. Don't copy the history file back by hand. Report the history file O1d-2's last line named ([O1d-2](#operational-recovery-point-o1)) |
 | `rbind` prints no `RBIND-OK` | Don't assume the previous binding is still in place: a failure after `rbind` moved it into `$BK/recovery-session-history/` leaves no active session. Show the session and list the history folder (read-only), and report. No automatic retry; another attempt is its own approval |
 | 8c's post-write verification prints no `ONLY-LAUNCHER-CHANGED` | Don't boot. Keep the device connected, powered and in download mode; keep `P` and `L`; report. With approval, the [emergency rollback](#emergency-rollback-write) to `P1` |
 | 8d's checkpoint finds no identity in `mcdata`, or no `TEMPORARY-IDENTITY-NOT-P1` | Stop and report; don't complete onboarding to work around it, and don't ask for approval 3. The procedure needs a revision |
 | 8g prints no `CHECKPOINT-OK` | Read which line is missing: `verify` (identity, guest erased), `compare` (code, boot selection, identity), `compare-unallocated`, `COMPARE-OK` (a region outside the allow-list changed, such as `mcdata` or the guest) or `NO-NEW-COREDUMP` (a `coredump` change; row below). Any of these is a finding: keep `V` and `R3`, don't start 8h, and don't widen the allow-list. Report the `DIFF` and `FILE` lines |
 | 8j's comparison prints no `COMPARE-OK`, or refuses to start | `R4`'s read didn't record its checkpoint (no `SHA256SUMS` listing `verify.json`, or a `FAILED` line), a report couldn't be generated (a missing report list, `verify.json` or count, invalid JSON, a count that isn't a whole number), the allow-list refused a region (shown in the printed `DIFF` lines), `cardlab image compare` failed, or `R4` already holds a comparison. Nothing is recorded as accounted. Keep `R4`, report, and don't reuse its output; a new comparison needs a new 8j read |
 | 8j's review records nothing | `UNEXPLAINED …` names a line without an explanation; otherwise the read or the comparison didn't record its evidence, `R4`'s evidence changed (a `FAILED` line), or the `coredump` region changed. Don't accept the migration; report |
+| The emergency rollback, its twin, 7c or 7e's final read prints no folder path, or no `NEWEST-ROLLBACK-FOLDER`, `NEWEST-RESTORE-VERIFICATION` or `NEWEST-FINAL-READ` | The run made no newer folder and touched nothing on the device. Without a folder path: a precondition failed (an unedited or wrong value, a record that doesn't hold its success line, a changed source), or a folder of that name exists (from the same second) or couldn't be created. With the path but no newest-folder line: the clock is behind an existing folder of that kind ([folder names and the clock](#emergency-rollback-write)); if that folder's name is ahead of the correct time, stop and ask the owner. An earlier folder still looks current: don't review an earlier final read or rely on an earlier `RESTORED-STATE-OK`. Find the cause; a read (7c, 7e) may run again within its own approval, but another restore is a new WRITE with its own approval. Never remove or rename a folder |
+| 7e's review (Launcher variant) prints no `RESTORED-STATE-OK`, or ends with an error | **If the folder's `SHA256SUMS` doesn't list `accounting-review.txt`, nothing was recorded:** `UNEXPLAINED …` names a line without an explanation (complete it and run the review again), or the folder isn't the newest final read, of the newest passed 7c and the newest restore (a later one that printed its newest-folder line retires it, even if it failed); its `SHA256SUMS` doesn't list exactly the read's six files, still verifying; it already holds `restored-state-ok.txt`; or a report fails when read again. Report anything but an explanation or a mistyped folder name. **If it lists the review,** the review was partly recorded (a failure at its `chmod` or `tee`): don't edit the records or run the review over that folder again; report. A new review then needs a new 7e read |
 | A comparison stops just before `NO-NEW-COREDUMP` (8e, 8g, 8h, 8j) | The `coredump` region changed between consecutive reads: an unexpected persistent change, possibly a new crash dump, whose cause the bytes alone don't establish. Stop, keep both reads, and review the evidence before the next step ([abnormal behaviour and the `coredump` region](#real-migration), before 8a). Older bytes in `coredump` are not new |
 | An unexpected restart, freeze, boot loop or crash screen, even with `NO-NEW-COREDUMP` | A finding: an unchanged `coredump` doesn't rule out a reset or hang. Stop interacting, power off at a safe boundary (never during an install, erase or table write), take a checkpoint read as evidence, and report |
-| `rgate` says the recovery session binds another source or phase, or is missing or invalid | Nothing was written: it stopped before its device checks. Compare the binding (`jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"`) with the block's `B`/`RB` and `RPHASE`, and fix the block. Rebind only with approval ([recovery session](#recovery-session)) |
+| `rgate` says the recovery session binds another source or phase, or is missing or invalid | Nothing was written: it stopped before its device checks. Compare the binding (`jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"`) with the block's `B`/`RB`, `RBIMG` and `RPHASE`, and fix the block. Rebind only with approval ([recovery session](#recovery-session)) |
 | `egate` prints no `EGATE-OK` | Nothing was erased. Read the reason it names (and `$R2/erase-plan.json`); don't change the range by hand |
 | `echeck` prints no `ECHECK-OK` | Don't boot. Keep the device in download mode and keep `R2`, `E` and their evidence. If only `range_0_erased` fails and `OUTSIDE-RANGE-EQUALS-R2` printed, a retry follows 8e2's procedure: a fresh read `R2R` checked against `R2`, the agent's gate-only `egate` on it, and a new approval. `R2` stays the baseline. If anything outside the range changed, use the [emergency rollback](#emergency-rollback-write) to `P1`, with approval |
 | `echeck` says `… holds no passed egate run` after the erase | `egate` was run on its gate folder (`R2`, or `R2R` after a retry) again after the erase and set its recorded range aside. In the command below, use that folder for `R2`. Nothing more was erased. Don't move files back by hand; check the erase read-only instead: `cardlab region verify-erase "$P1/flash.bin" "$R2/flash-current.bin" "$E/flash-current.bin" --resident mcdata --resident-size 0x70000 --guest spiffs --guest-size 0x70000 --guest-app bitpir --guest-artifact "$FWCACHE/bit-pirate/v1.8/bit_pirate_18_cardputer-adv.bin" --guest-artifact-sha256 822f66b83f25140964a1e8f25c2853f79bbf6da5498623169607c0467c8d5eab` must end with `passed`. Then report before 8f (8f needs `posterase-ok.txt`, which this path doesn't write) |
@@ -1306,7 +1608,7 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | `compare-unallocated` doesn't pass | Something wrote outside every partition, or the erased free tail isn't `0xFF` any more. Nothing was written by the check. Stop, keep both reads and report |
 | A checkpoint fails `guest_unchanged` after the guest's save | The guest's bytes changed after its last intentional save (a reload, a switch, or MeshCore's radio or Bluetooth activity). Stop, keep both reads and report it as a finding; don't add `partition:spiffs` to an allow-list |
 | A gate prints `…; nothing was written` about `gate-history` | An earlier run's records couldn't be moved aside (for example a file named `gate-history` in the folder). Nothing was written; fix the folder and run the gate again |
-| MeshCore shows onboarding after a write | **Don't complete it.** Power off. With approval, the [emergency rollback](#emergency-rollback-write) to `P0` (`RPHASE=rehearsal`) or `P1` (`RPHASE=migration`) |
+| MeshCore shows onboarding after a write | **Don't complete it.** Power off. With approval, the [emergency rollback](#emergency-rollback-write) to the bound source: `P0` (`RPHASE=rehearsal`, `RBIMG=flash.bin`), `P1` (`RPHASE=migration`, `RBIMG=flash.bin`) or, once it is bound, `O1` (`RPHASE=operational`, `RBIMG=flash-current.bin`) |
 | MeshCore shows onboarding after a guest was installed or used | **Don't complete it.** Power off and take a checkpoint read into a new directory, as evidence. The guest probably shares MeshCore's partition (rehearsal attempt 1). A rollback needs approval |
 | A checkpoint after the rename shows no `mcdata` | The rename wasn't written. Rename again, then Apply Changes |
 | Launcher's delete confirmation reads "… + SPIFFS?" or "… + FAT?" | **Cancel.** The app links a data partition that the delete would erase. Take a checkpoint read with `--deleting APP` |
@@ -1318,4 +1620,4 @@ jq -r '.checks[] | select(.passed == false) | .name' "$R4/verify.json"
 | Power lost during a Launcher partition-table write; device boot-loops | Manual download mode, then (with approval) the [emergency rollback](#emergency-rollback-write) |
 | Bit Pirate or another guest overwrote `mcdata` | The [emergency rollback](#emergency-rollback-write) (with approval), then review the guest against the rules above |
 
-**A rollback has succeeded only when its verification passes.** `rgate` checks before writing that the image is a verified full image of this device; that makes a rollback safe to attempt, not certain to finish. Success is the read-only verification afterwards (7c's checks against the selected image). If the write is interrupted (power loss, an unplugged cable, summary lines missing after `GATE-OK`) or that verification fails, the flash may be partly written and its state is unknown: don't boot it. Put it in download mode (hold G0 while connecting USB), take a read-only read as evidence, and report. Another attempt is a new write with its own approval.
+**A rollback has succeeded only when its verification passes.** `rgate` checks before writing that the image is a verified full image of this device; that makes a rollback safe to attempt, not certain to finish. Success is the read-only verification afterwards (7c's checks against the selected image, or its Launcher variant's for a Launcher-layout source such as `O1`). If the write is interrupted (power loss, an unplugged cable, summary lines missing after `GATE-OK`) or that verification fails, the flash may be partly written and its state is unknown: don't boot it. Put it in download mode (hold G0 while connecting USB), take a read-only read as evidence, and report. Another attempt is a new write with its own approval.
