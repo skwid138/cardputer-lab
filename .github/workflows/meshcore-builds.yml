@@ -253,7 +253,13 @@ jobs:
 
       - name: Every published recipe is built and recorded
         run: |
-          # A recipe added to recipes/ must be built here and have a recorded build to compare with.
+          # A recipe added to recipes/ must be built here and have a recorded build to compare with. A recorded
+          # build that is not path-dependent must name its masked digest and the host that enforces it: without
+          # them the compare step would only report drift, never fail on it.
+          if ! jq -e 'type == "object"' <<<"$RECORDED" >/dev/null; then
+            echo "::error::RECORDED is not a JSON object"
+            exit 1
+          fi
           missing=0
           for f in research/meshcore-builds/recipes/*.json; do
             r=$(basename "$f" .json)
@@ -264,8 +270,16 @@ jobs:
                 missing=1
                 ;;
             esac
-            if [ "$(jq -r --arg r "$r" '.[$r].firmware_version' <<<"$RECORDED")" = null ]; then
-              echo "::error::recipe $r has no recorded build in RECORDED"
+            # Anything but "ok" (a jq failure included) fails the job.
+            verdict=$(jq -r --arg r "$r" '.[$r] |
+              if . == null then "has no recorded build in RECORDED"
+              elif (.firmware_version | type) != "string" then "has no recorded firmware_version"
+              elif (.path_dependent | type) != "boolean" then "has no recorded path_dependent"
+              elif .path_dependent == false and ((.masked | type) != "string" or (.masked_host | type) != "string")
+              then "is path-independent but has no masked digest or masked_host to enforce"
+              else "ok" end' <<<"$RECORDED") || verdict="cannot be read from RECORDED"
+            if [ "$verdict" != ok ]; then
+              echo "::error::recipe $r $verdict"
               missing=1
             fi
           done
