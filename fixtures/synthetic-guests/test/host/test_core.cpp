@@ -2,6 +2,8 @@
 #include "fake_storage.h"
 #include "fixture_core.h"
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
