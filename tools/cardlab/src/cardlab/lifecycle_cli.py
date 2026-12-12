@@ -97,6 +97,13 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     )
     decode.add_argument("dump", type=Path)
     decode.add_argument("--ring-sectors", type=_size, default=lifecycle.CARDPUTER_ADV_RING_SECTORS)
+    decode.add_argument(
+        "--require",
+        choices=["ok"],
+        help="exit 1 unless the region is ok (a valid record in force) with no operation pending "
+        "and no slot or data in flux; a blank region then fails. Without it, a blank region "
+        "(never written, or a cut first write) passes as a plain inspection.",
+    )
 
 
 def _read(path: Path) -> bytes:
@@ -116,7 +123,12 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             decoded = lifecycle.decode_region(_read(args.dump), args.ring_sectors)
         except ValueError as error:
             raise UsageError(str(error)) from error
-        return _report(decoded["status"] in ("ok", "blank"), **decoded)
+        passed = decoded["status"] in ("ok", "blank")
+        if args.require == "ok":
+            met = decoded["status"] == "ok" and decoded["pending_operation"] is False
+            decoded["requirement"] = {"require": "ok", "met": met}
+            passed = met
+        return _report(passed, **decoded)
     if args.command == "manifest":
         image = _read(args.image)
         name = args.name or args.app_id

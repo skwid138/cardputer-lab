@@ -125,8 +125,140 @@ static void test_boot_counter_and_user_note_do_not_disturb_integrity() {
     CHECK(appendNote(fs, "edited by the owner"));
     Report r = verify(fs, A, kPart);
     CHECK(r.pass && r.counter == 2 && r.noteBytes > 10);
-    fs.files.erase(kNotePath); // the note is user data: its absence is not an integrity failure
-    CHECK(verify(fs, A, kPart).pass);
+}
+
+static void test_the_note_is_user_data_but_keeps_its_header_and_the_volume_has_no_strays() {
+    FakeStorage base;
+    CHECK(provision(base, A, Profile::P25, kPart));
+    { // the owner may add text after the header
+        FakeStorage fs = base;
+        CHECK(appendNote(fs, "x"));
+        CHECK(verify(fs, A, kPart).pass);
+    }
+    { // gone, emptied, another app's, or cut into the header: not this app's state
+        FakeStorage gone = base;
+        gone.files.erase(kNotePath);
+        CHECK(verify(gone, A, kPart).first == Fail::NoteBad);
+        for (const char *bad : {"", "note from fixture-b\n", "note from fixt", "note from fixture-a"}) {
+            FakeStorage fs = base;
+            fs.files[kNotePath] = bad;
+            Report r = verify(fs, A, kPart);
+            CHECK(!r.pass);
+            CHECK(r.first == Fail::NoteBad);
+        }
+    }
+    // Files anywhere else are strays: at the top level, under /user, or deep below /data.
+    for (const char *stray : {"/foo.bin", "/user/other.txt", "/data/sub/x.bin", "/data/sub/deeper/y.bin", "/zzz/a"}) {
+        FakeStorage fs = base;
+        fs.files[stray] = "stray";
+        Report r = verify(fs, A, kPart);
+        CHECK(!r.pass);
+        CHECK(r.first == Fail::ExtraFile);
+        CHECK(r.firstPath == stray);
+    }
+}
+
+static void test_the_fake_lists_one_level_like_the_device() {
+    FakeStorage fs;
+    fs.files["/a"] = "1";
+    fs.files["/d/b"] = "2";
+    fs.files["/d/e/c"] = "3";
+    std::vector<Storage::Entry> out;
+    CHECK(fs.list("/", out));
+    CHECK(out.size() == 2); // /a and the directory /d
+    out.clear();
+    CHECK(fs.list("/d", out));
+    CHECK(out.size() == 2); // /d/b and the directory /d/e
+    out.clear();
+    CHECK(fs.list("/missing", out) && out.empty());
+}
+
+static void test_the_fingerprint_tells_states_apart_and_is_reproducible() {
+    FakeStorage a1, a2;
+    CHECK(provision(a1, A, Profile::P25, kPart));
+    CHECK(provision(a2, A, Profile::P25, kPart));
+    Report r1 = verify(a1, A, kPart), r2 = verify(a2, A, kPart);
+    CHECK(r1.contentId.size() == 12 && r1.stateId.size() == 12);
+    CHECK(r1.contentId == r2.contentId && r1.stateId == r2.stateId); // identical states, identical ids
+    CHECK(r1.contentId != r1.stateId);                                // the counter is in stateId only
+    // Only the note differs: both ids change, the pass line changes (note= length and id=).
+    FakeStorage note = a1;
+    CHECK(appendNote(note, "edited"));
+    Report rn = verify(note, A, kPart);
+    CHECK(rn.pass && rn.contentId != r1.contentId && rn.stateId != r1.stateId);
+    CHECK(reportLine(rn) != reportLine(r1));
+    // Same length, different text: the note's length alone would not tell these apart.
+    FakeStorage n1 = a1, n2 = a1;
+    CHECK(appendNote(n1, "aaaa"));
+    CHECK(appendNote(n2, "bbbb"));
+    CHECK(n1.files[kNotePath].size() == n2.files[kNotePath].size());
+    CHECK(verify(n1, A, kPart).contentId != verify(n2, A, kPart).contentId);
+    // Only the counter differs: stateId changes, contentId (and so the id= on screen) does not.
+    FakeStorage ctr = a1;
+    CHECK(bumpBootCounter(ctr) == 1);
+    Report rc = verify(ctr, A, kPart);
+    CHECK(rc.pass && rc.counter == 1);
+    CHECK(rc.stateId != r1.stateId && rc.contentId == r1.contentId);
+    CHECK(reportLine(rc) != reportLine(r1)); // counter= is shown
+    // A state is not its generation twin after a data change either, and apps never share ids.
+    FakeStorage other;
+    CHECK(provision(other, B, Profile::P25, kPart));
+    CHECK(verify(other, B, kPart).contentId != r1.contentId);
+    FakeStorage p75;
+    CHECK(provision(p75, A, Profile::P75, kPart));
+    CHECK(verify(p75, A, kPart).contentId != r1.contentId);
+    CHECK(reportLine(verify(n1, A, kPart)) != reportLine(verify(n2, A, kPart))); // same note length: the id differs
+    CHECK(reportLine(r1).find(" note=" + std::to_string(r1.noteBytes) + " ") != std::string::npos);
+    // The fingerprint covers paths and lengths, not just the bytes, and not the listing order.
+    FakeStorage p1, p2, p3, p4;
+    p1.files["/a"] = "x";
+    p2.files["/b"] = "x";
+    CHECK(fingerprint(p1, true) != fingerprint(p2, true));
+    p3.files["/a"] = std::string("x/b\0y", 5);
+    p4.files["/a"] = "x";
+    p4.files["/b"] = "y";
+    CHECK(fingerprint(p3, true) != fingerprint(p4, true));
+    FakeStorage rev = a1;
+    rev.reverseList = true;
+    CHECK(fingerprint(rev, true) == r1.stateId && fingerprint(rev, false) == r1.contentId);
+    CHECK(verify(rev, A, kPart).pass);
+    // Independent of insertion order; empty volume is well defined.
+    FakeStorage empty;
+    CHECK(fingerprint(empty, true).size() == 12);
+    // Restoring a saved copy restores the fingerprint exactly.
+    FakeStorage saved = note;
+    FakeStorage restored;
+    restored.files = saved.files;
+    CHECK(verify(restored, A, kPart).contentId == rn.contentId);
+}
+
+static void test_an_unmounted_volume_is_a_visible_failure() {
+    Report r = notMounted();
+    CHECK(!r.pass && r.first == Fail::NotMounted);
+    CHECK(reportLine(r) == "FAIL not-mounted");
+}
+
+static void test_every_generated_file_is_verified_for_every_profile() {
+    for (Profile p : {Profile::P25, Profile::P75, Profile::NearFull}) {
+        FakeStorage base;
+        CHECK(provision(base, A, p, kPart));
+        std::vector<FileSpec> specs = planFiles(p, kPart);
+        for (const FileSpec &spec : specs) {
+            for (uint32_t off : {0u, spec.size / 2, spec.size - 1}) {
+                FakeStorage fs = base;
+                fs.files[spec.path][off] ^= 0x80;
+                Report r = verify(fs, A, kPart);
+                CHECK(!r.pass && r.first == Fail::FileHashBad && r.firstPath == spec.path);
+                CHECK(reportLine(r).rfind("FAIL ", 0) == 0);
+            }
+            FakeStorage cut = base;
+            cut.files[spec.path].pop_back();
+            CHECK(verify(cut, A, kPart).first == Fail::FileSizeBad);
+            FakeStorage gone = base;
+            gone.files.erase(spec.path);
+            CHECK(verify(gone, A, kPart).first == Fail::FileMissing);
+        }
+    }
 }
 
 static void test_counter_is_never_invented() {
@@ -136,6 +268,8 @@ static void test_counter_is_never_invented() {
     CHECK(provision(fs, A, Profile::Empty, kPart));
     fs.files[kCounterPath] = "boot x\n";
     CHECK(bumpBootCounter(fs) == 0);
+    CHECK(verify(fs, A, kPart).first == Fail::CounterBad);
+    fs.files[kCounterPath] = "boot 007\n"; // not canonical
     CHECK(verify(fs, A, kPart).first == Fail::CounterBad);
     fs.files[kCounterPath] = "boot 4294967295\n"; // would wrap
     CHECK(bumpBootCounter(fs) == 0);
@@ -205,8 +339,11 @@ static void test_one_apps_state_never_verifies_as_the_others() {
         CHECK(provision(fa, A, p, kPart));
         CHECK(provision(fb, B, p, kPart));
         CHECK(verify(fa, A, kPart).pass && verify(fb, B, kPart).pass);
-        CHECK(verify(fa, B, kPart).first == Fail::WrongApp);
-        CHECK(verify(fb, A, kPart).first == Fail::WrongApp);
+        for (Report x : {verify(fa, B, kPart), verify(fb, A, kPart)}) {
+            CHECK(x.first == Fail::WrongApp);
+            CHECK(!x.pass);
+            CHECK(reportLine(x).rfind("FAIL ", 0) == 0);
+        }
         if (p != Profile::Empty) CHECK(fa.files["/data/000.bin"] != fb.files["/data/000.bin"]);
     }
     // A forged header does not help: the other app's files under this app's manifest fail on content.
@@ -220,7 +357,7 @@ static void test_one_apps_state_never_verifies_as_the_others() {
     CHECK(!r.pass && r.first == Fail::FileHashBad);
     // Same app id, another seed (a regenerated fixture) is a different state too.
     Identity reseeded{"fixture-a", A.seed ^ 1};
-    CHECK(verify(fa, reseeded, kPart).first == Fail::WrongSeed);
+    CHECK(verify(fa, reseeded, kPart).first == Fail::WrongSeed && !verify(fa, reseeded, kPart).pass);
     // A manifest of another app with a repaired self-hash is still caught by the exact comparison.
     FakeStorage repaired = fb;
     std::string m = buildManifest(B, Profile::P25, kPart);
@@ -239,12 +376,14 @@ static void test_one_apps_state_never_verifies_as_the_others() {
     forgedM += "manifest_sha256 " + Sha256::hexOf(reinterpret_cast<const uint8_t *>(forgedM.data()), forgedM.size()) + "\n";
     repaired.files[kManifestPath] = forgedM;
     CHECK(verify(repaired, A, kPart).first == Fail::ManifestMismatch);
+    CHECK(!verify(repaired, A, kPart).pass);
 }
 
 static void test_a_different_partition_size_is_a_different_state() {
     FakeStorage fs;
     CHECK(provision(fs, A, Profile::P75, kPart));
     CHECK(verify(fs, A, 0x80000).first == Fail::WrongPartition);
+    CHECK(!verify(fs, A, 0x80000).pass);
 }
 
 static void test_reprovision_replaces_the_previous_state() {
@@ -312,6 +451,11 @@ int main(int argc, char **argv) {
         T(test_occupancy_targets_fit_the_partition),
         T(test_provision_then_verify_passes_for_every_profile),
         T(test_boot_counter_and_user_note_do_not_disturb_integrity),
+        T(test_the_note_is_user_data_but_keeps_its_header_and_the_volume_has_no_strays),
+        T(test_the_fake_lists_one_level_like_the_device),
+        T(test_the_fingerprint_tells_states_apart_and_is_reproducible),
+        T(test_an_unmounted_volume_is_a_visible_failure),
+        T(test_every_generated_file_is_verified_for_every_profile),
         T(test_counter_is_never_invented),
         T(test_verify_detects_corruption_truncation_loss_and_extras),
         T(test_one_apps_state_never_verifies_as_the_others),

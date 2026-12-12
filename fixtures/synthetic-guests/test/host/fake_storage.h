@@ -3,12 +3,15 @@
 #define FIXTURE_FAKE_STORAGE_H
 
 #include "fixture_core.h"
+#include <algorithm>
 #include <map>
+#include <set>
 
 class FakeStorage : public fx::Storage {
 public:
     std::map<std::string, std::string> files;
     size_t capacity = 0x70000; // bytes of file data the volume accepts (0: no limit)
+    bool reverseList = false;  // list in reverse order: nothing may depend on the listing order
     long failWriteAfter = -1;  // fail the Nth write call (counted from 0) and every later one; -1: never
     long failWriteOnce = -1;   // fail only the Nth write call (a transient error); -1: never
     long failCloseAt = -1;     // fail the Nth close (a flush error at the end of a file); -1: never
@@ -32,11 +35,22 @@ public:
         return true;
     }
     bool exists(const char *path) override { return files.count(path) != 0; }
-    bool list(const char *dir, std::vector<std::string> &out) override {
+    // One level only, like the device's LittleFS: files and the directories implied by paths.
+    bool list(const char *dir, std::vector<Entry> &out) override {
         out.clear();
-        std::string prefix = std::string(dir) + "/";
-        for (auto &f : files)
-            if (f.first.compare(0, prefix.size(), prefix) == 0) out.push_back(f.first);
+        std::string prefix = std::string(dir == std::string("/") ? "" : dir) + "/";
+        std::set<std::string> dirs;
+        for (auto &f : files) {
+            if (f.first.compare(0, prefix.size(), prefix) != 0) continue;
+            std::string rest = f.first.substr(prefix.size());
+            size_t slash = rest.find('/');
+            if (slash == std::string::npos)
+                out.push_back({f.first, false});
+            else
+                dirs.insert(prefix + rest.substr(0, slash));
+        }
+        for (const std::string &d : dirs) out.push_back({d, true});
+        if (reverseList) std::reverse(out.begin(), out.end());
         return true;
     }
     bool remove(const char *path) override { return files.erase(path) != 0; }

@@ -1,5 +1,6 @@
 #include "fixture_core.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -215,6 +216,7 @@ bool readAll(Storage &fs, const char *path, std::string &out) {
 
 bool parseCounter(const std::string &s, uint32_t &n) {
     if (s.size() < 6 || s.compare(0, 5, "boot ") != 0 || s.back() != '\n') return false;
+    if (s.size() > 7 && s[5] == '0') return false; // canonical decimal: no leading zeros
     uint64_t v = 0;
     for (size_t i = 5; i + 1 < s.size(); ++i) {
         if (s[i] < '0' || s[i] > '9' || (v = v * 10 + uint32_t(s[i] - '0')) > 0xFFFFFFFEull) return false;
@@ -225,10 +227,10 @@ bool parseCounter(const std::string &s, uint32_t &n) {
 } // namespace
 
 bool provision(Storage &fs, const Identity &id, Profile p, uint32_t partitionSize) {
-    std::vector<std::string> old;
+    std::vector<Storage::Entry> old;
     if (!fs.list(kDataDir, old)) return false;
-    for (const std::string &f : old)
-        if (!fs.remove(f.c_str())) return false;
+    for (const Storage::Entry &f : old)
+        if (!f.dir && !fs.remove(f.path.c_str())) return false;
     fs.remove(kManifestPath); // a state being rewritten has no manifest until it is complete
     std::vector<FileSpec> specs = planFiles(p, partitionSize);
     for (size_t i = 0; i < specs.size(); ++i) {
@@ -259,6 +261,7 @@ bool appendNote(Storage &fs, const char *text) {
     std::string s;
     readAll(fs, kNotePath, s);
     if (s.size() > 512) s.clear(); // a short note; keep it from growing the volume
+    if (s.empty() || s.back() != '\n') s = "note from ?\n"; // never write a headerless note
     return writeAll(fs, kNotePath, s + text + "\n");
 }
 
@@ -272,6 +275,8 @@ const char *failName(Fail f) {
         case Fail::WrongSeed: return "wrong-seed";
         case Fail::WrongPartition: return "wrong-partition-size";
         case Fail::ProfileUnknown: return "profile-unknown";
+        case Fail::NotMounted: return "not-mounted";
+        case Fail::NoteBad: return "note-bad";
         case Fail::ManifestMismatch: return "manifest-mismatch";
         case Fail::FileMissing: return "file-missing";
         case Fail::FileSizeBad: return "file-size-bad";
@@ -283,6 +288,18 @@ const char *failName(Fail f) {
 }
 
 namespace {
+bool walk(Storage &fs, const std::string &dir, std::vector<std::string> &files) {
+    std::vector<Storage::Entry> entries;
+    if (!fs.list(dir.c_str(), entries)) return false;
+    for (const Storage::Entry &e : entries) {
+        if (e.dir) {
+            if (!walk(fs, e.path, files)) return false;
+        } else {
+            files.push_back(e.path);
+        }
+    }
+    return true;
+}
 struct Collector {
     Report &r;
     void add(Fail f, const std::string &path) {
@@ -299,6 +316,26 @@ bool keyed(const std::string &line, const char *key, std::string &value) {
     return true;
 }
 } // namespace
+
+std::string fingerprint(Storage &fs, bool includeCounter) {
+    std::vector<std::string> files;
+    if (!walk(fs, "/", files)) return "";
+    std::sort(files.begin(), files.end());
+    Sha256 h;
+    for (const std::string &f : files) {
+        if (!includeCounter && f == kCounterPath) continue;
+        std::string content;
+        readAll(fs, f.c_str(), content);
+        h.update(reinterpret_cast<const uint8_t *>(f.c_str()), f.size() + 1);
+        uint8_t len[4];
+        for (int i = 0; i < 4; ++i) len[i] = uint8_t(content.size() >> (8 * i));
+        h.update(len, 4);
+        h.update(reinterpret_cast<const uint8_t *>(content.data()), content.size());
+    }
+    uint8_t d[32];
+    h.final(d);
+    return Sha256::hex(d).substr(0, 12);
+}
 
 Report verify(Storage &fs, const Identity &id, uint32_t partitionSize) {
     Report r;
@@ -361,25 +398,49 @@ Report verify(Storage &fs, const Identity &id, uint32_t partitionSize) {
             c.add(Fail::FileHashBad, specs[i].path);
         }
     }
+    // Everything on the volume must be one of the fixture's own files: nothing stray at the top
+    // level or under /data, however deep.
     std::vector<std::string> present;
-    if (fs.list(kDataDir, present))
+    if (!walk(fs, "/", present)) {
+        c.add(Fail::ManifestMalformed, "volume not listable");
+    } else {
         for (const std::string &f : present) {
-            bool known = false;
-            for (const FileSpec &s : specs) known = known || s.path == f;
+            bool known = f == kManifestPath || f == kCounterPath || f == kNotePath;
+            for (size_t i = 0; i < specs.size() && !known; ++i) known = specs[i].path == f;
             if (!known) { r.bad++; c.add(Fail::ExtraFile, f); }
         }
+    }
     std::string cs;
     if (!readAll(fs, kCounterPath, cs) || !parseCounter(cs, r.counter)) c.add(Fail::CounterBad, kCounterPath);
+    // The note is user-editable after its first line, which names the app that wrote it.
     std::string note;
-    if (readAll(fs, kNotePath, note)) r.noteBytes = uint32_t(note.size());
+    if (!readAll(fs, kNotePath, note)) {
+        c.add(Fail::NoteBad, kNotePath);
+    } else {
+        r.noteBytes = uint32_t(note.size());
+        const std::string head = std::string("note from ") + id.appId + "\n";
+        if (note.compare(0, head.size(), head) != 0) c.add(Fail::NoteBad, kNotePath);
+    }
+    r.contentId = fingerprint(fs, false);
+    r.stateId = fingerprint(fs, true);
     r.pass = r.first == Fail::None;
     return r;
 }
 
+Report notMounted() {
+    Report r;
+    r.first = Fail::NotMounted;
+    r.detail = "not-mounted\n";
+    return r;
+}
+
 std::string reportLine(const Report &r) {
+    if (r.first == Fail::NotMounted) return "FAIL not-mounted";
     std::string s = r.pass ? "PASS " : "FAIL ";
     s += std::string(profileName(r.profile)) + " files=" + std::to_string(r.files);
-    if (r.pass) return s + " counter=" + std::to_string(r.counter);
+    if (r.pass)
+        return s + " note=" + std::to_string(r.noteBytes) + " counter=" + std::to_string(r.counter) +
+               " id=" + r.contentId;
     return s + " " + failName(r.first) + (r.firstPath.empty() ? "" : " " + r.firstPath);
 }
 

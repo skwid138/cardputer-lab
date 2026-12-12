@@ -354,3 +354,39 @@ def test_tracked_manifests_name_distinct_apps_and_images() -> None:
     assert len(docs) == 2
     assert len({d["app_id"] for d in docs}) == 2
     assert len({d["image"]["sha256"] for d in docs}) == 2
+
+
+def test_require_ok_fails_a_blank_region_and_a_pending_operation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def decode(name: str, *extra: str) -> tuple[int, dict[str, Any]]:
+        path = tmp_path / f"{name}.bin"
+        path.write_bytes(dump_of(vector(name)))
+        code, report, _ = run(capsys, "lcrec", "decode", str(path), *extra)
+        assert report
+        return code, report
+
+    assert decode("blank")[0] == 0  # a plain inspection accepts a blank region
+    code, report = decode("blank", "--require", "ok")
+    assert code == 1
+    assert report["status"] == "blank"
+    assert report["requirement"] == {"require": "ok", "met": False}
+    code, report = decode("one_record", "--require", "ok")
+    assert code == 0
+    assert report["pending_operation"] is False
+    assert report["requirement"]["met"] is True
+    code, report = decode("wrapped_ring_pending_restore", "--require", "ok")
+    assert code == 1
+    assert report["status"] == "ok"
+    assert report["pending_operation"] is True
+    assert decode("wrapped_ring_pending_restore")[0] == 0  # still a valid record without --require
+    for name in ("ambiguous_same_seq", "foreign_layout", "corrupt_no_valid_copy"):
+        assert decode(name, "--require", "ok")[0] == 1
+
+
+def test_a_float_or_boolean_schema_is_not_schema_1() -> None:
+    good = lifecycle.build_manifest("a1", "n", "1", "a1.bin", image_bytes(), "f1")
+    assert lifecycle.manifest_problems(json.dumps(good), "a1") == []
+    for bad in (1.0, True):
+        problems = lifecycle.manifest_problems(json.dumps({**good, "schema": bad}), "a1")
+        assert any("schema" in p for p in problems)

@@ -5,8 +5,8 @@
   "version": "0.1.0",
   "image": {
     "file": "fixture-a-0.1.0.bin",
-    "size": 580640,
-    "sha256": "e0fbf26afc9a8c67d915c7867120864f0873ff628d77e471a53df7adac1293bd"
+    "size": 584672,
+    "sha256": "9bd97bd2de876a8758273045927973d8f99d6b725193e56ac610ecbfd5e3aef8"
   },
   "data": {
     "label": "spiffs",

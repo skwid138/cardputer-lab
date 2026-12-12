@@ -72,7 +72,7 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
         if not ok:
             problems.append(what)
 
-    need(doc.get("schema") == 1 and not isinstance(doc.get("schema"), bool), "schema must be 1")
+    need(type(doc.get("schema")) is int and doc["schema"] == 1, "schema must be the integer 1")
     need(valid_app_id(doc.get("app_id")), "app_id invalid")
     if app_dir is not None:
         need(doc.get("app_id") == app_dir, "app_id differs from its package directory")
@@ -368,6 +368,11 @@ def decode_region(dump: bytes, ring_sectors: int = CARDPUTER_ADV_RING_SECTORS) -
     if status == "ok" and best is not None:
         record = next(e["record"] for e in entries if e["sector"] == best[1])
         result["active_sector"] = best[1]
+        result["pending_operation"] = (
+            record["op"]["phase"] != "none"
+            or record["slot"]["state"] == "in_flux"
+            or record["data"]["state"] == "in_flux"
+        )
         result["record"] = record
         result["latest_generation_per_app"] = {m["app"]: m["gen"] for m in record["marks"]}
     return result

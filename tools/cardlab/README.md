@@ -403,4 +403,4 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   reading that a single bad sector 0 is a cut first write and reads `blank`. Vectors in `tests/vectors/lcrec/` come from
   the fork's own encoder (`gen_vectors.cpp`, fork `09a0674`, `RecordStore` on its `FakeFlash`) and carry the fork's
   `load()` verdict, which the decoder must reproduce. The layout fingerprint equals the one pinned in the fork's
-  `test_lifecycle.cpp`. Never point it at a real device read.
+  `test_lifecycle.cpp`. `--require ok` makes a procedure strict: exit 1 unless the region is `ok` with no operation pending and no slot or data in flux (`pending_operation` in the report), so a blank or wiped region fails. Never point it at a real device read.

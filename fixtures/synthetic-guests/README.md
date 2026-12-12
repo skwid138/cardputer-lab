@@ -23,8 +23,10 @@ a device, and the LittleFS behaviour (mount, occupancy, the near-full profile fi
   |---|---|---|
   | `/manifest.txt` | app id, seed, profile, partition size, one `size sha256 path` line per generated file, a SHA-256 over its own bytes | the check's root |
   | `/data/NNN.bin` | generated, seeded test data (16000-byte files and one remainder) | yes: size and SHA-256 |
-  | `/counter.txt` | `boot N`, incremented on every boot that mounts | syntax only |
-  | `/user/note.txt` | editable (key `n` or serial), a short text | no (user data) |
+  | `/counter.txt` | `boot N` (canonical decimal), incremented on every boot that mounts | syntax only; shown, and in the state id |
+  | `/user/note.txt` | first line `note from <app id>`, then free text (key `n` or serial) | the first line; the rest is user data but is in the fingerprint |
+
+  Any other file on the volume, at any depth, is an `extra-file` failure.
 
 - **Determinism.** File content is a counter-based SplitMix64 stream keyed by app id, seed and file index, so state is a
   pure function of `(app id, seed, profile, partition size)`. Seeds: `fixture-a` `0xA11CE5EED0000001`, `fixture-b`
@@ -41,10 +43,19 @@ a device, and the LittleFS behaviour (mount, occupancy, the near-full profile fi
   The device shows LittleFS's own used/total figure: record it in the hardware log, because the block model is a
   host estimate [HW]. The near-full level stops short of 100 % on purpose: LittleFS needs free blocks to update the counter
   and manifest; filling it completely would test LittleFS, not the lifecycle.
+- **State fingerprint (what identifies a generation).** The PASS line is
+  `PASS p25 files=7 note=20 counter=3 id=0123456789ab`. `id` is the first 12 hex of SHA-256 over every file's path,
+  length and content in sorted path order, **leaving out the counter**, so it is the same before and after a reboot and
+  changes when any data file, the manifest or the note changes (even to text of the same length). Serial (115200) also prints
+  `state=` (the same over all files **including** the counter), `content=`, `counter=` and `note=`. To compare a save with a
+  restore: record `id` and `counter` before saving; the saved copy holds exactly those, and the first boot after a restore
+  bumps the counter by one, so expect the same `id` and `counter` + 1 (plus one more for each further boot). Same app and
+  profile with a different note or counter is therefore distinguishable. The counter is shown, not authenticated: it
+  proves which copy came back only together with `id`.
 - **The check.** `verify` never trusts the manifest's own digests: it recomputes every expected file digest from the
   compiled-in identity and compares file by file, and requires the manifest to equal the one this identity would
   generate. It reports `PASS`/`FAIL` with the first failure (`wrong-app`, `wrong-seed`, `file-hash-bad`, `file-size-bad`,
-  `file-missing`, `extra-file`, `manifest-missing`, `counter-bad`, ...) on the screen and on serial (115200). So A's state
+  `file-missing`, `extra-file`, `manifest-missing`, `counter-bad`, `note-bad`, `not-mounted`, ...) on the screen and on serial (115200). So A's state
   never verifies as B's, and a blank, wiped or partly restored volume fails.
 
 ## Use
@@ -58,7 +69,7 @@ Keys on the Cardputer keyboard, or the same characters on the serial console:
 | `n` | append a line to the editable note |
 | `f` | format the volume (asks for Enter) |
 
-A blank partition shows `FAIL ... manifest-missing`; provision it with `1`-`4`. The fixture never formats by itself, so a
+A partition that does not mount (blank or erased) shows `FAIL not-mounted`: press `f` and Enter to format it, then `1`-`4` to provision (a key `1`-`4` on an unmounted volume says so and does nothing else). A mountable but empty LittleFS shows `FAIL ... manifest-missing`; provision it with `1`-`4`. The fixture never formats by itself, so a
 lifecycle bug that blanks or reformats the data stays visible instead of being papered over.
 
 ## Build
@@ -75,8 +86,8 @@ pio run
 ```
 
 Images land in `$PLATFORMIO_BUILD_DIR/fixture-a/firmware.bin` and `.../fixture-b/firmware.bin`: keep them out of Git. A
-build at 2026-12-12 (PlatformIO 6.2.1, `SOURCE_DATE_EPOCH=1765497600`) gave 580,640 bytes each (flash 554,571 B of the
-3,342,336 B `default_8MB` app partition, RAM 25,004 B); the slot is `0x3E0000` bytes. Digests are in the manifests.
+build at 2026-12-12 (PlatformIO 6.2.1, `SOURCE_DATE_EPOCH=1765497600`) gave 584,672 bytes each (flash 558,455 B of the
+3,342,336 B `default_8MB` app partition, RAM 25,052 B); the slot is `0x3E0000` bytes. Digests are in the manifests.
 
 ## Package manifests
 
@@ -104,7 +115,8 @@ fixtures/synthetic-guests/test/host/run.sh
 C++17 with AddressSanitizer and UBSan, plus `python3 -I test/host/golden_mirror.py check test/host/golden.txt`: an
 independent Python implementation of the generator and manifest that must reproduce the same golden vectors the C++ test
 checks. Covered: deterministic and random-access generation, the occupancy targets inside the partition, corruption,
-truncation, extension, missing and extra files, a damaged or missing manifest, A against B (including a forged header
+truncation, extension, missing and extra files (every generated file, every profile; strays at any depth), the note's header,
+the fingerprint (same state same id; note-only and counter-only changes differ; path and length framing; listing order), a damaged or missing manifest, A against B (including a forged header
 and a repaired manifest hash), a different partition size, every single write failure, transient write errors and failed
 closes during provisioning, and re-provisioning. `cardlab` tests (`uv run pytest tests/test_lifecycle.py`) cover the
 manifests, including these two.

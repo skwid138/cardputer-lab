@@ -60,13 +60,17 @@ public:
         return true;
     }
     bool exists(const char *path) override { return LittleFS.exists(path); }
-    bool list(const char *dir, std::vector<std::string> &out) override {
+    bool list(const char *dir, std::vector<Entry> &out) override {
         out.clear();
         File d = LittleFS.open(dir);
-        if (!d) return true; // no directory: no files
+        if (!d) return true; // no directory: nothing in it
         if (!d.isDirectory()) return false;
-        for (File f = d.openNextFile(); f; f = d.openNextFile())
-            if (!f.isDirectory()) out.push_back(std::string(dir) + "/" + f.name());
+        const std::string base = std::string(dir) == "/" ? "" : std::string(dir);
+        for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+            std::string name = f.name(); // the entry's own name, without its directory
+            name = name.substr(name.rfind('/') == std::string::npos ? 0 : name.rfind('/') + 1);
+            out.push_back({base + "/" + name, f.isDirectory()});
+        }
         return true;
     }
     bool remove(const char *path) override { return LittleFS.remove(path); }
@@ -106,16 +110,18 @@ void draw() {
     d.setTextColor(TFT_WHITE);
     d.setCursor(4, 78);
     d.print(fx::reportLine(last).c_str());
-    d.setCursor(4, 92);
+    d.setCursor(4, 100); // the report line above may wrap onto a second row
     d.print(notice.c_str());
-    d.setCursor(4, 108);
+    d.setCursor(4, 116);
     d.setTextColor(TFT_YELLOW);
     d.print(armed ? "Enter = confirm, other = cancel" : "v verify 1-4 profile n note f fmt");
 }
 
 void verifyNow() {
-    last = mounted ? fx::verify(storage, kId, kPartitionSize) : fx::Report();
+    last = mounted ? fx::verify(storage, kId, kPartitionSize) : fx::notMounted();
+    if (mounted) boots = last.counter;
     Serial.printf("app=%s %s\n", kId.appId, fx::reportLine(last).c_str());
+    if (mounted) Serial.printf("app=%s state=%s content=%s counter=%lu note=%lu\n", kId.appId, last.stateId.c_str(), last.contentId.c_str(), (unsigned long)last.counter, (unsigned long)last.noteBytes);
     if (!last.detail.empty()) Serial.print(last.detail.c_str());
 }
 
@@ -130,7 +136,9 @@ void handle(char c) {
             mounted = ok && (mounted || LittleFS.begin(false, "/lfs", 10, kLabel));
             boots = 0;
             notice = ok ? "formatted (not provisioned)" : "format failed";
-        } else if (mounted) {
+        } else if (!mounted) {
+            notice = "not mounted: format first (f)";
+        } else {
             fx::Profile p = fx::Profile(a - '1');
             notice = fx::provision(storage, kId, p, kPartitionSize) ? "provisioned" : "provision FAILED";
             boots = 0;

@@ -50,8 +50,13 @@ public:
     // Streams the file to `sink` in chunks; false when it cannot be opened or read.
     virtual bool read(const char *path, const std::function<void(const uint8_t *, size_t)> &sink) = 0;
     virtual bool exists(const char *path) = 0;
-    // Every regular file below `dir` (recursive), as an absolute path.
-    virtual bool list(const char *dir, std::vector<std::string> &out) = 0;
+    // The entries directly in `dir` (not recursive), as absolute paths; true with none when `dir`
+    // does not exist. The device's LittleFS lists one level at a time, so the core does the walk.
+    struct Entry {
+        std::string path;
+        bool dir;
+    };
+    virtual bool list(const char *dir, std::vector<Entry> &out) = 0;
     virtual bool remove(const char *path) = 0;
 };
 
@@ -104,7 +109,7 @@ std::string manifestSha(const Identity &id, Profile p, uint32_t partitionSize);
 // removed first; the counter and note are reset. False on the first write failure.
 bool provision(Storage &fs, const Identity &id, Profile p, uint32_t partitionSize);
 
-// Reads the counter, adds one and writes it back. 0 when the counter cannot be read or written.
+// Reads the counter (canonical decimal), adds one and writes it back. 0 when the counter cannot be read or written.
 uint32_t bumpBootCounter(Storage &fs);
 // Appends a line to the editable note (user data: not part of the integrity set).
 bool appendNote(Storage &fs, const char *text);
@@ -118,6 +123,8 @@ enum class Fail : uint8_t {
     WrongSeed,
     WrongPartition,
     ProfileUnknown,
+    NotMounted,
+    NoteBad,
     ManifestMismatch, // a well-formed manifest that is not the expected one for this identity and profile
     FileMissing,
     FileSizeBad,
@@ -133,7 +140,12 @@ struct Report {
     uint32_t files = 0;      // generated files checked
     uint32_t bad = 0;        // files that failed
     uint32_t counter = 0;    // the boot counter, when it parsed
-    uint32_t noteBytes = 0;  // the editable note's size (information only)
+    uint32_t noteBytes = 0;  // the editable note's size
+    // Short state fingerprints (12 hex of SHA-256 over every file's path, length and content in
+    // sorted path order). contentId leaves out the counter, so it is stable across reboots and
+    // changes when data, manifest or note change; stateId includes the counter too. Empty when
+    // the volume could not be walked.
+    std::string contentId, stateId;
     Fail first = Fail::None; // the first failure, for the screen
     std::string firstPath;   // its file, when it has one
     std::string detail;      // one line per failure, capped
@@ -141,8 +153,12 @@ struct Report {
 // Verifies the state against what `id` would have generated. Never trusts the manifest's digests
 // alone: each file is hashed and compared with a digest regenerated from (id, profile).
 Report verify(Storage &fs, const Identity &id, uint32_t partitionSize);
-std::string reportLine(const Report &r); // "PASS fixture-a p25 files=13 counter=4" / "FAIL ..."
-
+// "PASS p25 files=7 note=20 counter=3 id=0123456789ab" / "FAIL p25 files=7 file-hash-bad /data/002.bin"
+std::string reportLine(const Report &r);
+// The verdict for a volume that did not mount: FAIL not-mounted.
+Report notMounted();
+// First 12 hex of the fingerprint described at Report::contentId / stateId.
+std::string fingerprint(Storage &fs, bool includeCounter);
 } // namespace fx
 
 #endif
