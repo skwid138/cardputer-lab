@@ -1,8 +1,8 @@
 # Alternative layouts R-data and D [model]
 
-- Python 3.12.15
+- Python 3.15.2
 - alt_layouts.py SHA-256 042638ccead4c17d66798f9817f971d2a2ea7387744033bd4e5b4d85bc52ac1b
-- launcher_flows.py SHA-256 745c3ce17a94ec46ccbdba3b72d94868f4e719c7f32dd8807bb36226412bfe6a
+- launcher_flows.py SHA-256 31e87026f77108b54e15472485109764a23bbe1b97f257c734b871d5fb3fb33f
 - NOR faults: program ('prefix', 'bits'), erase ('partial', 'preprog') (solid only); SD: torn writes, optional SD-REVERT of the session's writes at the cut
 - Next boot: power-on class (PO) or software class (SW); then nobody touches the device (auto) or the owner opens Launcher and resumes (owner). Deterministic: no seeds except section 5
 - Designs: Stage 0's hardened contract with fixed slots, magic-byte gate and a dedicated record; "barrier" re-verifies a capture after a reboot; "mark" records each app's newest committed generation in the record

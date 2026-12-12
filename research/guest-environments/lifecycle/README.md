@@ -222,6 +222,15 @@ minutes) is deterministic (seed 7 for the random section) and records both model
 re-run reproduced `results/alt-layouts.txt` byte for byte, and Stage 0's `results/searches.txt` still reproduces byte for
 byte. Provenance otherwise as above (CPython 3.12.15, 2026-12-11).
 
+**After #90 (2026-12-12).** The merge of `main` brought #90's corrected `enable_image` into `launcher_flows.py`: it
+reports success only when the whole image verifies (`enabled_ok`), and returns `False` after disabling a slot it cannot
+verify. This research's recovery already treats `False` as `recovery:enable-needs-sd` (the abort path), and
+`slot_switch` is unchanged, so no code or text here assumed the old behaviour. Re-running the commands above
+reproduced `results/alt-layouts.txt` with every count and finding identical; only its two provenance lines changed
+(`launcher_flows.py` SHA-256 now `31e87026…3fb33f`, and the interpreter, CPython 3.15.2: 3.12 was not installed for this
+re-run). `alt_mutation_checks.py` again gave 15 of 16 killed, the same survivor (re-run under CPython 3.15.2; its file
+is left as generated on 3.12.15). The full research suite (231 tests) passes. [model]
+
 **Mutation checks** (`results/alt-mutation-checks.txt`): **15 of 16 mutants killed.**
 
 - **A2 (skip verifying the copies before the table write): equivalent under the modelled faults.** A copy either
