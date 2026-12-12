@@ -278,6 +278,7 @@ PASSED_HERE = {
         (f"{GUEST}.mounts", _DELETE, "mounts is missing"),
         (f"{GUEST}.assessment.class", "incompatible", "sd = true puts it in the daily-use"),
         (f"{GUEST}.assessment.class", "unassessed", "sd = true puts it in the daily-use"),
+        (f"{GUEST}.assessment.class", "held-out", "sd = true puts it in the daily-use"),
         ("firmware.0.sd", True, "Launcher is flashed over USB"),
         ("layout.resident_data", "nvs", "must name exactly one data/spiffs partition"),
         ("layout.resident", "nobody", "layout.resident must name exactly one"),
@@ -308,6 +309,27 @@ def test_malformed_manifest_is_a_usage_error(
     assert code == 2
     assert report == {}  # nothing on stdout for a manifest that cannot be used
     assert message in err
+
+
+def test_a_held_out_guest_with_a_passed_record_is_re_rated_before_it_loads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Held out means its run as a guest is unverified. A passed record in the assessed layout
+    answers that, so the catalog re-rates it (the owner's decision) before the manifest loads."""
+    passed = bit_pirate_like(
+        klass="held-out", sd=False, validation="hardware-validated", hardware=[PASSED_HERE]
+    )
+    code, report, err = run(capsys, "fw", "list", "--manifest", str(setup(tmp_path, [passed])))
+    assert (code, report) == (2, {})
+    assert "class held-out means its run as a guest is unverified, but a passed" in err
+    # A record from another layout (a disposable configuration's, say) leaves it held out.
+    elsewhere = bit_pirate_like(
+        klass="held-out", sd=False, hardware=[PASSED_HERE | {"layout": "disposable"}]
+    )
+    code, report, err = run(capsys, "fw", "list", "--manifest", str(setup(tmp_path, [elsewhere])))
+    assert code == 0, err
+    guest = next(f for f in report["firmware"] if f["id"] == "guest")
+    assert guest["daily_use_library"] is False
 
 
 def test_fat_use_remaining_is_rejected_on_load_not_at_placement(
@@ -899,6 +921,7 @@ def test_check_flags_two_guests_sharing_spiffs_and_a_guest_that_does_not_fit(
     [
         ("compatible", True),
         ("compatible-with-conditions", True),
+        ("held-out", False),
         ("incompatible", False),
         ("unassessed", False),
     ],

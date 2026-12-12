@@ -4,7 +4,9 @@ It pins each firmware's release binary (source, size, SHA-256), states what Laun
 creates when it installs it and what the firmware mounts at runtime, and rates each guest under
 the firmware catalog's policy A2 (``docs/ecosystem/firmware-compatibility.md``):
 - a **compatibility class** for the exact pinned asset (compatible, compatible-with-conditions,
-  incompatible or unassessed), with the named conditions where the class has them;
+  held-out, incompatible or unassessed), with the named conditions where the class has them;
+  held-out is a runtime-unverified candidate: assessed, with nothing found that makes it
+  incompatible, but whether it works as a guest is still open;
 - the **validation level** that class has reached (source-assessed, binary-inspected or
   hardware-validated), kept separately;
 - **hardware validation** records (what was observed on the lab's device), each bounded by its
@@ -46,10 +48,14 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 FILESYSTEMS = ("spiffs", "littlefs", "fat")
 LOCATE = ("label", "first-of-subtype")
 FORMAT_ON_FAIL = ("never", "at-boot", "on-demand")
-# Compatibility classes (policy A2). Only the first two make up the daily-use library.
-CLASSES = ("compatible", "compatible-with-conditions", "incompatible", "unassessed")
+# Compatibility classes (policy A2), in the catalog's order. Only the first two make up the
+# daily-use library.
+CLASSES = ("compatible", "compatible-with-conditions", "held-out", "incompatible", "unassessed")
 DAILY_USE_CLASSES = ("compatible", "compatible-with-conditions")
 WITH_CONDITIONS = "compatible-with-conditions"
+# A runtime-unverified candidate: held out of the daily-use library until a first run in a
+# disposable test configuration answers whether it works as a guest; the owner then re-rates it.
+HELD_OUT = "held-out"
 UNASSESSED = "unassessed"
 # Validation levels, each including the ones before it; "none" only for an unassessed guest.
 VALIDATION_LEVELS = ("none", "source-assessed", "binary-inspected", "hardware-validated")
@@ -504,6 +510,11 @@ def _firmware(r: _Reader, roles: dict[str, str], layout_name: str) -> Firmware:
                 if validated
                 else f"{HARDWARE_VALIDATED} needs a passed hardware record in layout {layout_name}"
             )
+        )
+    if role == "guest" and klass == HELD_OUT and validated:
+        r.problems.append(
+            f"{r.where}: class {HELD_OUT} means its run as a guest is unverified, but a passed "
+            f"hardware record in layout {layout_name} answers that; re-rate it in the catalog first"
         )
     r.done()
     return firmware
