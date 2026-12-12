@@ -7,9 +7,13 @@
 # - `mounts` is what the firmware opens at runtime, and how it finds the partition.
 # - `assessment` rates each guest under the catalog's policy A2
 #   (docs/ecosystem/firmware-compatibility.md, "Classes and validation levels"):
-#   - `class`: compatible, compatible-with-conditions, incompatible or unassessed, for the exact
-#     pinned asset; `conditions` names each condition, word for word as the catalog's row does;
+#   - `class`: compatible, compatible-with-conditions, held-out, incompatible or unassessed, for
+#     the exact pinned asset; `conditions` names each condition, word for word as the catalog's
+#     row does. held-out is a runtime-unverified candidate: nothing found makes it incompatible,
+#     but whether it works as a guest is open until a first run in a disposable test
+#     configuration; it is never in the daily-use library and never hardware-validated;
 #   - `validation`: source-assessed, binary-inspected or hardware-validated (none if unassessed).
+#   No class is hardware proof: only a passed hardware record, within its scope, is.
 #   The launcher and the resident have no class: the layout defines them.
 # - `hardware` records are physical observations on the lab's device, each bounded by its scope,
 #   layout and date. `hardware-validated` means a passed record in this layout, and only within

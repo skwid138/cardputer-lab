@@ -12,12 +12,13 @@ The reproducible evidence behind the binary facts in the [firmware compatibility
 | `tests/test_inspect_images.py` | Regression checks on synthetic images (stdlib `unittest`, well under a second), run in CI |
 | `results/images.json` | The inspector's output for every image in the table below |
 | `results/candidates-2026-12-10.json` | The inspector's output for the [candidate leads](#candidate-leads-inspected-only-2026-12-10): inspected only, not catalogued |
+| `results/candidates-2026-12-11.json` | The same for the lead added on 2026-12-11 ([GhostBLE](#candidate-lead-added-2026-12-11-inspected-only)): inspected only, not catalogued |
 
 ## Provenance
 
 | Item | Value |
 |---|---|
-| Date | 2026-12-01. Meshtastic 2.7.26 added and the candidate leads inspected on 2026-12-10 |
+| Date | 2026-12-01. Meshtastic 2.7.26 added and the candidate leads inspected on 2026-12-10; one more lead inspected on 2026-12-11 |
 | Launcher rules from | bmorcelli/Launcher `3.0.0` `4b06de691df15b0fe6a9f09f56d1d107bbf32b12`: `src/sd_functions.cpp` (`updateFromSD`, `measureSdEspImage`, `effectiveSdAppSize`), `src/partition_install_layout.cpp`, `src/partition_table_model.cpp` |
 | Resident layout modelled | Launcher 3.0.0's own entries, `meshco` (ota_0, 0x170000 at 0x170000) and `mcdata` (SPIFFS, 0x70000 at 0x2E0000), as in the [migration guide](../../docs/guides/m5launcher-migration.md). "Later guest" adds the `spiffs` (0x70000 at 0x350000) that survives a deleted guest |
 | Python | CPython 3.12.15 (`uv run --no-project --python 3.12`). Standard library only |
@@ -134,6 +135,27 @@ cmp .cache/research/firmware-catalog/candidates-2026-12-10.json research/firmwar
 
 - The two `git hash-object` lines must equal the tree's blob hashes printed just before them.
 - Compare the Radar and SquachWatch digests with GitHub's, for example `gh release view v1.52.0 --repo skizzophrenic/SquachWatch-CYD --json assets --jq '.assets[] | "\(.digest) \(.name)"'`.
+
+## Candidate lead added 2026-12-11 (inspected only)
+
+From the 2026-12-11 search for one passive defensive candidate ([catalog](../../docs/ecosystem/firmware-compatibility.md#candidate-leads-not-rated-2026-12-10)). Read as data and never executed; **not catalogued**, and not passive as shipped (the catalog row says why). cypher-airtag, the other lead, has no binary.
+
+| Image | Firmware (commit) | Source | SHA-256 | Upstream digest | Launcher 3.0.0 placement [model: inspector replay] |
+|---|---|---|---|---|---|
+| `GhostBLE-Cardputer-v1.5.0.bin` | GhostBLE v1.5.0 (`cc9dd3e`) | GitHub release SmonSE/GhostBLE `v1.5.0` (built by the project's release workflow, run `41292458102`, at the tag) | `1d7a3de283a56b31888230572039d5dca20d619d442fbe8420d23442f1c98ca1` | matches | merged; slot 0x240000 + `spiffs` 0x70000, fits first and later |
+
+**Provenance of `candidates-2026-12-11.json`:** 2026-12-11; the inspector at `bb8aac3` (SHA-256 `c3806836607baab96c4123c33c06667158112fdfcb39926412663f1be0b37650`, unchanged); CPython 3.12.15 and 3.15.2, run as `python3 -I -B` from outside the download directory, both giving the same bytes; GitHub CLI 2.106.0. The output depends only on the image bytes.
+
+**Reproduce** (from the repository root, into a new directory; `.cache/` is git-ignored and disposable). Expect the digest above and `cmp` to report nothing:
+
+```sh
+mkdir -p .cache/research/firmware-catalog/candidates/ghostble-v1.5.0
+gh release download v1.5.0 --repo SmonSE/GhostBLE --pattern 'GhostBLE-Cardputer-v1.5.0.bin' --dir .cache/research/firmware-catalog/candidates/ghostble-v1.5.0
+gh release view v1.5.0 --repo SmonSE/GhostBLE --json assets --jq '.assets[] | "\(.digest) \(.name)"'
+shasum -a 256 .cache/research/firmware-catalog/candidates/ghostble-v1.5.0/GhostBLE-Cardputer-v1.5.0.bin
+python3 -I -B research/firmware-catalog/inspect_images.py .cache/research/firmware-catalog/candidates/ghostble-v1.5.0/GhostBLE-Cardputer-v1.5.0.bin > .cache/research/firmware-catalog/candidates-2026-12-11.json
+cmp .cache/research/firmware-catalog/candidates-2026-12-11.json research/firmware-catalog/results/candidates-2026-12-11.json
+```
 
 ## Limitations
 
