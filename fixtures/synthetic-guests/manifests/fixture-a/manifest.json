@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "app_id": "fixture-a",
+  "name": "Synthetic fixture A",
+  "version": "0.1.0",
+  "image": {
+    "file": "fixture-a-0.1.0.bin",
+    "size": 580640,
+    "sha256": "e0fbf26afc9a8c67d915c7867120864f0873ff628d77e471a53df7adac1293bd"
+  },
+  "data": {
+    "label": "spiffs",
+    "subtype": 130,
+    "size": 458752,
+    "fs": "littlefs",
+    "format": "fixture-lfs-1"
+  },
+  "admission": {
+    "fs_only": true,
+    "nvs_state": false,
+    "raw_flash": false,
+    "self_update": false
+  }
+}
