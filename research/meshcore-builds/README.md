@@ -6,6 +6,7 @@ The MeshCore builds for the disposable hardware session: the stock control, the 
   - **Hardware-validated on disposable data** ([#51](https://github.com/skwid138/cardputer-lab/issues/51), 2026-12-06): the stock control passed S1, the fallback S2 and the target S3, each with a disposable identity.
   - **With the real identity:** since the real migration (Stage 8, [#5](https://github.com/skwid138/cardputer-lab/issues/5), 2026-12-10), the target `0.5.0-lab.1+8f9fc03b` is the device's resident, written by `fgate` from the exact binary that passed S3. That is evidence for this combined build only, never for either fork branch alone ([#29](https://github.com/skwid138/cardputer-lab/issues/29)).
   - **Integration candidate `0.5.0-lab.2+253aacb5`** (2026-12-11, [below](#integration-candidate-82-79-80-built-2026-12-11)): built and automatically checked only. No hardware evidence, and not approved for deployment.
+  - **#82 candidate `0.5.0-lab.3+da2576c3`** (2026-12-12, [below](#82-candidate-deployed-protections--app-send-logging-built-2026-12-12)): the deployed build plus #82 only, for #82's hardware validation. Built and automatically checked only. No hardware evidence, and not approved for deployment.
 - **Decisions (owner, 2026-12-03):**
   - **B3:** validate stock v0.5.0 (control) → the combined fork → the optimized combined fork, keeping each optimization attributable. No newlib-nano, LTO, NimBLE or rebuilt framework libraries at this stage.
   - **C1:** lightweight recipe-based integration builds from clean upstream mirrors, ordered independent contribution patches, pinned inputs and verified source trees.
@@ -133,6 +134,65 @@ The deployed combination plus the three newer fork branches, as one lab build: [
     - The target still matched `abf10341…` on macOS in the same run.
   - The suite job also covers it: its bats suite reconstructs every recipe, checks each tar against the recorded one, and runs the composition check and its mutants.
 - **Provenance:** 2026-12-11, macOS 26.7.3 arm64, git 2.56.1, jq 1.8.2. The recipe has the same pins and flags as `combined-opt`. cardlab ran on Python 3.12.15, and `mc-test-build.sh` was unchanged from `main`.
+
+## #82 candidate: deployed protections + app-send logging (built 2026-12-12)
+
+The deployed target's inputs plus #82 and nothing else: [`recipes/combined-opt-82.json`](recipes/combined-opt-82.json), with the target's flags. It is the build for #82's hardware validation ([#82](https://github.com/skwid138/cardputer-lab/issues/82)); `combined-opt-2` above also carries #79 and #80.
+
+- **A candidate only.** Implemented and automatically checked, with no hardware evidence. `"deployment_candidate": true` in its provenance says only that the script's checks passed with `--repo`. Writing it to a device needs its own owner approval and gates.
+- **Evidence about this combination only** ([#29](https://github.com/skwid138/cardputer-lab/issues/29)). The deployed target's records above are unchanged.
+
+| Recipe | Firmware version | `firmware.bin` | Free in slot | Static RAM | `firmware.bin` SHA-256 | `firmware.elf` SHA-256 |
+|---|---|---|---|---|---|---|
+| `combined-opt-82` | `v0.5.0-lab.3+da2576c3` | 1,419,360 | 87,968 | 115,988 | `3a51ed9dba058356108c05002ea99aa179148156fd5bea08dfed5bb5f28f9b2b` | `841e056561f248578cd8aa499328a31d6299692c287e76e7f4998d9b1b9984dc` |
+
+- **Recipe digest:** `da2576c3e819eb4441f8782d824ffed7edca83f7a57e2438989f9e1f0c1abb44`.
+- **Source:** tree `948e40f09739612dd09cd011e4e36a6108545967`. Its tar (`--integrate`, epoch 1797115737, the #82 head's commit time) has SHA-256 `398a2ff9f69f1502c62e61106e385b218ab283915868448dc61efaaf03458f8c`.
+- **Against the deployed target [V]:** `firmware.bin` is 1,984 B larger and static RAM 264 B larger. cardlab's `slot plan` passes, and the erase range is the target's: 0x170000–0x2cafff, leaving 86,016 B of the slot unerased.
+- **Masked digest** (CI's masking): `f8a0b9bb513a025e869e4e4648f392fd30983bf1ff7796cf4627e186564ec65e`.
+
+**Inputs**, merged onto v0.5.0 (`a06ed3a`) in this order:
+
+| # | Patch | Branch @ commit | Lab issue |
+|---|---|---|---|
+| 1 | fork PR #1 | `fix/no-silent-format` @ `7f27c7d` | as deployed |
+| 2 | fork PR #2 | `feat/data-partition-by-label` @ `010cfcb` | as deployed |
+| 3 | fork PR #5 | `feat/log-app-composed-sends` @ `948bf01` | [#82](https://github.com/skwid138/cardputer-lab/issues/82) |
+
+- **#82's whole branch, including its `fix:` commits that also change messages typed on the keyboard.** The logging depends on them:
+  - `3a8e9a7` creates `sent_msgs.cpp`, which the feature extends.
+  - `256d8cc` (an ACK two contacts may send marks neither) and `baf76a1` (repeats only from our own packets, one at a time) fix the shared ACK and repeat code that app sends use too.
+  - `8d7cc39` fixes a lost notification that the app logging itself causes, a received message logged in the same loop as an app send.
+- **What differs from the deployed tree [V]:** exactly #82's 13 files. For every file but one, `git diff` from the deployed tree (`e34760b`) has the same changed lines as #82's own diff from v0.5.0. The exception is `test/host/run.sh`, which becomes #82's version.
+  - Unchanged from the deployed tree: `platformio.ini`, `src/store.cpp`, `src/data_partition.*`, `src/data_guard.*` and `src/confirm.*`, with their host tests.
+  - The flags are the target's: `-D DATA_PARTITION='"mcdata"' -D DATA_PARTITION_STRICT=1`, the prefix maps and `-fno-exceptions`. So strict `mcdata` selection and the fail-closed storage behaviour are the deployed build's, with the same source and flags.
+
+**Conflicts and their resolution:** [`resolutions/948e40f09739612dd09cd011e4e36a6108545967.patch`](resolutions/948e40f09739612dd09cd011e4e36a6108545967.patch), SHA-256 `58b56b7c…`.
+
+- **`README.md` and `src/main.cpp`** (PR #2 onto PR #1): the deployed tree's resolution. Its added and removed lines are those of `resolutions/e34760b….patch`, at new offsets [V]. PR #5 then merges into both cleanly.
+- **`test/host/run.sh`** (add/add): PR #1 and #2 add blob `542a168`; PR #5 adds `6cce034`, which adds `-fno-sanitize-recover=all`. The resolution takes `6cce034`, as `combined-opt-2` does.
+- **The tap's wiring** is #82's own: `static AppSendTap<BaseSerialInterface> app_link(interface_manager, appSent);` and `the_mesh.startInterface(app_link)`. There is no #80 gate, so `app-link-check.sh` reports this tree as not applicable.
+
+**Checks:**
+
+- **Host suites [V, host]:** `test/host/run.sh` (`6cce034`) on the integrated tree passes all four: `confirm`, `data_guard`, `data_partition` and `sent_msgs` (30 tests). Apple clang 21.0.0, ASan and UBSan, `-fno-sanitize-recover=all`.
+- **Reproducibility [V]:**
+  - **Source:** `--integrate` run twice from the fork clone, and once from a bare repository fetched by commit id from the public repositories, wrote the same tar.
+  - **Build:** built from two tree paths (127 and 158 characters) with one PlatformIO core path. `firmware.bin` and `firmware.elf` are byte-identical.
+  - **Core path:** a lane-local APFS clone of the lab cache. The exact digests are specific to it; the masked digest is not (see `combined-opt-2`).
+- **Version [V]:** `v0.5.0-lab.3+da2576c3` is 21 characters, as long as the deployed `v0.5.0-lab.1+8f9fc03b`, so Settings → Firmware shows it whole. `FW_VERSION` appears at `src/ui.cpp:366`, `src/ui_screens.cpp:1606` and `src/main.cpp:490`. As for the target, the splash is expected to show only `MeshCore Cardputer v0.5.0-lab` [I]; use Settings or the serial boot line.
+- **Interoperability-sensitive identifiers:** unchanged. No patch touches `platformio.ini` or the MeshCore pin, and the image still reports `cardputer-v0.5.0`.
+- **CI:** the firmware job builds it like the other recipes. Its masked digest is enforced on macOS ARM64; the exact digests are reported only.
+
+**What it counts and logs** (MeshCore `81dbae5`, #82 @ `948bf01`; the hardware plan's expectations follow from this):
+
+- **One app attempt** is one accepted `CMD_SEND_TXT_MSG` or `CMD_SEND_CHANNEL_TXT_MSG`. The engine queues one packet for it and the radio sends it at most once: a full send queue (`StaticPoolPacketManager.cpp:89-95`) or a failed start (`Dispatcher.cpp:329-337`) drops it [V]. Nothing on the device retries an app message; its retries are the app's.
+- **One message** is a conversation, sender timestamp and text. App retries that reuse the timestamp update one record (attempt and expected ACK). A retry with a new timestamp is logged as a new message. Each retry is a separate transmission either way.
+- **ACKs [V]:** the expected ACK is the first 4 bytes of SHA-256 over the timestamp, `attempt & 3` and the text, with the sender's public key (`BaseChatMesh.cpp:451-462`). So one message has up to four values, and any of them marks it `[ok]`. Which attempt was ACKed is not recorded.
+- **Attribution is by value and can be wrong [V source, I rates].** An ACK is 4 bytes heard on air, with no sender. Every ACK the radio hears is checked against the device's 16 entries (`Mesh.cpp:78-87, 117-127`).
+  - Another node's ACK with a value we expect marks our message: about 16 × 2⁻³² per foreign ACK heard, as for MeshCore's own ACK table.
+  - The same text to two contacts in one second marks neither only while both entries are kept. Once one is overwritten (16 newer attempts), the other takes the ACK. The host test `testAmbiguityNeedsBothEntries` pins this.
+  - Two different texts in one conversation and second with the same 32-bit FNV-1a text hash: an ACK of either marks both, and a typed one is no longer retried. About 2⁻³² per such pair. Not mitigated in #82: the first route is far likelier and no local change removes it. A bounded lifetime for ACK entries is proposed as follow-up work.
 
 ## Recipe format
 
@@ -422,7 +482,7 @@ The [`meshcore-builds`](../../.github/workflows/meshcore-builds.yml) workflow ru
 - **Build tooling** (ubuntu-latest and macos-latest): shellcheck (`-S warning`), shfmt (`-i 2 -ci`, bats dialect for the suite) and `bats research/meshcore-builds/tests`.
   - Before bats, the job fetches every recipe's base and patch commits by id from the public repositories, as the firmware job does.
   - bats runs with `MC_FORK_REPO` set and `REQUIRE_MC_FORK_REPO=1`, so the reconstruction and app-link tests never skip there.
-- **Firmware builds:** always on ubuntu-latest. On macos-latest only on manual dispatch, when this folder or the workflow changes, or on a push of several commits, which the scope check does not diff. Only those files can change the firmware bytes; cardlab and the manifest decide only the checks. Each run builds every recipe in [`recipes/`](recipes/) (`combined-opt`, `combined-opt-2`, `combined`); a recipe that is not built or has no recorded build fails the job. Each run:
+- **Firmware builds:** always on ubuntu-latest. On macos-latest only on manual dispatch, when this folder or the workflow changes, or on a push of several commits, which the scope check does not diff. Only those files can change the firmware bytes; cardlab and the manifest decide only the checks. Each run builds every recipe in [`recipes/`](recipes/) (`combined-opt`, `combined-opt-2`, `combined-opt-82`, `combined`); a recipe that is not built or has no recorded build fails the job. Each run:
   1. fetches the recipes' base and patch commits by id from the public repositories into a scratch bare repository;
   2. runs `--describe --repo` and `--integrate` for each recipe;
   3. builds a fresh `LAB_CACHE` from public sources, cached under a key derived from the recipes' `pins`:
@@ -432,8 +492,8 @@ The [`meshcore-builds`](../../.github/workflows/meshcore-builds.yml) workflow ru
      - the manifest digest must then equal `pins.libdeps_sha256`, and the build checks it again;
   4. builds each recipe with `--repo`, so every check in "Checks on a recipe build" runs and each build must be a deployment candidate;
   5. compares each `firmware.bin` with the recorded build. The job summary gets each version, size, slot headroom, erase range and digest, and each recipe's recorded source tar.
-- **Masked digest:** the SHA-256 of `firmware.bin` without the 65 bytes the core path changes. Those are the embedded ELF SHA-256 at 0xb0 (zeroed), the checksum byte (zeroed) and the appended image SHA-256 (dropped). For the recorded target it is `abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6`; for the integration candidate `combined-opt-2`, `5b06fca1…` ([above](#integration-candidate-82-79-80-built-2026-12-11)). The target's value comes from a local rebuild of the target from the public commits, which reproduced `e9763c66…` byte for byte. The masked check is drift detection only: deployment writes the exact retained artifact that passed hardware acceptance, never a CI build.
-- **Failure policy:** a job fails when a check or build fails, when a recipe no longer builds its recorded version, or when a build is not a deployment candidate. It also fails when the masked digest of the target or the integration candidate differs on macOS ARM64. Exact digests are reported, not enforced:
+- **Masked digest:** the SHA-256 of `firmware.bin` without the 65 bytes the core path changes. Those are the embedded ELF SHA-256 at 0xb0 (zeroed), the checksum byte (zeroed) and the appended image SHA-256 (dropped). For the recorded target it is `abf10341ba38a57f550282f98107cbe9a73ad7c749e013c3238afbbe2dad73d6`; for the integration candidate `combined-opt-2`, `5b06fca1…`; for the #82 candidate `combined-opt-82`, `f8a0b9bb…` (both above). The target's value comes from a local rebuild of the target from the public commits, which reproduced `e9763c66…` byte for byte. The masked check is drift detection only: deployment writes the exact retained artifact that passed hardware acceptance, never a CI build.
+- **Failure policy:** a job fails when a check or build fails, when a recipe no longer builds its recorded version, or when a build is not a deployment candidate. It also fails when the masked digest of the target, the integration candidate or the #82 candidate differs on macOS ARM64. Exact digests are reported, not enforced:
   - **Exact digests can't match on a runner.** A runner's core path is not the recorded build's, and the core path changes the embedded ELF hash [V, above].
   - **The masked digest is enforced on macOS ARM64.** There the toolchain package is the recorded build's, so a mismatch means the public pinned inputs no longer reproduce the candidate's code and data. Possible causes are a package changed under its pinned version (pins are by version only), a script change or a changed runner toolchain.
   - **On Linux it is reported.** The Linux toolchain package embeds other build paths (above), so its image differs as expected. Those differences are not regressions.
