@@ -182,7 +182,9 @@ The deployed target's inputs plus #82 and nothing else: [`recipes/combined-opt-8
   - **Core path:** a lane-local APFS clone of the lab cache. The exact digests are specific to it; the masked digest is not (see `combined-opt-2`).
 - **Version [V]:** `v0.5.0-lab.3+da2576c3` is 21 characters, as long as the deployed `v0.5.0-lab.1+8f9fc03b`, so Settings → Firmware shows it whole. `FW_VERSION` appears at `src/ui.cpp:366`, `src/ui_screens.cpp:1606` and `src/main.cpp:490`. As for the target, the splash is expected to show only `MeshCore Cardputer v0.5.0-lab` [I]; use Settings or the serial boot line.
 - **Interoperability-sensitive identifiers:** unchanged. No patch touches `platformio.ini` or the MeshCore pin, and the image still reports `cardputer-v0.5.0`.
-- **CI:** the firmware job builds it like the other recipes. Its masked digest is enforced on macOS ARM64; the exact digests are reported only.
+- **CI:** the firmware job builds it like the other recipes. Its masked digest is enforced on macOS ARM64; the exact digests are reported only. First CI builds (PR [#95](https://github.com/skwid138/cardputer-lab/pull/95), 2026-12-12, cache restored), both deployment candidates of `0.5.0-lab.3+da2576c3`:
+  - macOS ARM64: 1,419,360 B (= recorded), masked `f8a0b9bb…`, a **match** with another core path;
+  - Linux X64: 1,419,200 B, masked `92c3fe03…` (reported).
 
 **What it counts and logs** (MeshCore `81dbae5`, #82 @ `948bf01`; the hardware plan's expectations follow from this):
 
