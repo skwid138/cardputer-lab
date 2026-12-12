@@ -15,8 +15,9 @@ FAT is case-insensitive, so paths are matched case-insensitively.
 
 The plan only ever adds entries selected for the card (sd = true, or named) that may go there:
 the resident and guests in the daily-use library (class compatible or compatible-with-conditions).
-It never proposes an incompatible or unassessed guest, and never proposes removing anything:
-other firmware versions, unmanaged files, backups and application data are reported and kept.
+It never proposes a held-out, incompatible or unassessed guest, and never proposes removing
+anything: other firmware versions, unmanaged files, backups and application data are reported and
+kept.
 A plan that can be made is not a card fit for daily use: daily-use readiness is a separate
 verdict, never more than "needs owner review", which the owner reviews before real migration.
 """
@@ -262,7 +263,7 @@ def _readiness(
     if unverified:
         blockers.append("library files not verified: " + ", ".join(unverified))
     if outside := summary["outside_daily_use_library"]:
-        blockers.append("incompatible or unassessed firmware: " + ", ".join(outside))
+        blockers.append("held-out, incompatible or unassessed firmware: " + ", ".join(outside))
     if wrong_chip:
         blockers.append("built for another chip: " + ", ".join(wrong_chip))
     others = summary["other_versions_in_library"]
@@ -316,7 +317,8 @@ def _notes(inventory: Inventory, summary: dict[str, Any]) -> list[str]:
 
     if summary["outside_daily_use_library"]:
         notes.append(
-            "on the card but outside the daily-use library (incompatible or unassessed): "
+            "on the card but outside the daily-use library (held-out, incompatible or "
+            "unassessed): "
             + ", ".join(summary["outside_daily_use_library"])
             + "; Launcher can install it from the card, so if it should not be offered beside "
             "the real identity, move exactly those files off by hand, with the owner's approval "
