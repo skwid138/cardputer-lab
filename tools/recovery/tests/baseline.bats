@@ -93,7 +93,7 @@ setup() {
               ;;
             baseline:--baseline)
               echo "{\"version\": 1, ${BASELINE_MODE-\"mode\": \"baseline\",} \"passed\": ${BASELINE_PASSED-true}, \"image\": {\"sha256\": \"$sha\"}, \"partition_table\": $TABLE}"
-              return 0
+              return "${BASELINE_RC:-0}"
               ;;
           esac
         fi
@@ -201,13 +201,14 @@ lacks() { [[ "$output" != *"$1"* ]] || {
 
 @test "rbind --baseline: a report that is not a passed baseline verification of this image binds nothing" {
   rm "$BK/recovery-session.json"
-  for case in mode-missing mode-other mode-null digest passed-false; do
-    unset BASELINE_MODE VERIFY_IMAGE_SHA BASELINE_PASSED
+  for case in mode-missing mode-other mode-null digest passed-false failed-status; do
+    unset BASELINE_MODE VERIFY_IMAGE_SHA BASELINE_PASSED BASELINE_RC
     case "$case" in
       mode-missing) BASELINE_MODE="" ;;
       mode-other) BASELINE_MODE='"mode": "meshcore",' ;;
       mode-null) BASELINE_MODE='"mode": null,' ;;
       passed-false) BASELINE_PASSED=false ;; # an exit status that disagrees with the report
+      failed-status) BASELINE_RC=1 ;;        # and the reverse
       digest) VERIFY_IMAGE_SHA="$(printf '0%.0s' {1..64})" ;;
     esac
     run rbind --phase rehearsal --baseline
