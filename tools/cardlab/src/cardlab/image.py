@@ -2,7 +2,9 @@
 
 ``verify`` answers "is this a complete, uncorrupted image of a working device, and does
 it hold the expected MeshCore identity?" ``compare`` answers "did anything other than
-legitimate runtime data change between two reads of the same device?"
+legitimate runtime data change between two reads of the same device?" ``verify_baseline``
+answers "is this a complete, uncorrupted image that holds no MeshCore identity?", for a
+development unit's factory or as-found read (#9).
 """
 
 import hashlib
@@ -296,6 +298,93 @@ def verify(
             _verify_deleted(table, registry, report, checks, deleted)
     if identity_source is not None:
         _verify_identity_source(blob, table, report, checks, resident, identity_source)
+    return _finish(report, checks)
+
+
+_IDENTITY_NAME = meshcore.IDENTITY.encode()
+
+
+def verify_baseline(blob: bytes, *, image_name: str, sums_text: str) -> dict[str, Any]:
+    """Verify a flash image that holds no MeshCore identity: a development unit's factory or
+    as-found read (#9). Selected explicitly (``image verify --baseline``), never by ``verify``.
+
+    It makes the integrity checks ``verify`` makes, with the same helpers and names: size,
+    the SHA256SUMS entry (required: with no identity to check, the recorded digest is the
+    only anchor for the bytes), bootloader, partition table and boot app. ``verify`` itself
+    is not changed. Then ``meshcore_identity_absent`` requires that no SPIFFS-subtype
+    partition holds MeshCore's identity file, so a MeshCore image can never pass as a
+    baseline. The test is the file name's bytes, not a parse: SPIFFS keeps a file's whole name
+    in its object header page (spiffs.py), so this finds a live identity in a readable volume
+    and also one in a damaged volume or left over from an earlier one. MeshCore keeps its
+    identity in a SPIFFS-subtype partition; other partitions and unpartitioned flash are not
+    searched. Data partitions are classified and reported, not judged: what a factory
+    firmware keeps there is not ours to assert. The report says ``"mode": "baseline"`` and
+    has no ``meshcore`` section.
+    """
+    checks: list[Check] = []
+    digest = hashlib.sha256(blob).hexdigest()
+    recorded = _sums_entry(sums_text, image_name)
+    report: dict[str, Any] = {
+        "version": 1,
+        "mode": "baseline",
+        "image": {"bytes": len(blob), "sha256": digest, "sha256_matches_sums": recorded == digest},
+    }
+    checks.append(Check("image_size_8mib", len(blob) == FLASH_SIZE, f"{len(blob)} bytes"))
+    detail = "no entry for this file" if recorded is None else ""
+    checks.append(Check("image_sha256_matches_sums", recorded == digest, detail))
+
+    try:
+        bootloader = parse_esp_image(blob[:TABLE_OFFSET], expect_app_description=False)
+        report["bootloader"] = _image_summary(bootloader)
+        checks.append(Check("bootloader_valid", bootloader.valid))
+        checks.append(Check("bootloader_chip_esp32s3", bootloader.chip_id == ESP32S3_CHIP_ID))
+    except AppImageError as error:
+        report["bootloader"] = {"error": str(error)}
+        checks.append(Check("bootloader_valid", False, str(error)))
+
+    try:
+        table = flash_table(blob)
+    except PartitionTableError as error:
+        report["partition_table"] = {"error": str(error)}
+        checks.append(Check("partition_table_readable", False, str(error)))
+        return _finish(report, checks)
+
+    report["partition_table"] = {
+        "md5_valid": table.md5_valid,
+        "problems": table.problems,
+        "partitions": [
+            {
+                "label": p.label,
+                "type": p.type_name,
+                "subtype": p.subtype_name,
+                "offset": f"0x{p.offset:x}",
+                "size": f"0x{p.size:x}",
+            }
+            for p in table.partitions
+        ],
+    }
+    checks.append(Check("partition_table_valid", table.valid, "; ".join(table.problems)))
+    _verify_apps(blob, table, report, checks)
+
+    entries: list[dict[str, Any]] = []
+    for partition in _spiffs_partitions(table):
+        region = _slice(blob, partition)
+        entries.append(
+            {
+                "label": partition.label,
+                "filesystem": _classify_guest(region),
+                "meshcore_identity": _IDENTITY_NAME in region,
+            }
+        )
+    report["data_partitions"] = entries
+    found = [e["label"] for e in entries if e["meshcore_identity"]]
+    detail = ""
+    if found:
+        detail = (
+            f"a MeshCore identity file is in {', '.join(found)}: "
+            "verify this image without --baseline"
+        )
+    checks.append(Check("meshcore_identity_absent", not found, detail))
     return _finish(report, checks)
 
 
