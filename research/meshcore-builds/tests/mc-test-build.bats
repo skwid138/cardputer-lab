@@ -368,6 +368,22 @@ integrate() { run --separate-stderr "$SCRIPT" --recipe "$BATS_TEST_TMPDIR/r.json
   [ "$status" -eq 0 ]
   [ "$(jq -r .firmware_version <<<"$output")" = "0.5.0-lab.1+12750f77" ]
   [ "$(jq -r .recipe_sha256 <<<"$output")" = "12750f771480ee1294e80fa0878a79dd5814d3e873c96a51e267d113f6b8cce3" ]
+  run --separate-stderr "$SCRIPT" --recipe "$RECIPES/combined-opt-2.json" --describe
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .firmware_version <<<"$output")" = "0.5.0-lab.2+253aacb5" ]
+  [ "$(jq -r .recipe_sha256 <<<"$output")" = "253aacb5ce87dea0d95147baa7f434172b1de55970f9c641eea1636d23dacd55" ]
+  run --separate-stderr "$SCRIPT" --recipe "$RECIPES/combined-opt-82.json" --describe
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .firmware_version <<<"$output")" = "0.5.0-lab.3+da2576c3" ]
+  [ "$(jq -r .recipe_sha256 <<<"$output")" = "da2576c3e819eb4441f8782d824ffed7edca83f7a57e2438989f9e1f0c1abb44" ]
+  # Every published version fits Settings' Firmware row ("v" + at most 20 characters): no length warning.
+  for r in "$RECIPES"/*.json; do
+    run --separate-stderr "$SCRIPT" --recipe "$r" --describe
+    [ "$status" -eq 0 ]
+    [ "${#stderr}" -eq 0 ]
+    v=$(jq -r .firmware_version <<<"$output")
+    [ "${#v}" -le 20 ]
+  done
 }
 
 # ---------------------------------------------------------------- inputs in a repository

@@ -536,6 +536,78 @@ class BootGate(unittest.TestCase):
             self.assertIn('INV1:bitpirate-ran-on-torn-data', self.gate_outcomes(layout, 'none')[0], layout)
 
 
+class EnableVerification(unittest.TestCase):
+    """"Enabled" is never "byte 0 reads 0xE9": the whole image must equal the package
+    (`enabled_ok`).  Each case ends in a recovery that, before the fix,
+    reported the restore done over an image the bootloader rejects; the oracle (INV1, INV2)
+    cannot see that, because the bootloader then falls back to the resident."""
+
+    STEP = ('restore', 'bitpirate', 1)
+
+    def setUp(self):
+        st, _v = seq(lf.initial('C/S2', H), H, [('use', 'bitpirate')])
+        _t, st, _s = lf.run(st, H, lf.h_capture, 'bitpirate', 'spiffs')
+        st, _v = seq(st, H, [('use', 'bitpirate')])
+        self.st = lf.owner_intent(st, self.STEP)
+
+    def slot(self, st):
+        return lf.Ctx(st, H).entry('bitpir')
+
+    def assert_enabled_and_used(self, st, msg=None):
+        self.assertEqual(lf.valid_image(st.fl, self.slot(st)), 'bitpirate', msg)
+        self.assertEqual(lf.boot(st.copy(), 'SW'), ('G', 'bitpirate', 'bitpir'), msg)
+        _s, v = seq(st, H, [('use', 'bitpirate')])
+        self.assertIsNone(v, msg)
+
+    def assert_left_disabled(self, st, status):
+        self.assertTrue(status.startswith('recovery:'), status)
+        self.assertIsNotNone(lf.Ctx(st, H).record()['op'])
+        self.assertNotIn(self.slot(st), lf.listed_apps(st))           # stock lists only offer 0xE9
+        self.assertEqual(lf.boot(st.copy(), 'SW')[1], 'meshcore')
+        self.assertEqual(lf.auto_launch(st.copy(), H), 'L')
+
+    def test_a_cut_header_rewrite_is_never_enabled_over_what_it_left(self):
+        """Reachable under the model's own faults: the enable restores the disabled header
+        (erase sector 0, program 0xFF and the rest); a cut there leaves 0xFF over a partly
+        erased or partly written header, and recovery used to program 0xE9 over it."""
+        for variant in ('before', 'torn0:partial', 'torn0:preprog', 'cut1', 'torn1:prefix', 'torn1:bits'):
+            s2 = cut(self.st, H, self.STEP, 'rewrite-head-bitpir', variant)
+            _t, s3, status = lf.run(s2, H, lf.h_recover, 'retry')
+            self.assertEqual(status, 'replaced', variant)
+            self.assert_enabled_and_used(s3, variant)
+
+    def test_a_header_reading_0xe9_over_garbage_is_not_enabled(self):
+        """Modelled directly: on real NOR a torn erase of sector 0 can leave 0xE9 over garbage
+        (2026-12-11 boot-gate review), but the model's solid erase faults leave byte 0 at 0xFF
+        (`partial`) or 0x00 (`preprog`).  Here it reads 0xE9 with every other byte erased.
+        Without a card, recovery disables it and keeps the op; with one, it restores sector 0
+        from the package and only then enables."""
+        s2 = cut(self.st, H, self.STEP, 'enable-bitpir', 'before')
+        base = lf.maddr(self.slot(s2)[3])
+        head = lf.package_bytes('bitpirate')[:lf.UNIT]
+        s2.fl.apply(('erase', base // lf.SECTOR))
+        s2.fl.apply(('prog', base, b'\xe9' + bytes(head[i] if i % 2 else 0xFF for i in range(1, lf.UNIT))))
+        self.assertEqual((lf.Ctx(s2, H).head(self.slot(s2)), lf.valid_image(s2.fl, self.slot(s2))), (0xE9, None))
+        self.assertEqual(lf.Ctx(s2, H).record()['op']['phase'], 'enable')
+        no_card = s2.copy()
+        no_card.sd.present = False
+        _t, s3, status = lf.run(no_card, H, lf.h_recover, 'retry')
+        self.assert_left_disabled(s3, status)
+        _t, s4, status = lf.run(s2, H, lf.h_recover, 'retry')
+        self.assertEqual(status, 'replaced')
+        self.assert_enabled_and_used(s4)
+
+    def test_an_image_whose_body_differs_from_the_package_is_never_enabled(self):
+        """Modelled directly ("enabled" covers the whole image, not sector 0 alone): a body
+        that differs from the package, which the modelled faults cannot leave at this phase
+        (the body is complete before the record reaches `enable`), is not repaired by
+        restoring sector 0, so recovery stops with the slot not enabled and the op kept."""
+        s2 = cut(self.st, H, self.STEP, 'enable-bitpir', 'before')
+        s2.fl.apply(('prog', lf.maddr(self.slot(s2)[3]) + lf.SECTOR, b'\x00'))
+        _t, s3, status = lf.run(s2, H, lf.h_recover, 'retry')
+        self.assert_left_disabled(s3, status)
+
+
 class RecordPlacement(unittest.TestCase):
     """Where ownership and the interruption are recorded decides whether they survive."""
 

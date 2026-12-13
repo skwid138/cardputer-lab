@@ -13,7 +13,7 @@ their scope and date, and are never inferred.
 
 Admission to the daily-use library comes only from a guest's compatibility class in the manifest
 (compatible or compatible-with-conditions, at the pinned asset). ``fetch`` downloads whatever it
-is explicitly asked for, incompatible and unassessed firmware included (for research in a
+is explicitly asked for, held-out, incompatible and unassessed firmware included (for research in a
 disposable test configuration), and says so: a download never admits anything.
 """
 
@@ -897,8 +897,8 @@ def _taken(cache: Path, firmware: Firmware) -> tuple[str, str]:
 def default_fetch(manifest: Manifest) -> tuple[list[Firmware], list[Firmware]]:
     """What ``fw fetch`` brings in when nothing is named, and what it leaves out.
 
-    By default: Launcher, the resident and the daily-use library. Other guests (incompatible or
-    unassessed) are fetched only when named explicitly, for research.
+    By default: Launcher, the resident and the daily-use library. Other guests (held-out,
+    incompatible or unassessed) are fetched only when named explicitly, for research.
     """
     wanted: list[Firmware] = []
     left_out: list[Firmware] = []
