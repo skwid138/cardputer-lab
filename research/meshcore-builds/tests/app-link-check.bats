@@ -20,6 +20,7 @@ recorded_tar() {
   case "$1" in
     combined | combined-opt) echo 31c5de0bb83004cb830fad995f402091e651b72bba947c923dddce3a41c9e4e3 ;;
     combined-opt-2) echo a49fcfeab387916ecca715152a9c85aa758643a4db3a22ff7ed3490dc6ca7831 ;;
+    combined-opt-82) echo 398a2ff9f69f1502c62e61106e385b218ab283915868448dc61efaaf03458f8c ;;
     *) return 1 ;;
   esac
 }
@@ -141,7 +142,7 @@ static RadioGateSerial gate2(interface_manager);"
     [ "$(shasum -a 256 "$tar" | cut -d' ' -f1)" = "$want" ]
     n=$((n + 1))
   done
-  [ "$n" -ge 3 ]
+  [ "$n" -ge 4 ]
 }
 
 @test "the composition holds in every integrated tree that has both wrappers" {
@@ -157,7 +158,8 @@ static RadioGateSerial gate2(interface_manager);"
       applicable="$applicable $name"
     fi
   done
-  # Not vacuous: the integration candidate has both wrappers; the deployed recipes have neither.
+  # Not vacuous: the integration candidate has both wrappers. The deployed recipes have neither, and the #82
+  # candidate (combined-opt-82) only the tap.
   [ "$applicable" = " combined-opt-2" ]
 }
 
