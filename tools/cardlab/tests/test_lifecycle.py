@@ -22,6 +22,7 @@ FORK_FINGERPRINT = "8b467cf8dd9ced1ade37ef251c4eccdd02c1dae1848cc93689727994fb2e
 TRACKED_MANIFESTS = sorted(
     (Path(__file__).parents[3] / "fixtures/synthetic-guests/manifests").glob("*/manifest.json")
 )
+TRACKED_DECLARATIONS = Path(__file__).parents[3] / "fixtures/synthetic-guests/declarations"
 
 
 def dump_of(vector: dict[str, Any]) -> bytes:
@@ -616,6 +617,23 @@ def test_tracked_manifests_name_distinct_apps_and_images() -> None:
     assert len(docs) == 2
     assert len({d["app_id"] for d in docs}) == 2
     assert len({d["image"]["sha256"] for d in docs}) == 2
+
+
+def test_every_tracked_fixture_manifest_has_its_own_declaration_and_no_other() -> None:
+    declared = sorted(p.stem for p in TRACKED_DECLARATIONS.glob("*.json"))
+    assert declared == sorted(p.parent.name for p in TRACKED_MANIFESTS)
+
+
+@pytest.mark.skipif(not TRACKED_MANIFESTS, reason="no tracked fixture manifests")
+@pytest.mark.parametrize("path", TRACKED_MANIFESTS, ids=lambda p: p.parent.name)
+def test_a_tracked_fixture_manifest_states_what_its_declaration_declares(path: Path) -> None:
+    app = path.parent.name
+    manifest = json.loads(path.read_text())
+    text = (TRACKED_DECLARATIONS / f"{app}.json").read_text()
+    assert lifecycle.declaration_problems(text, app, manifest["image"]["sha256"]) == []
+    decl = json.loads(text)
+    assert decl["admission"] == manifest["admission"]
+    assert decl["image_sha256"] == manifest["image"]["sha256"]
 
 
 def test_require_ok_fails_a_blank_region_and_a_pending_operation(

@@ -15,8 +15,13 @@ a device, and the LittleFS behaviour (mount, occupancy, the near-full profile fi
   filesystem the lifecycle captures per app id and generation, and the manifests declare exactly that shape. [V] the
   fork's `lc_layout.cpp` (`spiffs`, `0x730000`, `0x70000`) and `lc_store.cpp` at `skwid138/Launcher` 09a0674; Bit Pirate
   LittleFS by label: `docs/research/m5launcher-rehearsal-attempt-1.md`.
-- **Excluded by design.** Radio, Wi-Fi/BLE, networking, OTA or self-update, raw flash access, NVS. The manifests
-  therefore carry `fs_only: true` and the other admission flags `false`.
+- **Excluded by design.** Radio, Wi-Fi/BLE, networking, OTA or self-update, raw flash access, NVS. The fixture code
+  calls none of those APIs, and the board is fixed (`BOARD_ID=24`, the Cardputer ADV) so M5GFX's board detection, which
+  otherwise stores a board hint in NVS, never runs [V] (`platformio.ini`; M5GFX 0.3.1 `M5GFX.cpp`, M5Unified 0.3.1 README
+  "Fixed-board firmware"). These are **claims, declared explicitly** in [`declarations/`](declarations/) (one per app,
+  bound to the image's SHA-256, with their basis). The manifests are generated from them: `fs_only: true`, the other
+  flags `false`. What the declarations don't cover is under Limitations: the Arduino runtime's own NVS and `otadata`
+  writes.
 - **Files.**
 
   | Path | Role | In the integrity set |
@@ -85,26 +90,52 @@ export PLATFORMIO_BUILD_DIR=/absolute/path/to/build
 pio run
 ```
 
-Images land in `$PLATFORMIO_BUILD_DIR/fixture-a/firmware.bin` and `.../fixture-b/firmware.bin`: keep them out of Git. A
-build at 2026-12-12 (PlatformIO 6.2.1, `SOURCE_DATE_EPOCH=1765497600`) gave 584,672 bytes each (flash 558,455 B of the
-3,342,336 B `default_8MB` app partition, RAM 25,052 B); the slot is `0x3E0000` bytes. Digests are in the manifests.
+Images land in `$PLATFORMIO_BUILD_DIR/fixture-a/firmware.bin` and `.../fixture-b/firmware.bin`: keep them out of Git.
+
+**The build is reproducible.** `-ffile-prefix-map` keeps the project, workspace and packages paths out of the image. Without
+it, `__FILE__` strings and the DWARF behind the image's embedded ELF SHA-256 made every checkout or core location give
+another digest, and the image carried the build machine's paths. Two fresh builds of this tree on 2026-12-13, with
+different project, workspace and core directories and no build cache, were byte-identical:
+
+| App | Size | SHA-256 |
+|---|---|---|
+| `fixture-a` | 582,496 B | `e481396b4ba70c5aeb9cf7be77e46df05fc934da5a0e64ab77e349c14e9aba8a` |
+| `fixture-b` | 582,496 B | `9f1e3763c6693371430fad3f83f68585d19b5e54a1fc909fce5c8ba3aa26047d` |
+
+That build used macOS arm64, PlatformIO Core 6.2.1 (run as `penv/bin/python -m platformio` from its own core directory),
+platform 61.04.00, `toolchain-xtensa-esp-elf` 15.2.0+20251204, `framework-arduinoespressif32` 4.0.0, the fork's libs
+6.1.1+sha.051e4c4eb2, `tool-esptoolpy` 5.6.0, `tool-scons` 4.41101.0, and `SOURCE_DATE_EPOCH=1765497600`. Sizes: flash
+556,283 B of the 3,342,336 B `default_8MB` app partition, RAM 25,052 B. The managed slot is `0x3E0000` bytes. No local
+path is left in the image strings. `esptool image-info` shows both images are valid ESP32-S3 images (checksum and hash
+valid). Another host OS or toolchain may give other bytes; this was not tried. The 2026-12-12 images (584,672 B,
+digests in the history) came from a build without the prefix maps and with board detection.
 
 ## Package manifests
 
 `manifests/fixture-a/manifest.json` and `manifests/fixture-b/manifest.json` are the packages the fork's lifecycle reads
 (`/lc/pkg/<app id>/manifest.json` next to `fixture-a-0.1.0.bin`): app id, image size and SHA-256, the data shape
 (`spiffs`, subtype 130, `0x70000`, `littlefs`), state format `fixture-lfs-1`, and the admission flags. They are generated
-from the built images. `cardlab pkg check` mirrors the fork's `parseManifest` rules; the committed manifests were also
-parsed once by the fork's own `parseManifest` and `dataShapeMatches` (compiled from `lc_store.cpp` at 09a0674 with
-ArduinoJson 7.4.3, a one-off run, not in CI): both parse, are admitted and match the managed data slot.
+from the built images and from `declarations/<app id>.json`, the admission declaration for that exact image (claims,
+image SHA-256 and what they rest on). `cardlab pkg manifest` refuses to run without a declaration: an image can't show
+its own admission. The declarations stay outside `manifests/`, so each package directory is exactly what goes on the card.
+
+Verified on 2026-12-13 against the fresh images above:
+- regenerating from either build gives byte-identical manifests;
+- `cardlab pkg check --image --dir-name` passes for both;
+- the fork's own `parseManifest`, `admitted` and `dataShapeMatches` accept both: parse `Ok`, admitted, data shape
+  matches, size 582,496. Those were compiled unmodified from `lc_store.cpp` at the core branch head `5765fb9`
+  (`parseManifest` is unchanged since 09a0674) with ArduinoJson 7.4.3 (`77771d3`), ASan/UBSan. This is a manual run,
+  not in CI.
 
 ```sh
 cd tools/cardlab
-uv run cardlab pkg manifest /absolute/path/to/fixture-a/firmware.bin --app-id fixture-a --name "Synthetic fixture A" --version 0.1.0 --format fixture-lfs-1 --output /absolute/path/to/new/manifest.json
+uv run cardlab pkg manifest /absolute/path/to/fixture-a/firmware.bin --app-id fixture-a --name "Synthetic fixture A" --version 0.1.0 --format fixture-lfs-1 --declaration /absolute/path/to/fixtures/synthetic-guests/declarations/fixture-a.json --output /absolute/path/to/new/manifest.json
 uv run cardlab pkg check /absolute/path/to/manifest.json --image /absolute/path/to/fixture-a/firmware.bin --dir-name fixture-a
 ```
 
-A rebuild with another toolchain, cache or source change gives another digest: regenerate the manifest, never edit it.
+Regenerate a manifest, never edit it. A source change gives another digest, and so does a toolchain change. Its
+declaration then names another image, and generation fails until someone re-checks the claims for the new source and
+writes a new declaration.
 
 ## Verify (host)
 
@@ -129,4 +160,14 @@ manifests, including these two.
   device reports.
 - The fixture is an oracle for filesystem-level restores. It does not exercise NVS, raw flash, BLE bonds or a guest that
   formats on its own (Bit Pirate's mount-failure format): real guests do, so they are tested after these.
+- **What the admission declarations don't cover.** The Arduino-ESP32 runtime, not the fixture, touches flash outside the
+  data partition at every boot. The device behaviour is [HW]. Every Arduino guest built with these libraries shares it,
+  and so do the resident apps.
+  - It calls `nvs_flash_init()`, and erases the whole NVS partition when that returns `NO_FREE_PAGES` or
+    `NEW_VERSION_FOUND` [V] (`cores/esp32/esp32-hal-misc.c`, `initArduino`, framework 4.0.0).
+  - The pinned libraries enable app rollback (`CONFIG_APP_ROLLBACK_ENABLE=y` in their `sdkconfig`). So when the running
+    app is `PENDING_VERIFY`, it marks the app valid in `otadata` (`esp_ota_mark_app_valid_cancel_rollback`) [V]. Whether
+    that state ever arises under Launcher's boot selection is [I]/[HW].
+
+  A hardware run should digest `nvs` and `otadata` before and after a guest boot, and account for any change.
 - Host tests use an in-memory filesystem, not LittleFS.
