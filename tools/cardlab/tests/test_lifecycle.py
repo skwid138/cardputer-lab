@@ -419,10 +419,18 @@ def test_a_claim_must_be_a_json_boolean(
     text = json.dumps(declaration(image_bytes())).replace(
         f'"{claim}": {json.dumps(ADMITTED[claim])}', f'"{claim}": {json.dumps(value)}'
     )
+    assert text != json.dumps(declaration(image_bytes()))
+    # The declaration itself is refused (the tracked fixtures are checked with this alone),
+    # not only the manifest generated from it.
+    sha = hashlib.sha256(image_bytes()).hexdigest()
+    assert f"declaration.admission.{claim} must be a JSON boolean" in (
+        lifecycle.declaration_problems(text, "fixture-a", sha)
+    )
     code, report, out = generate(tmp_path, capsys, text)
     assert code == 1
     assert report
-    assert any(claim in p for p in report["problems"])
+    assert report["manifest"] is None
+    assert any(p.startswith("declaration") and claim in p for p in report["problems"])
     assert not out.exists()
 
 
