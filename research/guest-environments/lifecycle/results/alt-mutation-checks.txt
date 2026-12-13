@@ -1,0 +1,18 @@
+# Alternative-layout mutation checks, 2026-12-11; tests run with CPython 3.12.15
+# research/guest-environments/lifecycle/alt_layouts.py SHA-256 042638ccead4c17d66798f9817f971d2a2ea7387744033bd4e5b4d85bc52ac1b
+# A mutant is KILLED when at least one test in test_alt_layouts.py fails; equivalent survivors: see lifecycle/README.md
+A1 migration writes the table before the copies: KILLED (1 failing: test_copy_first_keeps_the_identity_listed_at_every_cut)
+A2 migration copy not verified before the table write: SURVIVED (0 failing: )
+A3 migration leaves the old images enabled: KILLED (1 failing: test_no_app_runs_once_the_migration_has_started_copying)
+A4 migration does not erase the new slot's first sector: KILLED (1 failing: test_the_new_slot_cannot_boot_whatever_its_first_sector_held)
+B1 outgoing slot not disabled before the capture: KILLED (1 failing: test_every_single_cut_is_safe_with_durable_sd)
+B2 incoming image written enabled: KILLED (2 failing: test_every_single_cut_is_safe_with_durable_sd, test_seeded_random_runs_with_the_barrier_find_nothing)
+B3 capture the slot's occupant, not the data's owner: KILLED (6 failing: test_the_marked_design_runs_the_rotation_and_fits_one_record_sector, test_every_single_cut_is_safe_with_durable_sd, test_rdata_sd_reverts_lose_guest_data_but_never_the_identity, test_rdata_switches_never_touch_the_identity...)
+B4 same-app restore not turned into keep: KILLED (2 failing: test_an_interrupted_keep_finishes_without_any_generation, test_rdata_switches_never_touch_the_identity)
+B5 barrier does not pause: KILLED (2 failing: test_d_loses_the_identity_to_an_sd_revert_unless_the_barrier_holds, test_seeded_random_runs_with_the_barrier_find_nothing)
+B6 pending op not refused: KILLED (1 failing: test_unknown_owner_and_a_pending_op_are_refused)
+B7 unknown owner not refused: KILLED (1 failing: test_unknown_owner_and_a_pending_op_are_refused)
+B8 keep recovery demands a generation: KILLED (1 failing: test_an_interrupted_keep_finishes_without_any_generation)
+C1 mark not checked before a restore: KILLED (1 failing: test_a_newest_generation_mark_turns_the_rollback_into_a_refusal)
+C2 mark not updated by a capture: KILLED (2 failing: test_a_newest_generation_mark_turns_the_rollback_into_a_refusal, test_the_marked_design_runs_the_rotation_and_fits_one_record_sector)
+O1 oracle: MeshCore on another app's volume not flagged: KILLED (1 failing: test_meshcore_on_another_apps_volume_is_a_finding)
