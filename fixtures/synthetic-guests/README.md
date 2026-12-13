@@ -17,7 +17,7 @@ a device, and the LittleFS behaviour (mount, occupancy, the near-full profile fi
   LittleFS by label: `docs/research/m5launcher-rehearsal-attempt-1.md`.
 - **Excluded by design.** Radio, Wi-Fi/BLE, networking, OTA or self-update, raw flash access, NVS. The fixture code
   calls none of those APIs, and the board is fixed (`BOARD_ID=24`, the Cardputer ADV) so M5GFX's board detection, which
-  otherwise stores a board hint in NVS, never runs [V] (`platformio.ini`; M5GFX 0.3.1 `M5GFX.cpp`, M5Unified 0.3.1 README
+  otherwise stores a board hint in NVS, is skipped ([V] at source level, [HW] on the device; `platformio.ini`; M5GFX 0.3.1 `M5GFX.cpp`, M5Unified 0.3.1 README
   "Fixed-board firmware"). These are **claims, declared explicitly** in [`declarations/`](declarations/) (one per app,
   bound to the image's SHA-256, with their basis). The manifests are generated from them: `fs_only: true`, the other
   flags `false`. What the declarations don't cover is under Limitations: the Arduino runtime's own NVS and `otadata`
@@ -86,15 +86,18 @@ directory of your own (a clone of an existing one is fine), not the shared cache
 ```sh
 cd fixtures/synthetic-guests
 export PLATFORMIO_CORE_DIR=/absolute/path/to/pio-core
-export PLATFORMIO_BUILD_DIR=/absolute/path/to/build
-pio run
+export PLATFORMIO_WORKSPACE_DIR=/absolute/path/to/new-workspace
+export SOURCE_DATE_EPOCH=1765497600
+"$PLATFORMIO_CORE_DIR/penv/bin/python" -m platformio run
 ```
 
-Images land in `$PLATFORMIO_BUILD_DIR/fixture-a/firmware.bin` and `.../fixture-b/firmware.bin`: keep them out of Git.
+Images land in `$PLATFORMIO_WORKSPACE_DIR/build/fixture-a/firmware.bin` and `.../fixture-b/firmware.bin`: keep them out
+of Git. With a cloned core, run its own `penv/bin/python -m platformio`, not its `pio` script. The script's first line
+still names the original core's interpreter, so it would run, and could modify, the core it was cloned from.
 
 **The build is reproducible.** `-ffile-prefix-map` keeps the project, workspace and packages paths out of the image. Without
 it, `__FILE__` strings and the DWARF behind the image's embedded ELF SHA-256 made every checkout or core location give
-another digest, and the image carried the build machine's paths. Two fresh builds of this tree on 2026-12-13, with
+another digest, and the image carried the build machine's paths. Two fresh builds of this tree on 2026-12-13 (commit `c7362e6`), with
 different project, workspace and core directories and no build cache, were byte-identical:
 
 | App | Size | SHA-256 |
@@ -104,7 +107,7 @@ different project, workspace and core directories and no build cache, were byte-
 
 That build used macOS arm64, PlatformIO Core 6.2.1 (run as `penv/bin/python -m platformio` from its own core directory),
 platform 61.04.00, `toolchain-xtensa-esp-elf` 15.2.0+20251204, `framework-arduinoespressif32` 4.0.0, the fork's libs
-6.1.1+sha.051e4c4eb2, `tool-esptoolpy` 5.6.0, `tool-scons` 4.41101.0, and `SOURCE_DATE_EPOCH=1765497600`. Sizes: flash
+6.1.1+sha.051e4c4eb2, `tool-esptoolpy` 5.6.0, `tool-scons` 4.41101.0, `SOURCE_DATE_EPOCH=1765497600` and `PLATFORMIO_OFFLINE=1` (the platform's Python dependency check skipped). Sizes: flash
 556,283 B of the 3,342,336 B `default_8MB` app partition, RAM 25,052 B. The managed slot is `0x3E0000` bytes. No local
 path is left in the image strings. `esptool image-info` shows both images are valid ESP32-S3 images (checksum and hash
 valid). Another host OS or toolchain may give other bytes; this was not tried. The 2026-12-12 images (584,672 B,
