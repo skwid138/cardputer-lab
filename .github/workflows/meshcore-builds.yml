@@ -184,7 +184,7 @@ jobs:
         os: ${{ fromJSON(needs.scope.outputs.os) }}
     env:
       # Every published recipe (checked below). The first one's source seeds the library cache.
-      RECIPES: combined-opt combined-opt-2 combined
+      RECIPES: combined-opt combined-opt-2 combined-opt-82 combined
       # PlatformIO Core is pioarduino 6.2.0.post1. This PyPI wheel has the same RECORD as the
       # lab cache's installation; it is checked by SHA-256 before it is installed.
       PIOARDUINO_WHEEL: pioarduino-6.2.0.post1-py3-none-any.whl
@@ -206,7 +206,7 @@ jobs:
         melopero/Melopero RV3028@1.2.0
         electroniccats/CayenneLPP@1.6.1
         densaugeo/base64@1.4.0
-      # The recorded builds (README, "Hardware candidates" and "Integration candidate"), built on
+      # The recorded builds (README: "Hardware candidates", "Integration candidate", "#82 candidate"), built on
       # the owner's Mac. The fallback has no prefix map, so its digests depend on the build and core
       # paths. masked: firmware.bin without the 65 bytes the PlatformIO core path changes (see the
       # compare step), for the recipes built with the prefix maps; enforced on masked_host, whose
@@ -228,6 +228,14 @@ jobs:
           "masked": "5b06fca18374db2659665980f4b57fa716c084b571dee1d5a732a48644f3a004",
           "masked_host": "macOS-ARM64",
           "source_tar": "a49fcfeab387916ecca715152a9c85aa758643a4db3a22ff7ed3490dc6ca7831",
+          "path_dependent": false},
+         "combined-opt-82": {"role": "#82 candidate", "firmware_version": "0.5.0-lab.3+da2576c3",
+          "bytes": 1419360,
+          "bin": "3a51ed9dba058356108c05002ea99aa179148156fd5bea08dfed5bb5f28f9b2b",
+          "elf": "841e056561f248578cd8aa499328a31d6299692c287e76e7f4998d9b1b9984dc",
+          "masked": "f8a0b9bb513a025e869e4e4648f392fd30983bf1ff7796cf4627e186564ec65e",
+          "masked_host": "macOS-ARM64",
+          "source_tar": "398a2ff9f69f1502c62e61106e385b218ab283915868448dc61efaaf03458f8c",
           "path_dependent": false},
          "combined": {"role": "fallback", "firmware_version": "0.5.0-lab.1+12750f77",
           "bytes": 1504832,
