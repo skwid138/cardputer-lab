@@ -145,7 +145,8 @@ else
   record "engine started on app_link" false "startInterface() calls: ${starts:-none}; expected exactly one, the_mesh.startInterface(app_link)"
   static_ok=false
 fi
-if grep -E 'startInterface\(' "$main" | grep -q 'interface_manager'; then
+# Not a pipe into grep -q: under pipefail, grep -q's early exit can fail the pipe and hide a match (SC2337).
+if grep -q 'interface_manager' <<<"$starts"; then
   record "engine not started on interface_manager" false "a startInterface() call passes interface_manager"
   static_ok=false
 else
