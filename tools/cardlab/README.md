@@ -381,21 +381,45 @@ The script refuses to run unless the downloaded file's SHA-256 matches the pinne
 
 ## Fixed-slot lifecycle files ([#9](https://github.com/skwid138/cardputer-lab/issues/9))
 
-Read-only helpers for the Launcher fork's managed fixed-slot lifecycle (`skwid138/Launcher` `09a0674`). Mirrors of the
-fork's formats, not the fork's code; synthetic or sanitised files only.
+Read-only helpers for the Launcher fork's managed fixed-slot lifecycle (`skwid138/Launcher` `09a0674`; `parseManifest`
+and its helpers are unchanged up to the core branch head `5765fb9`). Mirrors of the fork's formats, not the fork's code;
+synthetic or sanitised files only.
 
 ```sh
-uv run cardlab pkg manifest /path/to/firmware.bin --app-id fixture-a --version 0.1.0 --format fixture-lfs-1 --output /path/to/new/manifest.json
+uv run cardlab pkg manifest /path/to/firmware.bin --app-id fixture-a --version 0.1.0 --format fixture-lfs-1 --declaration /path/to/declaration.json --output /path/to/new/manifest.json
 uv run cardlab pkg check /path/to/manifest.json --image /path/to/firmware.bin --dir-name fixture-a
 uv run cardlab lcrec decode /path/to/lcrec-region.bin
 ```
 
-- **`pkg manifest`** builds the package manifest for a guest whose state is only the managed data partition (`spiffs`,
-  LittleFS, `0x70000`): size and SHA-256 from the image, admission flags of an admitted guest. It refuses an image that
-  is not an ESP32-S3 image or does not fit the `0x3E0000` app slot, and any field `parseManifest` would refuse. `--output`
+- **`pkg manifest`** builds the package manifest for a guest in the managed data partition's shape (`spiffs`, LittleFS,
+  `0x70000`): size and SHA-256 from the image, admission flags from a **required admission declaration**. A binary's
+  size and header can't show where it keeps state, or whether it writes flash outside its data partition, uses NVS or
+  updates itself, so the tool never assumes those claims: without `--declaration` it is a usage error (exit 2), and a
+  declaration that is incomplete, ambiguous or made for another app or image generates nothing (exit 1). Only an
+  admitted guest gets a manifest (`fs_only` true; `nvs_state`, `raw_flash`, `self_update` false). It also refuses an image
+  that is not an ESP32-S3 image or does not fit the `0x3E0000` app slot, and any field `parseManifest` would refuse.
+  The same inputs always give the same bytes; the report carries the declaration's SHA-256 and `basis`. `--output`
   writes a new file and never overwrites.
+
+  The declaration is a JSON object with exactly these keys, none repeated, unknown keys refused:
+
+  ```json
+  {
+    "schema": 1,
+    "app_id": "fixture-a",
+    "image_sha256": "<the image's SHA-256, 64 lowercase hex digits>",
+    "admission": {"fs_only": true, "nvs_state": false, "raw_flash": false, "self_update": false},
+    "basis": "what the claims rest on: a source review at a revision, a desk check of a release, ..."
+  }
+  ```
+
+  Each claim must be a JSON boolean. Bind a declaration to one image: a rebuild with another digest needs a new
+  declaration, made by someone who checked that the claims still hold. The fixtures' own declarations are in
+  [`fixtures/synthetic-guests/declarations/`](../../fixtures/synthetic-guests/declarations/).
 - **`pkg check`** applies the same rules to an existing manifest (unknown keys, the 1 KiB loader buffer, admission, the
-  data shape) and optionally its image.
+  data shape) and optionally its image. It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy,
+  so `"nvs_state": true, "nvs_state": false` would be admitted there (checked with the fork's own `parseManifest`). The
+  manifest is ambiguous to a reader, so `pkg check` refuses it.
 - **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
   `RecordStore::load` does: `ok`, `blank`, `corrupt`, `ambiguous` or `foreign`, with each ring sector's state, the record
   in force (operation, owner, marks) and each app's latest generation. **Fails closed**: an unknown version, a bad

@@ -7,6 +7,7 @@ unreadable input.
 """
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -52,15 +53,29 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         pkg_commands,
         "manifest",
         "generate a package manifest from a built app image",
-        "Produces the manifest the fork's lifecycle expects for a guest whose only persistent "
-        "state is the managed data partition (label spiffs, LittleFS, 0x70000 bytes): app id, "
-        "image size and SHA-256 taken from IMAGE, and the admission flags of an admitted guest "
-        "(fs_only true, nvs_state, raw_flash and self_update false). Refuses an image that is not "
-        "an ESP32-S3 image or does not fit the managed app slot, and any field Launcher would "
-        "refuse. The manifest is printed in the report; --output also writes it to a new file "
-        "(never overwrites), named manifest.json by convention.",
+        "Produces the manifest the fork's lifecycle expects for a guest in the managed data "
+        "partition's shape (label spiffs, LittleFS, 0x70000 bytes): app id, image size and "
+        "SHA-256 taken from IMAGE, and the admission flags copied from --declaration. An image "
+        "cannot show where it keeps state or whether it writes flash outside its data partition, "
+        "uses NVS or updates itself, so those claims are never assumed: the declaration states "
+        "each one for this exact image and what it rests on, and the command fails closed "
+        "without it. Only an admitted guest gets a manifest (fs_only true; nvs_state, raw_flash "
+        "and self_update false). Refuses an image that is not an ESP32-S3 image or does not fit "
+        "the managed app slot, and any field Launcher would refuse. The manifest is printed in "
+        "the report; --output also writes it to a new file (never overwrites), named "
+        "manifest.json by convention. The same inputs always give the same bytes.\n\n"
+        "DECLARATION is a JSON object with exactly these keys (no others, none repeated):\n"
+        '  "schema": 1, "app_id": the --app-id, "image_sha256": IMAGE\'s SHA-256 (lowercase),\n'
+        '  "admission": {"fs_only", "nvs_state", "raw_flash", "self_update"}: JSON booleans,\n'
+        '  "basis": what the claims rest on (source review at a revision, a desk check, ...).',
     )
     gen.add_argument("image", type=Path, help="the app image (firmware.bin)")
+    gen.add_argument(
+        "--declaration",
+        type=Path,
+        required=True,
+        help="the admission declaration made for this image (required; see above)",
+    )
     gen.add_argument("--app-id", required=True, help="stable app id, 1..48 of [a-z0-9._-]")
     gen.add_argument("--name", help="display name, at most 32 bytes (default: the app id)")
     gen.add_argument("--version", required=True, help="free-form version string")
@@ -130,32 +145,60 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             passed = met
         return _report(passed, **decoded)
     if args.command == "manifest":
-        image = _read(args.image)
-        name = args.name or args.app_id
-        file = args.image_file or f"{args.app_id}-{args.version}.bin"
-        doc = lifecycle.build_manifest(args.app_id, name, args.version, file, image, args.format)
-        text = json.dumps(doc, indent=2) + "\n"
-        problems = lifecycle.manifest_problems(text, args.app_id)
-        if not problems:
-            problems = lifecycle.image_problems(image, doc) + lifecycle.data_shape_problems(doc)
-        if args.output and not problems:
-            try:
-                with args.output.open("x", encoding="utf-8") as handle:
-                    handle.write(text)
-            except OSError as error:
-                raise UsageError(f"cannot write {args.output}: {error.strerror}") from error
-        return _report(not problems, problems=problems, manifest=None if problems else doc)
+        return _manifest(args)
     text = _read(args.manifest).decode("utf-8", "replace")
     problems = lifecycle.manifest_problems(text, args.dir_name)
     admitted = False
     if not problems:
         doc = json.loads(text)
-        admitted = lifecycle.admitted(doc)
-        problems += [] if admitted else ["guest is not admitted (state outside the data partition)"]
+        refusals = lifecycle.admission_refusals(doc["admission"])
+        admitted = not refusals
+        problems += refusals
         problems += lifecycle.data_shape_problems(doc)
         if args.image:
             problems += lifecycle.image_problems(_read(args.image), doc)
     return _report(not problems, problems=problems, admitted=admitted)
+
+
+def _manifest(args: argparse.Namespace) -> dict[str, Any]:
+    image = _read(args.image)
+    raw = _read(args.declaration)
+    refused = {"admitted": False, "manifest": None, "declaration": None}
+    try:
+        declared = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return _report(False, problems=["declaration: not UTF-8"], **refused)
+    sha = hashlib.sha256(image).hexdigest()
+    problems = lifecycle.declaration_problems(declared, args.app_id, sha)
+    if problems:
+        return _report(False, problems=problems, **refused)
+    decl = json.loads(declared)
+    name = args.name or args.app_id
+    file = args.image_file or f"{args.app_id}-{args.version}.bin"
+    doc = lifecycle.build_manifest(
+        args.app_id, name, args.version, file, image, args.format, decl["admission"]
+    )
+    text = json.dumps(doc, indent=2) + "\n"
+    refusals = lifecycle.admission_refusals(doc["admission"])
+    problems = lifecycle.manifest_problems(text, args.app_id)
+    admitted = not problems and not refusals  # as pkg check: only a manifest that parses
+    if not problems:
+        problems = (
+            refusals + lifecycle.image_problems(image, doc) + lifecycle.data_shape_problems(doc)
+        )
+    if args.output and not problems:
+        try:
+            with args.output.open("x", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError as error:
+            raise UsageError(f"cannot write {args.output}: {error.strerror}") from error
+    return _report(
+        not problems,
+        problems=problems,
+        admitted=admitted,
+        manifest=None if problems else doc,
+        declaration={"sha256": hashlib.sha256(raw).hexdigest(), "basis": decl["basis"]},
+    )
 
 
 def run(args: argparse.Namespace) -> int:

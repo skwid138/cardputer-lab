@@ -2,8 +2,10 @@
 
 Mirrors the Launcher fork's formats at ``skwid138/Launcher`` 09a0674
 (``src/lifecycle/lc_store.cpp`` ``parseManifest`` and ``src/lifecycle/lc_record.cpp``
-``RecordStore``). Nothing here reads a device: the inputs are files. Anything this module does not
-recognise is refused rather than guessed at (fail closed).
+``RecordStore``; ``parseManifest`` and its helpers are unchanged up to the core branch head
+5765fb9). Nothing here reads a device: the inputs are files. Anything this module does not
+recognise is refused rather than guessed at (fail closed). Admission flags are never assumed:
+a manifest is generated only from an explicit declaration (``declaration_problems``).
 """
 
 import hashlib
@@ -42,14 +44,36 @@ def _text(value: object, cap: int) -> bool:
     return isinstance(value, str) and 0 < len(value.encode()) < cap
 
 
+class DuplicateKey(ValueError):
+    pass
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [key for key, _ in pairs]
+    if dupes := sorted({key for key in keys if keys.count(key) > 1}):
+        raise DuplicateKey(f"duplicate keys {dupes}")
+    return dict(pairs)
+
+
+def strict_json(text: str) -> Any:
+    """``json.loads`` that refuses a repeated key in any object. The fork's ArduinoJson 7.4.3
+    (like Python) silently takes the last copy, so ``"nvs_state": true, "nvs_state": false``
+    reads as admitted: ambiguous to a reader, so refused here."""
+    return json.loads(text, object_pairs_hook=_unique_keys)
+
+
 def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
     """Why Launcher's ``parseManifest`` would refuse ``text`` (empty: it parses), plus the
-    byte limit the loader's buffer imposes. ``app_dir`` is the package directory name."""
+    byte limit the loader's buffer imposes and a refusal of repeated keys, which the fork
+    accepts (last wins) but which make the manifest ambiguous. ``app_dir`` is the package
+    directory name."""
     problems: list[str] = []
     if len(text.encode()) > MANIFEST_MAX_BYTES:
         problems.append(f"manifest exceeds {MANIFEST_MAX_BYTES} bytes (the loader's buffer)")
     try:
-        doc = json.loads(text)
+        doc = strict_json(text)
+    except DuplicateKey as error:
+        return [*problems, f"ambiguous: {error} (the fork would take the last of each)"]
     except ValueError:
         return [*problems, "not JSON"]
     if not isinstance(doc, dict):
@@ -105,11 +129,83 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
     return problems
 
 
+# The values the fork's ``admitted()`` requires (``fsOnly && !nvsState && !rawFlash &&
+# !selfUpdate``): the only guests the first increment admits.
+ADMITTED_CLAIMS = {"fs_only": True, "nvs_state": False, "raw_flash": False, "self_update": False}
+
+
 def admitted(doc: dict[str, Any]) -> bool:
-    adm = doc["admission"]
-    return bool(
-        adm["fs_only"] and not adm["nvs_state"] and not adm["raw_flash"] and not adm["self_update"]
-    )
+    return not admission_refusals(doc["admission"])
+
+
+def admission_refusals(admission: dict[str, Any]) -> list[str]:
+    """The claims that keep a guest out, one message each (empty: admitted). Only a JSON
+    boolean equal to the admitted value passes."""
+    return [
+        f"guest is not admitted: {key} is declared {json.dumps(admission[key])}, the managed "
+        f"slot admits only {key} {json.dumps(want)}"
+        for key, want in ADMITTED_CLAIMS.items()
+        if admission[key] is not want
+    ]
+
+
+# --- admission declarations -------------------------------------------------------------------
+#
+# A manifest's admission flags are claims about behaviour no image check can establish: an
+# image's size and header say nothing about where it keeps state, whether it writes flash outside
+# its data partition, uses NVS or updates itself. So ``pkg manifest`` never invents them: it
+# copies them from a declaration a person made for this exact image, and says what they rest on.
+
+_DECLARATION_KEYS = ["schema", "app_id", "image_sha256", "admission", "basis"]
+
+
+def declaration_problems(text: str, app_id: str, image_sha256: str) -> list[str]:
+    """Why ``text`` is not a usable admission declaration for ``app_id``'s image with SHA-256
+    ``image_sha256`` (empty: usable). Every key is required, unknown and repeated keys are
+    refused, every claim must be a JSON boolean, and the declaration names the app and the
+    exact image it was made for."""
+    try:
+        doc = strict_json(text)
+    except DuplicateKey as error:
+        return [f"declaration is ambiguous: {error}"]
+    except ValueError:
+        return ["declaration: not JSON"]
+    if not isinstance(doc, dict):
+        return ["declaration: not a JSON object"]
+    problems: list[str] = []
+    if missing := [key for key in _DECLARATION_KEYS if key not in doc]:
+        problems.append(f"declaration: missing keys {missing}")
+    if extra := sorted(set(doc) - set(_DECLARATION_KEYS)):
+        problems.append(f"declaration: unknown keys {extra}")
+    if "schema" in doc and not (type(doc["schema"]) is int and doc["schema"] == 1):
+        problems.append("declaration.schema must be the integer 1")
+    if "app_id" in doc and doc["app_id"] != app_id:
+        problems.append(f"declaration.app_id is {doc['app_id']!r}, not the app id {app_id!r}")
+    if "image_sha256" in doc:
+        sha = doc["image_sha256"]
+        if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
+            problems.append("declaration.image_sha256 must be 64 lowercase hex digits")
+        elif sha != image_sha256:
+            problems.append(
+                f"declaration.image_sha256 names another image (this image is {image_sha256})"
+            )
+    if "basis" in doc and not (isinstance(doc["basis"], str) and doc["basis"].strip()):
+        problems.append("declaration.basis must say what the claims rest on (non-empty text)")
+    if "admission" in doc:
+        adm = doc["admission"]
+        if not isinstance(adm, dict):
+            problems.append("declaration.admission: missing or not an object")
+        else:
+            if missing := [key for key in _ADMISSION_KEYS if key not in adm]:
+                problems.append(f"declaration.admission: missing claims {missing}")
+            if extra := sorted(set(adm) - set(_ADMISSION_KEYS)):
+                problems.append(f"declaration.admission: unknown keys {extra}")
+            problems += [
+                f"declaration.admission.{key} must be a JSON boolean"
+                for key in _ADMISSION_KEYS
+                if key in adm and not isinstance(adm[key], bool)
+            ]
+    return problems
 
 
 def data_shape_problems(doc: dict[str, Any]) -> list[str]:
@@ -139,9 +235,16 @@ def image_problems(image: bytes, doc: dict[str, Any]) -> list[str]:
 
 
 def build_manifest(
-    app_id: str, name: str, version: str, image_file: str, image: bytes, fmt: str
+    app_id: str,
+    name: str,
+    version: str,
+    image_file: str,
+    image: bytes,
+    fmt: str,
+    admission: dict[str, bool],
 ) -> dict[str, Any]:
-    """A manifest for an image that needs only its filesystem partition (the admitted shape)."""
+    """A manifest for ``image`` in the managed data slot's shape. ``admission`` is the declared
+    claims, copied as given (no defaults: whether the guest is admitted is for the caller)."""
     return {
         "schema": 1,
         "app_id": app_id,
@@ -153,12 +256,7 @@ def build_manifest(
             "sha256": hashlib.sha256(image).hexdigest(),
         },
         "data": {**GUEST_DATA, "fs": "littlefs", "format": fmt},
-        "admission": {
-            "fs_only": True,
-            "nvs_state": False,
-            "raw_flash": False,
-            "self_update": False,
-        },
+        "admission": {key: admission[key] for key in _ADMISSION_KEYS},
     }
 
 

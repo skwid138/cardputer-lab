@@ -188,12 +188,39 @@ def image_bytes(size: int = 5000, chip: int = 9) -> bytes:
     return bytes([0xE9, 3, 2, 0x20]) + b"\0" * 8 + struct.pack("<H", chip) + b"\0" * (size - 14)
 
 
+ADMITTED = {"fs_only": True, "nvs_state": False, "raw_flash": False, "self_update": False}
+
+
+def declaration(image: bytes, app_id: str = "fixture-a", **changes: Any) -> dict[str, Any]:
+    """A complete admission declaration for ``image``; ``changes`` replace keys (None drops one)."""
+    doc: dict[str, Any] = {
+        "schema": 1,
+        "app_id": app_id,
+        "image_sha256": hashlib.sha256(image).hexdigest(),
+        "admission": dict(ADMITTED),
+        "basis": "synthetic test declaration",
+    }
+    for key, value in changes.items():
+        if value is None:
+            doc.pop(key, None)
+        else:
+            doc[key] = value
+    return doc
+
+
+def write_declaration(tmp_path: Path, doc: Any, name: str = "declaration.json") -> Path:
+    path = tmp_path / name
+    path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
+    return path
+
+
 def test_generated_manifest_passes_the_forks_parse_rules_and_matches_the_image(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     image = tmp_path / "firmware.bin"
     image.write_bytes(image_bytes())
     out = tmp_path / "manifest.json"
+    decl = write_declaration(tmp_path, declaration(image.read_bytes()))
     args = [
         "pkg",
         "manifest",
@@ -204,6 +231,8 @@ def test_generated_manifest_passes_the_forks_parse_rules_and_matches_the_image(
         "0.1.0",
         "--format",
         "fixture-lfs-1",
+        "--declaration",
+        str(decl),
     ]
     code, report, _ = run(capsys, *args, "--output", str(out))
     assert code == 0
@@ -259,6 +288,8 @@ def test_generator_refuses_what_launcher_would(
     base = {"--app-id": "fixture-a", "--version": "1", "--format": "fixture-lfs-1"}
     for key, value in zip(override[::2], override[1::2], strict=True):
         base[key] = value
+    decl = write_declaration(tmp_path, declaration(image.read_bytes(), base["--app-id"]))
+    base["--declaration"] = str(decl)
     argv = ["pkg", "manifest", str(image)] + [x for kv in base.items() for x in kv]
     code, report, _ = run(capsys, *argv)
     assert code == 1
@@ -276,6 +307,7 @@ def test_generator_refuses_a_wrong_chip_and_an_image_that_does_not_fit(
     ):
         path = tmp_path / name
         path.write_bytes(blob)
+        decl = write_declaration(tmp_path, declaration(blob, "x1"), f"{name}.json")
         code, report, _ = run(
             capsys,
             "pkg",
@@ -287,10 +319,240 @@ def test_generator_refuses_a_wrong_chip_and_an_image_that_does_not_fit(
             "1",
             "--format",
             "f1",
+            "--declaration",
+            str(decl),
         )
         assert code == 1, name
         assert report
         assert any(needle in p for p in report["problems"]), name
+
+
+# --- admission declarations: a binary cannot show its own admission, so someone must declare it --
+
+
+def generate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], decl: Any, *extra: str
+) -> tuple[int, dict[str, Any] | None, Path]:
+    """``pkg manifest`` on a 5000-byte synthetic image with ``decl`` (a dict, raw text or None)."""
+    image = tmp_path / "firmware.bin"
+    image.write_bytes(image_bytes())
+    out = tmp_path / "manifest.json"
+    argv = ["pkg", "manifest", str(image), "--app-id", "fixture-a", "--version", "0.1.0"]
+    argv += ["--format", "fixture-lfs-1", "--output", str(out), *extra]
+    if decl is not None:
+        argv += ["--declaration", str(write_declaration(tmp_path, decl))]
+    code, report, _ = run(capsys, *argv)
+    return code, report, out
+
+
+def test_a_manifest_is_never_generated_without_a_declaration(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        generate(tmp_path, capsys, None)
+    assert exited.value.code == 2  # usage error: the declaration is a required input
+    assert not (tmp_path / "manifest.json").exists()
+
+
+def test_an_unreadable_declaration_is_a_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = tmp_path / "firmware.bin"
+    image.write_bytes(image_bytes())
+    argv = ["pkg", "manifest", str(image), "--app-id", "fixture-a", "--version", "1"]
+    argv += ["--format", "f1", "--declaration", str(tmp_path / "absent.json")]
+    assert run(capsys, *argv)[0] == 2
+
+
+def test_the_manifest_carries_the_declaration_and_the_report_names_its_basis(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    decl = declaration(image_bytes(), basis="source review, synthetic")
+    code, report, out = generate(tmp_path, capsys, decl)
+    assert code == 0
+    assert report
+    assert report["admitted"] is True
+    assert report["manifest"]["admission"] == ADMITTED
+    assert json.loads(out.read_text())["admission"] == ADMITTED
+    raw = (tmp_path / "declaration.json").read_bytes()
+    assert report["declaration"] == {
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "basis": "source review, synthetic",
+    }
+
+
+def test_generation_is_deterministic_whatever_the_declarations_key_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    decl = declaration(image_bytes())
+    reordered = dict(reversed(list(decl.items())))
+    reordered["admission"] = dict(reversed(list(decl["admission"].items())))
+    outputs = []
+    for name, doc in (("first", decl), ("again", decl), ("reordered", reordered)):
+        (tmp_path / name).mkdir()
+        code, _, out = generate(tmp_path / name, capsys, doc)
+        assert code == 0
+        outputs.append(out.read_bytes())
+    assert outputs[0] == outputs[1] == outputs[2]
+
+
+@pytest.mark.parametrize("claim", sorted(ADMITTED))
+def test_a_declaration_missing_any_claim_generates_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], claim: str
+) -> None:
+    claims = {k: v for k, v in ADMITTED.items() if k != claim}
+    code, report, out = generate(tmp_path, capsys, declaration(image_bytes(), admission=claims))
+    assert code == 1
+    assert report
+    assert report["manifest"] is None
+    assert report["admitted"] is False
+    assert any(claim in p for p in report["problems"])
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("value", [0, 1, "false", "true", None, [], {}])
+@pytest.mark.parametrize("claim", sorted(ADMITTED))
+def test_a_claim_must_be_a_json_boolean(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], claim: str, value: Any
+) -> None:
+    text = json.dumps(declaration(image_bytes())).replace(
+        f'"{claim}": {json.dumps(ADMITTED[claim])}', f'"{claim}": {json.dumps(value)}'
+    )
+    code, report, out = generate(tmp_path, capsys, text)
+    assert code == 1
+    assert report
+    assert any(claim in p for p in report["problems"])
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("claims", "named"),
+    [
+        ({**ADMITTED, "fs_only": False}, "fs_only"),
+        ({**ADMITTED, "nvs_state": True}, "nvs_state"),
+        ({**ADMITTED, "raw_flash": True}, "raw_flash"),
+        ({**ADMITTED, "self_update": True}, "self_update"),
+    ],
+)
+def test_a_declaration_that_is_not_admitted_generates_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], claims: dict[str, bool], named: str
+) -> None:
+    code, report, out = generate(tmp_path, capsys, declaration(image_bytes(), admission=claims))
+    assert code == 1
+    assert report
+    assert report["admitted"] is False
+    assert report["manifest"] is None
+    assert any("not admitted" in p and named in p for p in report["problems"])
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("changes", "needle"),
+    [
+        ({"schema": None}, "schema"),
+        ({"schema": 2}, "schema"),
+        ({"schema": 1.0}, "schema"),
+        ({"schema": True}, "schema"),
+        ({"app_id": None}, "app_id"),
+        ({"app_id": "fixture-b"}, "app_id"),
+        ({"image_sha256": None}, "image_sha256"),
+        ({"image_sha256": "0" * 64}, "image_sha256"),
+        ({"image_sha256": hashlib.sha256(image_bytes()).hexdigest().upper()}, "image_sha256"),
+        ({"basis": None}, "basis"),
+        ({"basis": ""}, "basis"),
+        ({"basis": "   "}, "basis"),
+        ({"basis": 7}, "basis"),
+        ({"admission": None}, "admission"),
+        ({"admission": [True, False, False, False]}, "admission"),
+        ({"extra": 1}, "unknown keys"),
+        ({"admission": {**ADMITTED, "ble_bonds": False}}, "unknown keys"),
+    ],
+)
+def test_a_declaration_for_another_app_or_image_or_without_a_basis_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], changes: dict[str, Any], needle: str
+) -> None:
+    code, report, out = generate(tmp_path, capsys, declaration(image_bytes(), **changes))
+    assert code == 1
+    assert report
+    assert report["manifest"] is None
+    assert any(needle in p for p in report["problems"]), report["problems"]
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        "[]",
+        # a duplicated key is ambiguous: refuse rather than let the last one win
+        '{"schema": 1, "app_id": "fixture-a", "image_sha256": "SHA", "basis": "b", '
+        '"admission": {"fs_only": true, "nvs_state": true, "nvs_state": false, '
+        '"raw_flash": false, "self_update": false}}',
+        '{"schema": 1, "schema": 1, "app_id": "fixture-a", "image_sha256": "SHA", "basis": "b", '
+        '"admission": {"fs_only": true, "nvs_state": false, "raw_flash": false, '
+        '"self_update": false}}',
+    ],
+    ids=["not-json", "not-an-object", "duplicate-claim", "duplicate-top-level-key"],
+)
+def test_a_malformed_or_ambiguous_declaration_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    text = text.replace("SHA", hashlib.sha256(image_bytes()).hexdigest())
+    code, report, out = generate(tmp_path, capsys, text)
+    assert code == 1
+    assert report
+    assert report["manifest"] is None
+    assert report["problems"]
+    assert not out.exists()
+
+
+def test_a_declaration_that_is_not_utf8_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = json.dumps(declaration(image_bytes(), basis="bé"), ensure_ascii=False).encode()
+    latin1 = good.replace("bé".encode(), b"b\xe9")
+    assert latin1 != good
+    image = tmp_path / "firmware.bin"
+    image.write_bytes(image_bytes())
+    path = tmp_path / "declaration.json"
+    path.write_bytes(latin1)
+    argv = ["pkg", "manifest", str(image), "--app-id", "fixture-a", "--version", "1"]
+    argv += ["--format", "f1", "--declaration", str(path)]
+    code, report, _ = run(capsys, *argv)
+    assert code == 1
+    assert report
+    assert report["manifest"] is None
+
+
+def test_check_refuses_a_manifest_that_repeats_a_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = json.dumps(
+        lifecycle.build_manifest("a1", "n", "1", "a1.bin", image_bytes(), "f1", ADMITTED)
+    )
+    # The fork's ArduinoJson takes the last copy, so this one would be admitted there.
+    for old, new in (
+        ('"nvs_state": false', '"nvs_state": true, "nvs_state": false'),
+        ('"schema": 1', '"schema": 2, "schema": 1'),
+    ):
+        hidden = good.replace(old, new)
+        assert hidden != good
+        path = tmp_path / "manifest.json"
+        path.write_text(hidden)
+        code, report, _ = run(capsys, "pkg", "check", str(path), "--dir-name", "a1")
+        assert code == 1
+        assert report
+        assert report["admitted"] is False
+        assert any("duplicate" in p for p in report["problems"])
+
+
+def test_the_library_builder_takes_the_admission_it_is_given() -> None:
+    declared = {**ADMITTED, "nvs_state": True}
+    doc = lifecycle.build_manifest("a1", "n", "1", "a1.bin", image_bytes(), "f1", declared)
+    assert doc["admission"] == declared
+    assert lifecycle.admitted(doc) is False
+    declared["raw_flash"] = True  # the manifest holds a copy, not the caller's dict
+    assert doc["admission"]["raw_flash"] is False
 
 
 def test_check_catches_what_the_loader_refuses(
@@ -298,7 +560,7 @@ def test_check_catches_what_the_loader_refuses(
 ) -> None:
     image = image_bytes()
     good = lifecycle.build_manifest(
-        "fixture-a", "Fixture A", "1", "fixture-a.bin", image, "fixture-lfs-1"
+        "fixture-a", "Fixture A", "1", "fixture-a.bin", image, "fixture-lfs-1", ADMITTED
     )
 
     def check(doc: Any, *extra: str) -> tuple[int, dict[str, Any]]:
@@ -385,7 +647,7 @@ def test_require_ok_fails_a_blank_region_and_a_pending_operation(
 
 
 def test_a_float_or_boolean_schema_is_not_schema_1() -> None:
-    good = lifecycle.build_manifest("a1", "n", "1", "a1.bin", image_bytes(), "f1")
+    good = lifecycle.build_manifest("a1", "n", "1", "a1.bin", image_bytes(), "f1", ADMITTED)
     assert lifecycle.manifest_problems(json.dumps(good), "a1") == []
     for bad in (1.0, True):
         problems = lifecycle.manifest_problems(json.dumps({**good, "schema": bad}), "a1")
