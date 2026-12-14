@@ -616,6 +616,8 @@ def test_check_refuses_a_manifest_that_repeats_a_key(
         assert report
         assert report["claims_admitted"] is False
         assert any("duplicate" in p for p in report["problems"])
+        # what else it needs is named at once
+        assert any("no admission declaration" in p for p in report["problems"])
 
 
 def test_the_library_builder_takes_the_admission_it_is_given() -> None:
@@ -731,7 +733,12 @@ def test_check_compares_the_app_id_with_the_manifests_own_directory_by_default(
         ({"app_id": "fixture-b"}, "app_id"),
         ({"basis": " "}, "basis"),
         ("not json", "declaration: not JSON"),
-        (b"\xff", "declaration: not UTF-8"),
+        (  # valid JSON but for one Latin-1 byte: a lenient decode would accept it
+            json.dumps(declaration(image_bytes(), basis="b\u00e9"), ensure_ascii=False)
+            .encode()
+            .replace("b\u00e9".encode(), b"b\xe9"),
+            "declaration: not UTF-8",
+        ),
         *[
             ({"admission": {**ADMITTED, claim: not ADMITTED[claim]}}, f"admission.{claim}")
             for claim in sorted(ADMITTED)
@@ -880,3 +887,10 @@ def test_a_float_or_boolean_schema_is_not_schema_1() -> None:
     for bad in (1.0, True):
         problems = lifecycle.manifest_problems(json.dumps({**good, "schema": bad}), "a1")
         assert any("schema" in p for p in problems)
+
+
+def test_manifest_problems_reports_text_with_a_lone_surrogate() -> None:
+    """The library check never raises on a ``str``: text that has no UTF-8 form is a problem."""
+    good = lifecycle.build_manifest("a1", "n", "1", "a1.bin", image_bytes(), "f1", ADMITTED)
+    text = json.dumps(good, ensure_ascii=False).replace('"n"', '"n\udcff"')
+    assert lifecycle.manifest_problems(text, "a1") == ["manifest: not UTF-8"]
