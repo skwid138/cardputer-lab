@@ -130,7 +130,8 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "baseline mode, for a development unit's factory or as-found image that holds no "
             "MeshCore identity: the image, bootloader, partition table and boot app checks "
-            "only, and it fails if any SPIFFS partition holds a MeshCore identity file. Needs "
+            "only, and it fails if a data partition holds the name of MeshCore's identity "
+            "file (_main.id; app partitions and unpartitioned flash are not searched). Needs "
             "--sha256sums and no MeshCore option; the report says mode baseline"
         ),
     )

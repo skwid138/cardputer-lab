@@ -301,7 +301,10 @@ def verify(
     return _finish(report, checks)
 
 
-_IDENTITY_NAME = meshcore.IDENTITY.encode()
+# The leaf of MeshCore's identity path (/identity/_main.id). SPIFFS stores the whole path as
+# one object name; LittleFS stores "identity" and "_main.id" as two entries, one per directory
+# level (littlefs SPEC.md, LFS_TYPE_NAME). The leaf occurs in both, so one search covers both.
+_IDENTITY_LEAF = meshcore.IDENTITY.rsplit("/", 1)[1].encode()
 
 
 def verify_baseline(blob: bytes, *, image_name: str, sums_text: str) -> dict[str, Any]:
@@ -311,13 +314,17 @@ def verify_baseline(blob: bytes, *, image_name: str, sums_text: str) -> dict[str
     It makes the integrity checks ``verify`` makes, with the same helpers and names: size,
     the SHA256SUMS entry (required: with no identity to check, the recorded digest is the
     only anchor for the bytes), bootloader, partition table and boot app. ``verify`` itself
-    is not changed. Then ``meshcore_identity_absent`` requires that no SPIFFS-subtype
-    partition holds MeshCore's identity file, so a MeshCore image can never pass as a
-    baseline. The test is the file name's bytes, not a parse: SPIFFS keeps a file's whole name
-    in its object header page (spiffs.py), so this finds a live identity in a readable volume
-    and also one in a damaged volume or left over from an earlier one. MeshCore keeps its
-    identity in a SPIFFS-subtype partition; other partitions and unpartitioned flash are not
-    searched. Data partitions are classified and reported, not judged: what a factory
+    is not changed. Then ``meshcore_identity_absent`` requires that no data-type partition
+    holds the name of MeshCore's identity file, so a MeshCore image keeping its identity on
+    SPIFFS or LittleFS can't pass as a baseline. The test is the leaf name's bytes
+    (``_main.id``), not a parse: SPIFFS keeps a file's whole path in its object header page
+    (spiffs.py), LittleFS each directory level's name in its own name tag. So it finds a live
+    identity, one in a damaged volume, and a deleted one while its name is still on flash
+    (until SPIFFS's garbage collection erases its header page, or LittleFS compacts its
+    metadata block). Not searched: app partitions (an app's code can hold the name as a
+    literal), unpartitioned flash, names a filesystem encodes otherwise (FAT), and key bytes
+    left without their name. ``identity_search`` in the report says what was searched.
+    SPIFFS-subtype partitions are also classified and reported, not judged: what a factory
     firmware keeps there is not ours to assert. The report says ``"mode": "baseline"`` and
     has no ``meshcore`` section.
     """
@@ -373,16 +380,28 @@ def verify_baseline(blob: bytes, *, image_name: str, sums_text: str) -> dict[str
             {
                 "label": partition.label,
                 "filesystem": _classify_guest(region),
-                "meshcore_identity": _IDENTITY_NAME in region,
+                "meshcore_identity": _IDENTITY_LEAF in region,
             }
         )
     report["data_partitions"] = entries
-    found = [e["label"] for e in entries if e["meshcore_identity"]]
-    detail = ""
+    searched = [p for p in table.partitions if p.type == 0x01]
+    found = [p.label for p in searched if _IDENTITY_LEAF in _slice(blob, p)]
+    leaf = _IDENTITY_LEAF.decode()
+    report["identity_search"] = {
+        "name": leaf,
+        "partitions": [p.label for p in searched],
+        "found_in": found,
+    }
     if found:
         detail = (
-            f"a MeshCore identity file is in {', '.join(found)}: "
+            f"MeshCore's identity file name {leaf} is in {', '.join(found)}: "
             "verify this image without --baseline"
+        )
+    else:
+        detail = (
+            f"no {leaf} name in the data partitions "
+            f"({', '.join(p.label for p in searched) or 'none'}); "
+            "app partitions and unpartitioned flash are not searched"
         )
     checks.append(Check("meshcore_identity_absent", not found, detail))
     return _finish(report, checks)

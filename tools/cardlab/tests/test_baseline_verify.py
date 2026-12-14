@@ -9,11 +9,14 @@ MeshCore path's own tests are unchanged. All contents are synthetic.
 """
 
 import hashlib
+import struct
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_cli import (
+    FAKE_EXPANDED,
+    FAKE_PUBLIC,
     LITTLEFS_SUPERBLOCK,
     SPIFFS_SIZE,
     assert_no_secrets,
@@ -38,6 +41,59 @@ from builders import (
 from spiffs_builder import SpiffsBuilder
 
 IDENTITY_NAME = b"/identity/_main.id"
+IDENTITY_LEAF = b"_main.id"
+LFS_BLOCK = 4096
+
+
+def littlefs_block(revision: int, entries: list[tuple[int, int, bytes]]) -> bytes:
+    """One littlefs v2 metadata block laid out as littlefs's SPEC.md describes it (v2.11.3,
+    commit 6cb4e865, "Directories / Metadata pairs" and "Metadata tags"): a revision count
+    (little-endian), then per entry a 32-bit tag stored big-endian and XORed with the previous
+    tag (the first with 0xffffffff), followed by the tag's data. A tag packs a valid bit (0),
+    an 11-bit type, a 10-bit id and a 10-bit length. The CRC tag that ends a commit is left
+    out: it holds no name, and nothing here checks it."""
+    block = bytearray(struct.pack("<I", revision))
+    previous = 0xFFFFFFFF
+    for type3, tag_id, data in entries:
+        tag = (type3 << 20) | (tag_id << 10) | len(data)
+        block += struct.pack(">I", tag ^ previous) + data
+        previous = tag
+    return bytes(block).ljust(LFS_BLOCK, b"\xff")
+
+
+def littlefs_identity_volume(*, deleted: bool = False) -> bytes:
+    """A LittleFS volume holding MeshCore's /identity/_main.id, as littlefs stores a file in a
+    directory (SPEC.md v2.11.3, the LFS_TYPE_NAME, _DIR, _REG, _DIRSTRUCT and _INLINESTRUCT
+    sections). The root's metadata pair (blocks 0 and 1) holds the superblock entry, then the
+    directory: a name tag of type DIR whose data is "identity" alone, and a dir-struct tag
+    pointing at the directory's own pair (blocks 2 and 3). That pair holds the file: a name
+    tag of type REG whose data is "_main.id" alone, and its 96 bytes inline. No tag holds a
+    path, so the full path never occurs on flash. ``deleted`` appends a delete tag: the name
+    tag stays in the block's log until littlefs compacts it. MeshCore creates the directory
+    when it saves the file (IdentityStore::save opens the path with create set, MeshCore
+    81dbae5)."""
+    config = struct.pack(
+        "<6I", 0x00020000, LFS_BLOCK, SPIFFS_SIZE // LFS_BLOCK, 255, 2**31 - 1, 1022
+    )
+    root = littlefs_block(
+        1,
+        [
+            (0x0FF, 0, b"littlefs"),  # LFS_TYPE_SUPERBLOCK: the magic, at offset 8
+            (0x201, 0, config),  # its inline struct: version and configuration
+            (0x401, 1, b""),  # LFS_TYPE_CREATE
+            (0x002, 1, b"identity"),  # LFS_TYPE_DIR: the directory's own name only
+            (0x200, 1, struct.pack("<II", 2, 3)),  # LFS_TYPE_DIRSTRUCT: its metadata pair
+        ],
+    )
+    entries = [
+        (0x401, 0, b""),
+        (0x001, 0, IDENTITY_LEAF),  # LFS_TYPE_REG: the file's own name only
+        (0x201, 0, FAKE_PUBLIC + FAKE_EXPANDED),  # LFS_TYPE_INLINESTRUCT: its 96 bytes
+    ]
+    if deleted:
+        entries.append((0x4FF, 0, b""))  # LFS_TYPE_DELETE
+    directory = littlefs_block(1, entries)
+    return (root + b"\xff" * LFS_BLOCK + directory).ljust(SPIFFS_SIZE, b"\xff")
 
 
 def other_spiffs() -> bytes:
@@ -269,18 +325,121 @@ def test_an_identity_name_in_unreadable_data_fails_as_a_baseline(
     assert report["data_partitions"][0]["filesystem"] == "unformatted"
 
 
-def test_an_identity_name_outside_spiffs_partitions_is_not_searched(
+def test_the_littlefs_fixture_stores_one_name_per_directory_level() -> None:
+    # The shape the next tests rely on: the names apart, never the path; recognised as
+    # LittleFS by its superblock (the first tag decodes to SUPERBLOCK, id 0, length 8).
+    volume = littlefs_identity_volume()
+    assert IDENTITY_NAME not in volume
+    assert volume.count(b"identity") == 1
+    assert volume.count(IDENTITY_LEAF) == 1
+    assert volume[8:16] == b"littlefs"
+    assert struct.unpack(">I", volume[4:8])[0] ^ 0xFFFFFFFF == (0x0FF << 20) | 8
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])
+def test_a_littlefs_stored_identity_fails_as_a_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], deleted: bool
+) -> None:
+    # Review S1: a MeshCore build that keeps its data on LittleFS in spiffs (this repo's
+    # catalog lists one for the Cardputer ADV) stores the directory and the file name apart.
+    image = write_image(tmp_path, spiffs=littlefs_identity_volume(deleted=deleted))
+    code, report, text = baseline(capsys, image)
+    assert code == 1
+    assert failed(report) == {"meshcore_identity_absent"}
+    assert report["data_partitions"] == [
+        {"label": "spiffs", "filesystem": "littlefs", "meshcore_identity": True}
+    ]
+    assert report["identity_search"]["found_in"] == ["spiffs"]
+    assert_no_secrets(text)
+
+
+# The data-type partitions of each fixture layout, in table order.
+OTA_DATA = ["nvs", "otadata", "spiffs", "coredump"]
+FACTORY_DATA = ["nvs", "phy_init", "ffat"]
+
+
+@pytest.mark.parametrize(
+    ("layout", "offset", "label", "name"),
+    [
+        ("ota", 0x9800, "nvs", IDENTITY_NAME),
+        ("ota", 0x9800, "nvs", IDENTITY_LEAF),
+        ("ota", 0x7F8000, "coredump", IDENTITY_LEAF),
+        ("factory", 0xF800, "phy_init", IDENTITY_LEAF),
+        ("factory", 0x320000, "ffat", IDENTITY_NAME),
+        ("factory", 0x7F0000 - len(IDENTITY_LEAF), "ffat", IDENTITY_LEAF),
+    ],
+    ids=["nvs-path", "nvs-leaf", "coredump", "phy_init", "ffat-path", "ffat-end"],
+)
+def test_an_identity_name_in_any_data_partition_fails_as_a_baseline(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    layout: str,
+    offset: int,
+    label: str,
+    name: bytes,
+) -> None:
+    # Review N3: a filesystem holding MeshCore's data is on a data-type partition, but not
+    # always one of the SPIFFS subtype, so every data partition is searched.
+    path = factory_ota_image(tmp_path) if layout == "ota" else factory_app_image(tmp_path)
+    flash = bytearray(path.read_bytes())
+    place(flash, offset, name)
+    path.write_bytes(bytes(flash))
+    code, report, _ = baseline(capsys, path)
+    assert code == 1
+    assert failed(report) == {"meshcore_identity_absent"}
+    assert report["identity_search"]["found_in"] == [label]
+    check = next(c for c in report["checks"] if c["name"] == "meshcore_identity_absent")
+    assert label in check["detail"]
+
+
+def test_a_meshcore_volume_in_a_fat_subtype_partition_fails_as_a_baseline(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # MeshCore keeps its identity in a SPIFFS-subtype partition; other bytes are not judged
-    # (a limitation the baseline's acceptance note states: treat every baseline as secret).
+    # The review's probe B: an intact MeshCore SPIFFS volume whose table entry says FAT.
+    entries = [
+        Entry(e.type, 0x81 if e.subtype == 0x82 else e.subtype, e.offset, e.size, e.label)
+        for e in default_8mb_entries(spiffs_size=SPIFFS_SIZE)
+    ]
+    code, report, _ = baseline(capsys, write_image(tmp_path, entries=entries))
+    assert code == 1
+    assert failed(report) == {"meshcore_identity_absent"}
+    assert report["data_partitions"] == []  # no SPIFFS-subtype partition is left to classify
+    assert report["identity_search"]["found_in"] == ["spiffs"]
+
+
+def test_an_identity_name_outside_data_partitions_is_not_searched(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # App partitions are not searched: an app's code can hold the name as a literal (MeshCore
+    # 81dbae5's companion_radio DataStore.cpp has "/_main.id"), so an app slot could match
+    # with no identity stored. Unpartitioned flash isn't searched either. Both limits are
+    # documented: every baseline image is still treated as private.
     path = factory_app_image(tmp_path)
     flash = bytearray(path.read_bytes())
-    place(flash, 0x320000, IDENTITY_NAME)  # inside ffat (FAT subtype)
+    place(flash, 0x210000, IDENTITY_NAME)  # inside the factory app partition
     place(flash, 0x7F8000, IDENTITY_NAME)  # unpartitioned tail
     path.write_bytes(bytes(flash))
-    code, _, text = baseline(capsys, path)
+    code, report, text = baseline(capsys, path)
     assert code == 0, text
+    assert report["identity_search"] == {
+        "name": "_main.id",
+        "partitions": FACTORY_DATA,
+        "found_in": [],
+    }
+
+
+def test_the_report_says_what_the_identity_search_covered(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Review N2: meshcore_identity_absent is a name search in the data partitions, and the
+    # report and the summary line say so, so it is not read as "no key bytes anywhere".
+    code, report, text = baseline(capsys, factory_ota_image(tmp_path))
+    assert code == 0, text
+    assert report["identity_search"] == {"name": "_main.id", "partitions": OTA_DATA, "found_in": []}
+    line = next(x for x in text.splitlines() if x.startswith("PASS meshcore_identity_absent"))
+    assert "_main.id" in line
+    assert "data partitions" in line
+    assert "not searched" in line
 
 
 # --- integrity: the same checks as the MeshCore path ---

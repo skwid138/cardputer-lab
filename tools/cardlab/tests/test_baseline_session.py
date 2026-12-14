@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_baseline_verify import factory_app_image, factory_ota_image, other_spiffs
+from test_baseline_verify import (
+    factory_app_image,
+    factory_ota_image,
+    littlefs_identity_volume,
+    other_spiffs,
+)
 from test_cli import LITTLEFS_SUPERBLOCK, write_image
 from test_compare_context import launcher_read
 from test_rollback_context import LAUNCHER, RECOVERY, with_sums
@@ -146,3 +151,55 @@ def test_another_layout_name_is_invalid(tmp_path: Path, layout: str) -> None:
     code, report, _ = gate_verify(tmp_path, factory_ota_image(tmp_path), layout)
     assert code != 0
     assert report is None
+
+
+def rbind_baseline(backup: Path) -> tuple[int, str, Path]:
+    """The real ``rbind --phase rehearsal --baseline`` with this package's real cardlab, for
+    the image ``backup/flash.bin`` in a backup root of its own: its status, its output and
+    the session path."""
+    image = backup / "flash.bin"
+    (backup / "mac.txt").write_text("02:00:00:00:00:01\n")
+    with_sums(image)
+    script = (
+        'source "$1" && cardlab() { "$PYTHON" -m cardlab "$@"; } && '
+        "rbind --phase rehearsal --baseline"
+    )
+    env = dict(
+        os.environ, BK=str(backup.parent), B=str(backup), IMG=str(image), PYTHON=sys.executable
+    )
+    proc = subprocess.run(
+        ["bash", "-c", script, "bash", str(RECOVERY)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode, proc.stdout + proc.stderr, backup.parent / "recovery-session.json"
+
+
+def backup_dir(tmp_path: Path) -> Path:
+    backup = tmp_path / "root" / "dx0"
+    backup.mkdir(parents=True)
+    return backup
+
+
+def test_rbind_baseline_binds_a_factory_image(tmp_path: Path) -> None:
+    # The control for the refusal below: this harness can bind.
+    backup = backup_dir(tmp_path)
+    factory_ota_image(backup)
+    code, out, session = rbind_baseline(backup)
+    assert code == 0, out
+    assert "RBIND-OK phase rehearsal: baseline rollback image" in out
+    assert json.loads(session.read_text())["layout"] == "baseline"
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])
+def test_rbind_baseline_refuses_a_littlefs_stored_identity(tmp_path: Path, deleted: bool) -> None:
+    # Review S1, end to end: the identity's directory and file names are stored apart.
+    backup = backup_dir(tmp_path)
+    write_image(backup, spiffs=littlefs_identity_volume(deleted=deleted))
+    code, out, session = rbind_baseline(backup)
+    assert code != 0
+    assert "FAIL meshcore_identity_absent" in out
+    assert "nothing was bound" in out
+    assert not session.exists()
