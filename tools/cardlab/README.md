@@ -381,9 +381,9 @@ The script refuses to run unless the downloaded file's SHA-256 matches the pinne
 
 ## Fixed-slot lifecycle files ([#9](https://github.com/skwid138/cardputer-lab/issues/9))
 
-Read-only helpers for the Launcher fork's managed fixed-slot lifecycle (`skwid138/Launcher` `09a0674`; `parseManifest`
-and its helpers are unchanged up to the core branch head `5765fb9`). Mirrors of the fork's formats, not the fork's code;
-synthetic or sanitised files only.
+Read-only helpers for the Launcher fork's managed fixed-slot lifecycle (`skwid138/Launcher` `09a0674`; `parseManifest`,
+its helpers and `loadManifest` are unchanged up to the core branch at `791c63e`). Mirrors of the fork's formats, not the
+fork's code; synthetic or sanitised files only.
 
 ```sh
 uv run cardlab pkg manifest /path/to/firmware.bin --app-id fixture-a --version 0.1.0 --format fixture-lfs-1 --declaration /path/to/declaration.json --output /path/to/new/manifest.json
@@ -417,12 +417,25 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   Each claim must be a JSON boolean. Bind a declaration to one image: a rebuild with another digest needs a new
   declaration, made by someone who checked that the claims still hold. The fixtures' own declarations are in
   [`fixtures/synthetic-guests/declarations/`](../../fixtures/synthetic-guests/declarations/).
+
+  **What a declaration establishes.** cardlab checks a declaration's form and its binding to one app id and one image,
+  never whether its claims are true: a claim covers what its `basis` says it covers. What the claims must cover is
+  **not settled yet**. The fixtures' declarations cover the guest's own code and the libraries it links, and say they
+  leave out the Arduino-ESP32 runtime's own flash writes at boot: NVS initialisation, which erases the `nvs` partition
+  on some errors, and marking a pending app valid in `otadata`. See the
+  [fixtures' Limitations](../../fixtures/synthetic-guests/README.md#limitations). Under the fork's own definition
+  (`lc_store.h`: admitted guests "never write flash outside" their data partition), `raw_flash: false` is not
+  established for such a guest. Until that is decided, a hardware run digests `nvs` and `otadata` around every guest
+  boot and accounts for any change.
 - **`pkg check`** applies the same rules to an existing manifest (unknown keys, the 1 KiB loader buffer, admission, the
-  data shape) and optionally its image. A manifest passes only with `--declaration`: a declaration that `pkg manifest`
-  would accept for the manifest's app id and image SHA-256, declaring exactly the manifest's claims (`declared: true`
-  in the report, with the declaration's SHA-256 and `basis`). Without one it fails. Otherwise a hand-made manifest, or one
-  edited after a rebuild (new digest, old claims), would pass as if generated: the fork's schema has no room to carry its
-  declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. As in the fork, the
+  data shape) and optionally its image. It is meant to be stricter than the fork, never looser: it refuses what the
+  fork's `loadManifest` refuses (no exception found in differential runs against the fork's own code), and also
+  repeated keys, text that is not UTF-8, a NUL in `name` or `version`, JSON beyond RFC 8259 and trailing content, which
+  the fork accepts. Keep it so: don't loosen it to match the fork. A manifest passes only with `--declaration`: a
+  declaration that `pkg manifest` would accept for the manifest's app id and image SHA-256, declaring exactly the
+  manifest's claims (`declared: true` in the report, with the declaration's SHA-256 and `basis`). Without one it fails.
+  Otherwise a hand-made manifest, or one edited after a rebuild (new digest, old claims), would pass as if generated: the
+  fork's schema has no room to carry its declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. As in the fork, the
   app id must equal the package directory's name: by default the directory the manifest is in, or `--dir-name` (the
   report's `dir_name`). It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so
   `"nvs_state": true, "nvs_state": false` would be admitted there (checked with the fork's own `parseManifest`). The

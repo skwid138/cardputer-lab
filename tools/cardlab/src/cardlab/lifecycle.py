@@ -2,10 +2,11 @@
 
 Mirrors the Launcher fork's formats at ``skwid138/Launcher`` 09a0674
 (``src/lifecycle/lc_store.cpp`` ``parseManifest`` and ``src/lifecycle/lc_record.cpp``
-``RecordStore``; ``parseManifest`` and its helpers are unchanged up to the core branch head
-5765fb9). Nothing here reads a device: the inputs are files. Anything this module does not
-recognise is refused rather than guessed at (fail closed). Admission flags are never assumed:
-a manifest is generated only from an explicit declaration (``declaration_problems``).
+``RecordStore``; ``parseManifest``, its helpers and ``loadManifest`` are unchanged up to the
+core branch at 791c63e). Nothing here reads a device: the inputs are files. Anything this
+module does not recognise is refused rather than guessed at (fail closed). Admission flags are
+never assumed: a manifest is generated only from an explicit declaration
+(``declaration_problems``).
 """
 
 import hashlib
@@ -84,10 +85,16 @@ def strict_json(text: str) -> Any:
 
 
 def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
-    """Why Launcher's ``parseManifest`` would refuse ``text`` (empty: it parses), plus the
-    byte limit the loader's buffer imposes and a refusal of repeated keys, which the fork
-    accepts (last wins) but which make the manifest ambiguous. ``app_dir`` is the package
-    directory name."""
+    """Why ``text`` is not an acceptable manifest (empty: it is). ``app_dir`` is the package
+    directory name.
+
+    It is meant to refuse everything the fork's ``loadManifest`` refuses (its ``parseManifest``
+    and the 1 KiB buffer it reads into; differential runs against the fork's own code found no
+    exception), and it refuses more, which the fork accepts: repeated keys (it takes the last),
+    text that is not UTF-8, a NUL in ``name`` or ``version`` (it reads up to the NUL), JSON
+    beyond RFC 8259 (single quotes, unquoted keys, ``+1``, ``01``, raw control characters) and
+    trailing content after the object. Each makes what a reader sees differ from what the fork
+    reads, so keep the strictness: never loosen this to match the fork."""
     problems: list[str] = []
     encoded = _utf8(text)
     if encoded is None:
@@ -179,6 +186,9 @@ def admission_refusals(admission: dict[str, Any]) -> list[str]:
 # image's size and header say nothing about where it keeps state, whether it writes flash outside
 # its data partition, uses NVS or updates itself. So ``pkg manifest`` never invents them: it
 # copies them from a declaration a person made for this exact image, and says what they rest on.
+# The checks here establish a declaration's form and its binding to one image, never that its
+# claims are true: a claim covers what its basis says it covers. (Whether a claim may leave out
+# the platform runtime's own writes, as the fixtures' declarations do, is not settled.)
 
 _DECLARATION_KEYS = ["schema", "app_id", "image_sha256", "admission", "basis"]
 

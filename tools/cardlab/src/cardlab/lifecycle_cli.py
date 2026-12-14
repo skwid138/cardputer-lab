@@ -59,16 +59,18 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "manifest",
         "generate a package manifest from a built app image",
         "Produces the manifest the fork's lifecycle expects for a guest in the managed data "
-        "partition's shape (label spiffs, LittleFS, 0x70000 bytes): app id, image size and "
-        "SHA-256 taken from IMAGE, and the admission flags copied from --declaration. An image "
-        "cannot show where it keeps state or whether it writes flash outside its data partition, "
-        "uses NVS or updates itself, so those claims are never assumed: the declaration states "
-        "each one for this exact image and what it rests on, and the command fails closed "
-        "without it. Only an admitted guest gets a manifest (fs_only true; nvs_state, raw_flash "
-        "and self_update false). Refuses an image that is not an ESP32-S3 image or does not fit "
-        "the managed app slot, and any field Launcher would refuse. The manifest is printed in "
-        "the report; --output also writes it to a new file (never overwrites), named "
-        "manifest.json by convention. The same inputs always give the same bytes.\n\n"
+        "partition's shape (label spiffs, LittleFS, 0x70000 bytes): app id, image size and SHA-256 "
+        "taken from IMAGE, and the admission flags copied from --declaration. An image cannot show "
+        "where it keeps state or whether it writes flash outside its data partition, uses NVS or "
+        "updates itself, so those claims are never assumed: the declaration states each one for "
+        "this exact image and what it rests on, and the command fails closed without it. The "
+        "command checks the declaration's form and its binding to the image, not whether the "
+        "claims are true: a claim covers what its basis says. Only an admitted guest gets a "
+        "manifest (fs_only true; nvs_state, raw_flash and self_update false). Refuses an image "
+        "that is not an ESP32-S3 image or does not fit the managed app slot, and any field "
+        "Launcher would refuse. The manifest is printed in the report; --output also writes it to "
+        "a new file (never overwrites), named manifest.json by convention. The same inputs always "
+        "give the same bytes.\n\n"
         "DECLARATION is a JSON object with exactly these keys (no others, none repeated):\n"
         '  "schema": 1, "app_id": the --app-id, "image_sha256": IMAGE\'s SHA-256 (lowercase),\n'
         '  "admission": {"fs_only", "nvs_state", "raw_flash", "self_update"}: JSON booleans,\n'
@@ -93,15 +95,16 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         pkg_commands,
         "check",
         "check a package manifest against its declaration, and optionally its image",
-        "Checks MANIFEST the way the fork's parseManifest would (unknown keys, field rules, the "
-        "1 KiB loader buffer), that the guest is admitted, and that its data requirements match "
-        "the managed data slot. A manifest's claims rest on its declaration, so it passes only "
-        "with --declaration: one that pkg manifest would accept for the manifest's app id and "
-        "image SHA-256, and that declares exactly the manifest's claims (reported as declared). "
-        "With --image also the image's size, SHA-256, ESP32-S3 header and fit in the managed app "
-        "slot, which ties the image, the manifest and the declaration together. The app id must "
-        "equal the package directory's name, as the fork requires: by default the name of the "
-        "directory MANIFEST is in, or --dir-name.",
+        "Refuses a MANIFEST the fork's loader refuses (unknown keys, field rules, the 1 KiB "
+        "buffer), and also some it accepts: repeated keys, text that is not UTF-8, a NUL in name "
+        "or version, JSON beyond RFC 8259 and trailing content. Checks that the guest is admitted "
+        "and that its data requirements match the managed data slot. A manifest's claims rest on "
+        "its declaration, so it passes only with --declaration: one that pkg manifest would accept "
+        "for the manifest's app id and image SHA-256, and that declares exactly the manifest's "
+        "claims (reported as declared). With --image also the image's size, SHA-256, ESP32-S3 "
+        "header and fit in the managed app slot, which ties the image, the manifest and the "
+        "declaration together. The app id must equal the package directory's name, as the fork "
+        "requires: by default the name of the directory MANIFEST is in, or --dir-name.",
     )
     check.add_argument("manifest", type=Path)
     check.add_argument(

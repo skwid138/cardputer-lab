@@ -127,8 +127,8 @@ Verified on 2026-12-13 against the fresh images above:
 - `cardlab pkg check --declaration --image --dir-name` passes for both, each with its own declaration;
 - the fork's own `parseManifest`, `admitted` and `dataShapeMatches` accept both: parse `Ok`, admitted, data shape
   matches, size 582,496. Those were compiled unmodified from `lc_store.cpp` at the core branch head `5765fb9`
-  (`parseManifest` is unchanged since 09a0674) with ArduinoJson 7.4.3 (`77771d3`), ASan/UBSan. This is a manual run,
-  not in CI.
+  (`parseManifest` is unchanged since 09a0674) with ArduinoJson 7.4.3 (`77771d3`), ASan/UBSan. A second run went
+  through the fork's own `loadManifest`, at `791c63e`, with the same result. These are manual runs, not in CI.
 
 ```sh
 cd tools/cardlab
@@ -172,5 +172,8 @@ manifests, including these two.
     app is `PENDING_VERIFY`, it marks the app valid in `otadata` (`esp_ota_mark_app_valid_cancel_rollback`) [V]. Whether
     that state ever arises under Launcher's boot selection is [I]/[HW].
 
-  A hardware run should digest `nvs` and `otadata` before and after a guest boot, and account for any change.
+  A hardware run should digest `nvs` and `otadata` before and after a guest boot, and account for any change. The
+  declarations' `false` for `nvs_state` and `raw_flash` holds for the fixture's own code and libraries only. Whether
+  admission may leave the runtime's writes out, as these declarations do, or such a guest must declare `raw_flash: true`
+  (and then no Arduino guest built with these libraries is admitted [I]) is an open decision.
 - Host tests use an in-memory filesystem, not LittleFS.
