@@ -29,7 +29,7 @@ uv run cardlab image compare /path/to/older-read.bin /path/to/newer-read.bin
     - The report's `identity_search` records the name, the partitions searched and those that matched (`found_in`).
   - SPIFFS-subtype partitions are also classified (`erased`, `littlefs`, `spiffs`, `unformatted`, `ambiguous`) in `data_partitions` and reported, not judged.
   - Every MeshCore option (`--expect-pubkey-prefix`, `--resident…`, `--guest…`, `--deleting…`, `--deleted`, `--identity-source…`) is a usage error with `--baseline`. The report says `"mode": "baseline"` and has no `meshcore` section; a MeshCore report has no `mode` key.
-  - The recovery helpers bind such an image with `rbind --baseline` (session layout `baseline`). Only `rgate` restores it (a full restore, checked afterwards with `cmp`); `fgate`, `egate`, `r2check`, `r2extract` and `pgate` refuse it.
+  - The recovery helpers bind such an image with `rbind --baseline` (session layout `baseline`). Of the gates only `rgate` accepts it; like any `rgate` pass, it guards whatever full-flash write follows, with this image as the rollback point. A restore is checked before the device boots: a new full read, `verify-flash`, and `cmp` with the image ([runbook](../../docs/guides/meshcore-identity-backup.md#r1-for-a-baseline-image-dev-unit)). `fgate`, `egate`, `r2check`, `r2extract` and `pgate`'s migration mode refuse it.
 - **`image compare`** reports which regions of two reads differ.
   - It passes when:
     - both reads are complete 8 MiB images;

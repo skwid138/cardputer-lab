@@ -488,3 +488,114 @@ EOF
   has "WROTE $DX0/flash.bin"
   lacks FGATE-PASSED
 }
+
+# --- the runbook's read-back after a baseline restore, before boot (review S2) ---
+
+GUIDE="$BATS_TEST_DIRNAME/../../../docs/guides/meshcore-identity-backup.md"
+
+# The runbook's one sh block that contains MARKER, as the owner pastes it.
+guide_block() {
+  python3 -I - "$GUIDE" "$1" <<'PY'
+import sys
+blocks, cur = [], None
+for line in open(sys.argv[1], encoding="utf-8").read().split("\n"):
+    if cur is None and line.strip() == "```sh":
+        cur = []
+    elif cur is not None and line.strip() == "```":
+        blocks.append("\n".join(cur))
+        cur = None
+    elif cur is not None:
+        cur.append(line)
+hits = [b for b in blocks if sys.argv[2] in b]
+if len(hits) != 1:
+    sys.exit(f"{len(hits)} runbook blocks contain {sys.argv[2]!r}")
+print(hits[0])
+PY
+}
+
+# Runs that block under zsh -f after the real helpers. The device is $FLASH_NOW: read-flash
+# copies it (READ_FROM: a stale read of another file instead; READ_CORRUPT flips a byte of the
+# copy; READ_TRUNCATE keeps its first 4 MiB), and verify-flash compares a file with it over
+# the file's own length, as esptool does.
+run_readback() {
+  local block
+  block="$(guide_block 'echo BASELINE-RESTORE-OK')" || return 1
+  cat >"$BATS_TEST_TMPDIR/readback.zsh" <<ZSH
+source "$LIB"
+B="$B"; IMG="$IMG"; P="$P"; PORT=/dev/null; FLASH_NOW="$FLASH_NOW"; CALLS="$CALLS"
+esp() {
+  print -r -- "esp \$*" >>"\$CALLS"
+  case "\$1" in
+    read-mac) print -r -- "MAC:                ${MAC_NOW:-$FAKE_MAC}" ;;
+    read-flash)
+      cp "${READ_FROM:-\$FLASH_NOW}" "\$4" || return 1
+      [[ -z "${READ_CORRUPT-}" ]] || printf 'x' | dd of="\$4" bs=1 seek=65536 conv=notrunc 2>/dev/null
+      [[ -z "${READ_TRUNCATE-}" ]] || python3 -I -c 'import sys; open(sys.argv[1], "r+b").truncate(0x400000)' "\$4"
+      ;;
+    verify-flash) cmp -s -n "\$(( \$(wc -c <"\$3") ))" "\$3" "\$FLASH_NOW" ;;
+    *) return 9 ;;
+  esac
+}
+$block
+ZSH
+  run zsh -f "$BATS_TEST_TMPDIR/readback.zsh"
+}
+
+need_zsh() {
+  command -v zsh >/dev/null && return 0
+  [ -z "${REQUIRE_ZSH-}" ] || {
+    echo "zsh is required in CI" >&2
+    return 1
+  }
+  skip "zsh not installed"
+}
+
+@test "runbook: an exact baseline restore reads back as BASELINE-RESTORE-OK, before boot and without a write" {
+  need_zsh
+  FLASH_NOW="$BATS_TEST_TMPDIR/flash-now.bin"
+  cp "$IMG" "$FLASH_NOW"
+  run_readback
+  [ "$status" -eq 0 ]
+  has BASELINE-RESTORE-OK
+  rv="$(find "$P" -maxdepth 1 -name 'post-restore-*')"
+  [ "$(cat "$rv/restore-ok.txt")" = BASELINE-RESTORE-OK ]
+  cmp -s "$IMG" "$rv/flash-restored.bin"
+  grep -qx "esp verify-flash 0x0 $rv/flash-restored.bin" "$CALLS"
+  refute_written
+}
+
+@test "runbook: a baseline read-back that differs, is stale, corrupt, short or from another device is never OK" {
+  need_zsh
+  FLASH_NOW="$BATS_TEST_TMPDIR/flash-now.bin"
+  for case in differs stale corrupt short device; do
+    : >"$CALLS"
+    cp "$IMG" "$FLASH_NOW"
+    unset READ_FROM READ_CORRUPT READ_TRUNCATE MAC_NOW
+    case "$case" in
+      differs) cp "$DX1/flash.bin" "$FLASH_NOW" ;;
+      stale)
+        cp "$DX1/flash.bin" "$FLASH_NOW"
+        READ_FROM="$IMG"
+        ;;
+      corrupt) READ_CORRUPT=1 ;;
+      short) READ_TRUNCATE=1 ;;
+      device) MAC_NOW="$OTHER_MAC" ;;
+    esac
+    P="$BK/restore-$case"
+    mkdir -m 700 "$P"
+    run_readback
+    [ "$status" -ne 0 ] || {
+      echo "accepted: $case" >&2
+      return 1
+    }
+    lacks BASELINE-RESTORE-OK
+    has "$P/post-restore-"
+    [ -z "$(find "$P" -name restore-ok.txt)" ]
+    if [ "$case" = device ]; then
+      ! grep -q 'esp read-flash' "$CALLS" || return 1
+    else
+      grep -q 'esp read-flash' "$CALLS"
+    fi
+    refute_written
+  done
+}
