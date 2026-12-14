@@ -592,6 +592,10 @@ def test_check_catches_what_the_loader_refuses(
     assert check(good)[0] == 0
     unknown = {**good, "extra": 1}
     assert check(unknown)[0] == 1
+    for nested in ("image", "data", "admission"):  # as parseManifest: unknown keys at every level
+        code, report = check({**good, nested: {**good[nested], "extra": 1}})
+        assert code == 1
+        assert report["problems"] == [f"{nested}: unknown keys ['extra']"], nested
     assert check({**good, "schema": 2})[0] == 1
     assert check({k: v for k, v in good.items() if k != "admission"})[0] == 1
     for flag in ("nvs_state", "raw_flash", "self_update"):  # parses, but the guest is not admitted
@@ -609,6 +613,16 @@ def test_check_catches_what_the_loader_refuses(
     assert (
         check(json.dumps(good).replace("fixture-lfs-1", "x" * 1100))[0] == 1
     )  # over the loader's buffer
+    # The loader refuses a file that fills its 1024-byte buffer, whatever else is right: pad a
+    # valid manifest (two-byte characters in its name, so bytes and characters differ).
+    wide = json.dumps({**good, "name": "\u00e9" * 16}, ensure_ascii=False)
+    for size, code in ((1023, 0), (1024, 1)):
+        padded = "{" + " " * (size - len(wide.encode())) + wide[1:]
+        assert len(padded.encode()) == size
+        got, report = check(padded)
+        assert got == code, size
+        if code:
+            assert report["problems"] == ["manifest exceeds 1023 bytes (the loader's buffer)"]
     assert check(good, "--dir-name", "fixture-b")[0] == 1
     other = tmp_path / "other.bin"
     other.write_bytes(image_bytes() + b"\0")
