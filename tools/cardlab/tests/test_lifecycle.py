@@ -544,8 +544,8 @@ def test_a_declaration_that_is_not_utf8_is_refused(
     ("option", "value", "needle"),
     [
         # An undecodable command-line byte reaches Python as a lone surrogate (\udcff).
-        ("--name", "x\udcff", "name must be 1..32 bytes of UTF-8 text"),
-        ("--version", "v\udcff", "version must be UTF-8 text"),
+        ("--name", "x\udcff", "name must be 1..32 bytes of UTF-8 text, no NUL"),
+        ("--version", "v\udcff", "version must be UTF-8 text, no NUL"),
     ],
     ids=["name", "version"],
 )
@@ -565,12 +565,12 @@ def test_generator_reports_text_that_is_not_utf8(
 @pytest.mark.parametrize(
     ("old", "new", "needle"),
     [
-        (b'"name": "A"', b'"name": "\\ud800"', "name must be 1..32 bytes of UTF-8 text"),
-        (b'"version": "1"', b'"version": "v\\udcff"', "version must be UTF-8 text"),
+        (b'"name": "A"', b'"name": "\\ud800"', "name must be 1..32 bytes of UTF-8 text, no NUL"),
+        (b'"version": "1"', b'"version": "v\\udcff"', "version must be UTF-8 text, no NUL"),
         (
             b'"label": "spiffs"',
             b'"label": "\\udfff"',
-            "data.label must be 1..16 bytes of UTF-8 text",
+            "data.label must be 1..16 bytes of UTF-8 text, no NUL",
         ),
         (b'"name": "A"', b'"name": "A\xff"', "manifest: not UTF-8"),
         (b'"name": "A"', b'"name": "A\xed\xa0\x80"', "manifest: not UTF-8"),  # encoded surrogate
@@ -593,6 +593,33 @@ def test_check_reports_a_manifest_that_is_not_utf8_text(
     code, report, _ = run(capsys, "pkg", "check", str(path), "--declaration", str(decl))
     assert code == 1
     assert report  # a report on stdout, not an internal error
+    assert report["problems"] == [needle]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "needle"),
+    [
+        (b'"name": "A"', b'"name": "A\\u0000B"', "name must be 1..32 bytes of UTF-8 text, no NUL"),
+        (b'"version": "1"', b'"version": "1\\u0000x"', "version must be UTF-8 text, no NUL"),
+    ],
+    ids=["name", "version"],
+)
+def test_check_refuses_a_nul_where_the_fork_would_cut_the_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old: bytes, new: bytes, needle: str
+) -> None:
+    """The fork copies these strings up to their first NUL, so it would show "A" where cardlab
+    reads "A\\0B" (checked with the fork's own loadManifest): refused, not read two ways."""
+    image = image_bytes()
+    doc = lifecycle.build_manifest("fixture-a", "A", "1", "fixture-a.bin", image, "f1", ADMITTED)
+    raw = json.dumps(doc).encode()
+    assert raw.count(old) == 1
+    path = tmp_path / "fixture-a" / "manifest.json"
+    path.parent.mkdir()
+    path.write_bytes(raw.replace(old, new))
+    decl = write_declaration(tmp_path, declaration(image))
+    code, report, _ = run(capsys, "pkg", "check", str(path), "--declaration", str(decl))
+    assert code == 1
+    assert report
     assert report["problems"] == [needle]
 
 

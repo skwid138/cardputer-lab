@@ -53,8 +53,15 @@ def _utf8(value: object) -> bytes | None:
         return None
 
 
-def _text(value: object, cap: int) -> bool:
+def _string(value: object) -> bytes | None:
+    """``value``'s UTF-8 bytes when the fork reads all of it (None otherwise): its ``copyText``
+    and ``strlen`` stop at the first NUL, so it would read less than is written."""
     encoded = _utf8(value)
+    return encoded if encoded is not None and b"\0" not in encoded else None
+
+
+def _text(value: object, cap: int) -> bool:
+    encoded = _string(value)
     return encoded is not None and 0 < len(encoded) < cap
 
 
@@ -117,8 +124,8 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
     need(valid_app_id(doc.get("app_id")), "app_id invalid")
     if app_dir is not None:
         need(doc.get("app_id") == app_dir, "app_id differs from its package directory")
-    need(_text(doc.get("name"), 33), "name must be 1..32 bytes of UTF-8 text")
-    need(_utf8(doc.get("version")) is not None, "version must be UTF-8 text")
+    need(_text(doc.get("name"), 33), "name must be 1..32 bytes of UTF-8 text, no NUL")
+    need(_string(doc.get("version")) is not None, "version must be UTF-8 text, no NUL")
     file = image.get("file")
     need(
         isinstance(file, str)
@@ -133,7 +140,7 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
         and re.fullmatch(r"[0-9a-f]{64}", image["sha256"]) is not None,
         "image.sha256 must be 64 lowercase hex digits",
     )
-    need(_text(data.get("label"), 17), "data.label must be 1..16 bytes of UTF-8 text")
+    need(_text(data.get("label"), 17), "data.label must be 1..16 bytes of UTF-8 text, no NUL")
     need(_u32(data.get("subtype")) and data["subtype"] <= 0xFE, "data.subtype must be 0..254")
     need(_u32(data.get("size")), "data.size must be a u32")
     need(data.get("fs") in _FS, "data.fs must be littlefs, spiffs or fat")

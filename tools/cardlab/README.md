@@ -428,7 +428,8 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   `"nvs_state": true, "nvs_state": false` would be admitted there (checked with the fork's own `parseManifest`). The
   manifest is ambiguous to a reader, so `pkg check` refuses it. So is a manifest that is not UTF-8 text: an invalid byte,
   or an escaped lone surrogate such as `"\udcff"`. The fork accepts some of these (an invalid byte in `name`, `"v\udcff"`
-  as a `version`). The size limit counts the file's bytes. In both commands' reports, `passed` is the verdict;
+  as a `version`). A NUL in `name` or `version` is refused too: the fork reads those strings only up to it, so it would
+  show less than cardlab read. The size limit counts the file's bytes. In both commands' reports, `passed` is the verdict;
   `claims_admitted` says only that the four claims are the values the managed slot admits, and can be true in a report
   that fails (another image, no declaration).
 - **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
