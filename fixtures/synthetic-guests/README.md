@@ -124,7 +124,7 @@ its own admission. The declarations stay outside `manifests/`, so each package d
 
 Verified on 2026-12-13 against the fresh images above:
 - regenerating from either build gives byte-identical manifests;
-- `cardlab pkg check --image --dir-name` passes for both;
+- `cardlab pkg check --declaration --image --dir-name` passes for both, each with its own declaration;
 - the fork's own `parseManifest`, `admitted` and `dataShapeMatches` accept both: parse `Ok`, admitted, data shape
   matches, size 582,496. Those were compiled unmodified from `lc_store.cpp` at the core branch head `5765fb9`
   (`parseManifest` is unchanged since 09a0674) with ArduinoJson 7.4.3 (`77771d3`), ASan/UBSan. This is a manual run,
@@ -133,7 +133,7 @@ Verified on 2026-12-13 against the fresh images above:
 ```sh
 cd tools/cardlab
 uv run cardlab pkg manifest /absolute/path/to/fixture-a/firmware.bin --app-id fixture-a --name "Synthetic fixture A" --version 0.1.0 --format fixture-lfs-1 --declaration /absolute/path/to/fixtures/synthetic-guests/declarations/fixture-a.json --output /absolute/path/to/new/manifest.json
-uv run cardlab pkg check /absolute/path/to/manifest.json --image /absolute/path/to/fixture-a/firmware.bin --dir-name fixture-a
+uv run cardlab pkg check /absolute/path/to/manifest.json --declaration /absolute/path/to/fixtures/synthetic-guests/declarations/fixture-a.json --image /absolute/path/to/fixture-a/firmware.bin --dir-name fixture-a
 ```
 
 Regenerate a manifest, never edit it. A source change gives another digest, and so does a toolchain change. Its

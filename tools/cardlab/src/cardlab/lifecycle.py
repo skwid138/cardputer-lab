@@ -208,6 +208,17 @@ def declaration_problems(text: str, app_id: str, image_sha256: str) -> list[str]
     return problems
 
 
+def claims_differ(declared: dict[str, Any], stated: dict[str, Any]) -> list[str]:
+    """The manifest's claims (``stated``) that are not exactly its declaration's (both already
+    checked to be JSON booleans), one message each (empty: the same claims)."""
+    return [
+        f"admission.{key} is {json.dumps(stated[key])}, its declaration declares "
+        f"{json.dumps(declared[key])}"
+        for key in _ADMISSION_KEYS
+        if stated[key] is not declared[key]
+    ]
+
+
 def data_shape_problems(doc: dict[str, Any]) -> list[str]:
     """``dataShapeMatches`` against the Cardputer ADV managed data region."""
     data = doc["data"]

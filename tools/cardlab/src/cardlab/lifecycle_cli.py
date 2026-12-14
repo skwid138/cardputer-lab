@@ -87,13 +87,22 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     check = command(
         pkg_commands,
         "check",
-        "check a package manifest, and optionally its image",
+        "check a package manifest against its declaration, and optionally its image",
         "Checks MANIFEST the way the fork's parseManifest would (unknown keys, field rules, the "
         "1 KiB loader buffer), that the guest is admitted, and that its data requirements match "
-        "the managed data slot. With --image also the image's size, SHA-256, ESP32-S3 header and "
-        "fit in the managed app slot. With --dir-name the app id must equal the package directory.",
+        "the managed data slot. A manifest's claims rest on its declaration, so it passes only "
+        "with --declaration: one that pkg manifest would accept for the manifest's app id and "
+        "image SHA-256, and that declares exactly the manifest's claims (reported as declared). "
+        "With --image also the image's size, SHA-256, ESP32-S3 header and fit in the managed app "
+        "slot, which ties the image, the manifest and the declaration together. With --dir-name "
+        "the app id must equal the package directory.",
     )
     check.add_argument("manifest", type=Path)
+    check.add_argument(
+        "--declaration",
+        type=Path,
+        help="the admission declaration made for the manifest's image (without it the check fails)",
+    )
     check.add_argument("--image", type=Path)
     check.add_argument("--dir-name", help="the package directory's name (the app id)")
 
@@ -146,9 +155,21 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
         return _report(passed, **decoded)
     if args.command == "manifest":
         return _manifest(args)
+    return _check(args)
+
+
+_NO_DECLARATION = (
+    "no admission declaration given (--declaration): a manifest passes only with the "
+    "declaration made for its image"
+)
+
+
+def _check(args: argparse.Namespace) -> dict[str, Any]:
     text = _read(args.manifest).decode("utf-8", "replace")
+    raw = _read(args.declaration) if args.declaration else None
     problems = lifecycle.manifest_problems(text, args.dir_name)
     admitted = False
+    declaration = None
     if not problems:
         doc = json.loads(text)
         refusals = lifecycle.admission_refusals(doc["admission"])
@@ -157,7 +178,36 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
         problems += lifecycle.data_shape_problems(doc)
         if args.image:
             problems += lifecycle.image_problems(_read(args.image), doc)
-    return _report(not problems, problems=problems, admitted=admitted)
+        unbound, declaration = _declared(raw, doc)
+        problems += unbound
+    elif raw is None:
+        problems.append(_NO_DECLARATION)
+    return _report(
+        not problems,
+        problems=problems,
+        admitted=admitted,
+        declared=declaration is not None,
+        declaration=declaration,
+    )
+
+
+def _declared(raw: bytes | None, doc: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
+    """Whether ``raw`` is the declaration for the parsed manifest ``doc``: usable for its app id
+    and image SHA-256 (as ``pkg manifest`` requires) and declaring exactly its claims. Returns
+    the problems, and the declaration's digest and basis when there are none."""
+    if raw is None:
+        return [_NO_DECLARATION], None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return ["declaration: not UTF-8"], None
+    problems = lifecycle.declaration_problems(text, doc["app_id"], doc["image"]["sha256"])
+    if problems:
+        return problems, None
+    decl = json.loads(text)
+    if problems := lifecycle.claims_differ(decl["admission"], doc["admission"]):
+        return problems, None
+    return [], {"sha256": hashlib.sha256(raw).hexdigest(), "basis": decl["basis"]}
 
 
 def _manifest(args: argparse.Namespace) -> dict[str, Any]:

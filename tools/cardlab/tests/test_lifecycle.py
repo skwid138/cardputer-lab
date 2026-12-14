@@ -260,12 +260,12 @@ def test_generated_manifest_passes_the_forks_parse_rules_and_matches_the_image(
         "self_update": False,
     }
     assert lifecycle.manifest_problems(out.read_text(), "fixture-a") == []
-    code, report, _ = run(
-        capsys, "pkg", "check", str(out), "--image", str(image), "--dir-name", "fixture-a"
-    )
+    checked = ["pkg", "check", str(out), "--image", str(image), "--dir-name", "fixture-a"]
+    code, report, _ = run(capsys, *checked, "--declaration", str(decl))
     assert code == 0
     assert report
     assert report["admitted"] is True
+    assert report["declared"] is True
     # never overwrites
     assert run(capsys, *args, "--output", str(out))[0] == 2
 
@@ -420,8 +420,8 @@ def test_a_claim_must_be_a_json_boolean(
         f'"{claim}": {json.dumps(ADMITTED[claim])}', f'"{claim}": {json.dumps(value)}'
     )
     assert text != json.dumps(declaration(image_bytes()))
-    # The declaration itself is refused (the tracked fixtures are checked with this alone),
-    # not only the manifest generated from it.
+    # The declaration itself is refused, not only the manifest generated from it (pkg check
+    # reads a declaration with this check too).
     sha = hashlib.sha256(image_bytes()).hexdigest()
     assert f"declaration.admission.{claim} must be a JSON boolean" in (
         lifecycle.declaration_problems(text, "fixture-a", sha)
@@ -572,10 +572,12 @@ def test_check_catches_what_the_loader_refuses(
         "fixture-a", "Fixture A", "1", "fixture-a.bin", image, "fixture-lfs-1", ADMITTED
     )
 
+    decl = write_declaration(tmp_path, declaration(image))
+
     def check(doc: Any, *extra: str) -> tuple[int, dict[str, Any]]:
         path = tmp_path / "manifest.json"
         path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
-        code, report, _ = run(capsys, "pkg", "check", str(path), *extra)
+        code, report, _ = run(capsys, "pkg", "check", str(path), "--declaration", str(decl), *extra)
         assert report
         return code, report
 
@@ -606,15 +608,117 @@ def test_check_catches_what_the_loader_refuses(
     assert run(capsys, "pkg", "check", str(tmp_path / "missing.json"))[0] == 2
 
 
+def other_digest(image: bytes) -> str:
+    """A digest that differs from ``image``'s in its last hex digit only."""
+    sha = hashlib.sha256(image).hexdigest()
+    return sha[:-1] + ("0" if sha[-1] != "0" else "1")
+
+
+@pytest.mark.parametrize(
+    ("decl", "needle"),
+    [
+        (None, "no admission declaration"),
+        ({"image_sha256": "0" * 64}, "names another image"),
+        ({"image_sha256": other_digest(image_bytes())}, "names another image"),
+        ({"app_id": "fixture-b"}, "app_id"),
+        ({"basis": " "}, "basis"),
+        ("not json", "declaration: not JSON"),
+        (b"\xff", "declaration: not UTF-8"),
+        *[
+            ({"admission": {**ADMITTED, claim: not ADMITTED[claim]}}, f"admission.{claim}")
+            for claim in sorted(ADMITTED)
+        ],
+    ],
+    ids=[
+        "none",
+        "another-image",
+        "last-digit",
+        "another-app",
+        "no-basis",
+        "not-json",
+        "not-utf8",
+        *[f"claims-differ-{claim}" for claim in sorted(ADMITTED)],
+    ],
+)
+def test_check_passes_an_admitted_manifest_only_with_its_own_declaration(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], decl: Any, needle: str
+) -> None:
+    """A manifest's claims rest on a declaration for its app and image: a hand-made or hand-edited
+    manifest (new digest, old claims) is otherwise indistinguishable from a generated one."""
+    image = image_bytes()
+    doc = lifecycle.build_manifest("fixture-a", "A", "1", "fixture-a.bin", image, "f1", ADMITTED)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(doc))
+    (tmp_path / "firmware.bin").write_bytes(image)
+    argv = ["pkg", "check", str(path), "--image", str(tmp_path / "firmware.bin")]
+    argv += ["--dir-name", "fixture-a"]
+    good = write_declaration(tmp_path, declaration(image), "good.json")
+    code, report, _ = run(capsys, *argv, "--declaration", str(good))
+    assert code == 0
+    assert report
+    assert report["declared"] is True
+    assert report["declaration"] == {
+        "sha256": hashlib.sha256(good.read_bytes()).hexdigest(),
+        "basis": "synthetic test declaration",
+    }
+    if decl is not None:
+        bad = tmp_path / "bad.json"
+        if isinstance(decl, bytes):
+            bad.write_bytes(decl)
+        else:
+            write_declaration(
+                tmp_path, decl if isinstance(decl, str) else declaration(image, **decl), "bad.json"
+            )
+        argv += ["--declaration", str(bad)]
+    code, report, _ = run(capsys, *argv)
+    assert code == 1
+    assert report
+    assert report["passed"] is False
+    assert report["declared"] is False
+    assert report["declaration"] is None
+    assert report["admitted"] is True  # the manifest's own claims are admitted; it still fails
+    assert any(needle in p for p in report["problems"]), report["problems"]
+
+
+def test_check_refuses_a_manifest_edited_for_a_rebuild_with_its_old_declaration(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The PoC's packing precondition: a rebuilt image (same size, one byte differs) under a
+    manifest whose digest was edited to match, with the old build's declaration."""
+    old = image_bytes()
+    new = old[:-1] + b"\x01"
+    assert len(new) == len(old)
+    doc = lifecycle.build_manifest("fixture-a", "A", "1", "fixture-a.bin", new, "f1", ADMITTED)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(doc))
+    (tmp_path / "firmware.bin").write_bytes(new)
+    stale = write_declaration(tmp_path, declaration(old))
+    argv = ["pkg", "check", str(path), "--image", str(tmp_path / "firmware.bin")]
+    code, report, _ = run(capsys, *argv, "--dir-name", "fixture-a", "--declaration", str(stale))
+    assert code == 1
+    assert report
+    assert report["problems"] == [
+        f"declaration.image_sha256 names another image (this image is {doc['image']['sha256']})"
+    ]
+    fresh = write_declaration(tmp_path, declaration(new), "fresh.json")
+    argv += ["--dir-name", "fixture-a", "--declaration", str(fresh)]
+    assert run(capsys, *argv)[0] == 0
+    assert run(capsys, "pkg", "check", str(path), "--declaration", str(tmp_path / "absent"))[0] == 2
+
+
 @pytest.mark.skipif(not TRACKED_MANIFESTS, reason="no tracked fixture manifests")
 @pytest.mark.parametrize("path", TRACKED_MANIFESTS, ids=lambda p: p.parent.name)
 def test_tracked_fixture_manifests_are_valid_admitted_and_fit_the_managed_slot(
     path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, report, _ = run(capsys, "pkg", "check", str(path), "--dir-name", path.parent.name)
+    app = path.parent.name
+    decl = TRACKED_DECLARATIONS / f"{app}.json"
+    argv = ["pkg", "check", str(path), "--dir-name", app, "--declaration", str(decl)]
+    code, report, _ = run(capsys, *argv)
     assert code == 0
     assert report
     assert report["admitted"] is True
+    assert report["declared"] is True  # its declaration names this app and image, same claims
     doc = json.loads(path.read_text())
     assert doc["image"]["size"] <= lifecycle.APP_SLOT_SIZE
     assert doc["data"]["format"] == "fixture-lfs-1"
@@ -630,18 +734,6 @@ def test_tracked_manifests_name_distinct_apps_and_images() -> None:
 def test_every_tracked_fixture_manifest_has_its_own_declaration_and_no_other() -> None:
     declared = sorted(p.stem for p in TRACKED_DECLARATIONS.glob("*.json"))
     assert declared == sorted(p.parent.name for p in TRACKED_MANIFESTS)
-
-
-@pytest.mark.skipif(not TRACKED_MANIFESTS, reason="no tracked fixture manifests")
-@pytest.mark.parametrize("path", TRACKED_MANIFESTS, ids=lambda p: p.parent.name)
-def test_a_tracked_fixture_manifest_states_what_its_declaration_declares(path: Path) -> None:
-    app = path.parent.name
-    manifest = json.loads(path.read_text())
-    text = (TRACKED_DECLARATIONS / f"{app}.json").read_text()
-    assert lifecycle.declaration_problems(text, app, manifest["image"]["sha256"]) == []
-    decl = json.loads(text)
-    assert decl["admission"] == manifest["admission"]
-    assert decl["image_sha256"] == manifest["image"]["sha256"]
 
 
 def test_require_ok_fails_a_blank_region_and_a_pending_operation(

@@ -387,7 +387,7 @@ synthetic or sanitised files only.
 
 ```sh
 uv run cardlab pkg manifest /path/to/firmware.bin --app-id fixture-a --version 0.1.0 --format fixture-lfs-1 --declaration /path/to/declaration.json --output /path/to/new/manifest.json
-uv run cardlab pkg check /path/to/manifest.json --image /path/to/firmware.bin --dir-name fixture-a
+uv run cardlab pkg check /path/to/manifest.json --declaration /path/to/declaration.json --image /path/to/firmware.bin --dir-name fixture-a
 uv run cardlab lcrec decode /path/to/lcrec-region.bin
 ```
 
@@ -417,9 +417,14 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   declaration, made by someone who checked that the claims still hold. The fixtures' own declarations are in
   [`fixtures/synthetic-guests/declarations/`](../../fixtures/synthetic-guests/declarations/).
 - **`pkg check`** applies the same rules to an existing manifest (unknown keys, the 1 KiB loader buffer, admission, the
-  data shape) and optionally its image. It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy,
-  so `"nvs_state": true, "nvs_state": false` would be admitted there (checked with the fork's own `parseManifest`). The
-  manifest is ambiguous to a reader, so `pkg check` refuses it.
+  data shape) and optionally its image. A manifest passes only with `--declaration`: a declaration that `pkg manifest`
+  would accept for the manifest's app id and image SHA-256, declaring exactly the manifest's claims (`declared: true`
+  in the report, with the declaration's SHA-256 and `basis`). Without one it fails. Otherwise a hand-made manifest, or one
+  edited after a rebuild (new digest, old claims), would pass as if generated: the fork's schema has no room to carry its
+  declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. It also refuses a
+  repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so `"nvs_state": true, "nvs_state": false` would be
+  admitted there (checked with the fork's own `parseManifest`). The manifest is ambiguous to a reader, so `pkg check`
+  refuses it.
 - **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
   `RecordStore::load` does: `ok`, `blank`, `corrupt`, `ambiguous` or `foreign`, with each ring sector's state, the record
   in force (operation, owner, marks) and each app's latest generation. **Fails closed**: an unknown version, a bad
