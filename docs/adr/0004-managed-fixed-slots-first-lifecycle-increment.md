@@ -70,14 +70,15 @@ plus one managed guest**:
   an owner-approved layout change.
 - **Lost per switch:** NVS-held state (phone pairings), volatile state, and anything a guest hadn't flushed.
 - **Plaintext captures** on the card: disposable or non-sensitive state only.
-- **Flash cost** in Launcher's `app0` (0x150000), measured 2026-12-13: the managed env at fork `a9b08a9` (#14) is
-  1,357,472 B against 1,323,296 B for the stock env at the integration base `44431d7`, so +34,176 B with 18,784 B left;
+- **Flash cost** in Launcher's `app0` (0x150000), measured 2026-12-13: the managed env at fork `957f73a` (#14) is
+  1,357,552 B against 1,323,296 B for the stock env at the integration base `44431d7`, so +34,256 B with 18,704 B left;
   static RAM +352 B (83,376 B against 83,024 B; the engine is allocated on first use). The stock build reproduced the
   normalized digest recorded for that tree on 2026-12-10. These figures come from the lab's corrected build-provenance
-  tooling, which the owner hasn't accepted yet (a 2026-12-12 PlatformIO core event and four tooling defects were
-  investigated; no firmware result was found to change). They are restated if an accepted rebuild differs. They replace
-  the 2026-12-11 figure (+28,672 B), measured before the generation and barrier changes. Little headroom is left: further
-  managed features need size work or a layout change.
+  tooling, after its review fixes, which the owner hasn't accepted yet (a 2026-12-12 PlatformIO core event and the
+  tooling's defects were investigated; no firmware result was found to change). They are restated if an accepted rebuild
+  differs. They replace +34,176 B measured at `a9b08a9`, before #14's last fixes, and the 2026-12-11 figure (+28,672 B),
+  measured before the generation and barrier changes. Little headroom is left: further managed features need size work
+  or a layout change.
 - **Alternatives kept as future research:** dynamic slots (a brick window per replace), R-data (MeshCore's app rotates,
   more guest capacity, a risky first migration), D (everything on SD, identity offload), protocol P (automatic resume),
   and an automatic durability barrier.
