@@ -175,11 +175,16 @@ _NO_DECLARATION = (
 
 
 def _check(args: argparse.Namespace) -> dict[str, Any]:
-    text = _read(args.manifest).decode("utf-8", "replace")
+    manifest = _read(args.manifest)
     raw = _read(args.declaration) if args.declaration else None
     # The fork reads /lc/pkg/<app id>/manifest.json and always compares the two.
     dir_name = args.dir_name if args.dir_name is not None else args.manifest.absolute().parent.name
-    problems = lifecycle.manifest_problems(text, dir_name)
+    try:
+        text = manifest.decode("utf-8")  # strict: then its UTF-8 length is the file's length
+    except UnicodeDecodeError:
+        text, problems = "", ["manifest: not UTF-8"]
+    else:
+        problems = lifecycle.manifest_problems(text, dir_name)
     admitted = False
     declaration = None
     if not problems:

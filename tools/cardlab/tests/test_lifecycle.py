@@ -540,6 +540,62 @@ def test_a_declaration_that_is_not_utf8_is_refused(
     assert report["manifest"] is None
 
 
+@pytest.mark.parametrize(
+    ("option", "value", "needle"),
+    [
+        # An undecodable command-line byte reaches Python as a lone surrogate (\udcff).
+        ("--name", "x\udcff", "name must be 1..32 bytes of UTF-8 text"),
+        ("--version", "v\udcff", "version must be UTF-8 text"),
+    ],
+    ids=["name", "version"],
+)
+def test_generator_reports_text_that_is_not_utf8(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str, value: str, needle: str
+) -> None:
+    code, report, out = generate(
+        tmp_path, capsys, declaration(image_bytes()), "--image-file", "a.bin", option, value
+    )
+    assert code == 1
+    assert report  # a report on stdout, not an internal error
+    assert report["manifest"] is None
+    assert needle in report["problems"]
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "needle"),
+    [
+        (b'"name": "A"', b'"name": "\\ud800"', "name must be 1..32 bytes of UTF-8 text"),
+        (b'"version": "1"', b'"version": "v\\udcff"', "version must be UTF-8 text"),
+        (
+            b'"label": "spiffs"',
+            b'"label": "\\udfff"',
+            "data.label must be 1..16 bytes of UTF-8 text",
+        ),
+        (b'"name": "A"', b'"name": "A\xff"', "manifest: not UTF-8"),
+        (b'"name": "A"', b'"name": "A\xed\xa0\x80"', "manifest: not UTF-8"),  # encoded surrogate
+    ],
+    ids=["name-escape", "version-escape", "label-escape", "raw-byte", "raw-surrogate"],
+)
+def test_check_reports_a_manifest_that_is_not_utf8_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old: bytes, new: bytes, needle: str
+) -> None:
+    """No reader can tell what such text says (a lone surrogate is no character at all), though
+    the fork accepts some of it: refused as a reported problem, not an internal error."""
+    image = image_bytes()
+    doc = lifecycle.build_manifest("fixture-a", "A", "1", "fixture-a.bin", image, "f1", ADMITTED)
+    raw = json.dumps(doc).encode()
+    assert raw.count(old) == 1
+    path = tmp_path / "fixture-a" / "manifest.json"
+    path.parent.mkdir()
+    path.write_bytes(raw.replace(old, new))
+    decl = write_declaration(tmp_path, declaration(image))
+    code, report, _ = run(capsys, "pkg", "check", str(path), "--declaration", str(decl))
+    assert code == 1
+    assert report  # a report on stdout, not an internal error
+    assert report["problems"] == [needle]
+
+
 def test_check_refuses_a_manifest_that_repeats_a_key(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

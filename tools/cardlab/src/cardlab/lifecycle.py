@@ -40,8 +40,22 @@ def _u32(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 0xFFFFFFFF
 
 
+def _utf8(value: object) -> bytes | None:
+    """``value``'s UTF-8 bytes; None unless it is a string of Unicode characters. A lone
+    surrogate (from a ``\\udcff`` JSON escape, or an undecodable command-line byte) has no UTF-8
+    form, so no reader can tell what it says, although the fork accepts some (``"v\\udcff"`` as
+    a version)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+
 def _text(value: object, cap: int) -> bool:
-    return isinstance(value, str) and 0 < len(value.encode()) < cap
+    encoded = _utf8(value)
+    return encoded is not None and 0 < len(encoded) < cap
 
 
 class DuplicateKey(ValueError):
@@ -68,7 +82,10 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
     accepts (last wins) but which make the manifest ambiguous. ``app_dir`` is the package
     directory name."""
     problems: list[str] = []
-    if len(text.encode()) > MANIFEST_MAX_BYTES:
+    encoded = _utf8(text)
+    if encoded is None:
+        return ["manifest: not UTF-8"]
+    if len(encoded) > MANIFEST_MAX_BYTES:
         problems.append(f"manifest exceeds {MANIFEST_MAX_BYTES} bytes (the loader's buffer)")
     try:
         doc = strict_json(text)
@@ -100,8 +117,8 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
     need(valid_app_id(doc.get("app_id")), "app_id invalid")
     if app_dir is not None:
         need(doc.get("app_id") == app_dir, "app_id differs from its package directory")
-    need(_text(doc.get("name"), 33), "name must be 1..32 bytes")
-    need(isinstance(doc.get("version"), str), "version must be a string")
+    need(_text(doc.get("name"), 33), "name must be 1..32 bytes of UTF-8 text")
+    need(_utf8(doc.get("version")) is not None, "version must be UTF-8 text")
     file = image.get("file")
     need(
         isinstance(file, str)
@@ -116,7 +133,7 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
         and re.fullmatch(r"[0-9a-f]{64}", image["sha256"]) is not None,
         "image.sha256 must be 64 lowercase hex digits",
     )
-    need(_text(data.get("label"), 17), "data.label must be 1..16 bytes")
+    need(_text(data.get("label"), 17), "data.label must be 1..16 bytes of UTF-8 text")
     need(_u32(data.get("subtype")) and data["subtype"] <= 0xFE, "data.subtype must be 0..254")
     need(_u32(data.get("size")), "data.size must be a u32")
     need(data.get("fs") in _FS, "data.fs must be littlefs, spiffs or fat")

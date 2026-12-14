@@ -397,7 +397,8 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   updates itself, so the tool never assumes those claims: without `--declaration` it is a usage error (exit 2), and a
   declaration that is incomplete, ambiguous or made for another app or image generates nothing (exit 1). Only an
   admitted guest gets a manifest (`fs_only` true; `nvs_state`, `raw_flash`, `self_update` false). It also refuses an image
-  that is not an ESP32-S3 image or does not fit the `0x3E0000` app slot, and any field `parseManifest` would refuse.
+  that is not an ESP32-S3 image or does not fit the `0x3E0000` app slot, any field `parseManifest` would refuse, and a
+  `--name` or `--version` that is not UTF-8 text.
   The same inputs always give the same bytes; the report carries the declaration's SHA-256 and `basis`. `--output`
   writes a new file and never overwrites.
 
@@ -423,10 +424,13 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   edited after a rebuild (new digest, old claims), would pass as if generated: the fork's schema has no room to carry its
   declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. As in the fork, the
   app id must equal the package directory's name: by default the directory the manifest is in, or `--dir-name` (the
-  report's `dir_name`). It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so `"nvs_state": true, "nvs_state": false` would be
-  admitted there (checked with the fork's own `parseManifest`). The manifest is ambiguous to a reader, so `pkg check`
-  refuses it. In both commands' reports, `passed` is the verdict; `claims_admitted` says only that the four claims are
-  the values the managed slot admits, and can be true in a report that fails (another image, no declaration).
+  report's `dir_name`). It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so
+  `"nvs_state": true, "nvs_state": false` would be admitted there (checked with the fork's own `parseManifest`). The
+  manifest is ambiguous to a reader, so `pkg check` refuses it. So is a manifest that is not UTF-8 text: an invalid byte,
+  or an escaped lone surrogate such as `"\udcff"`. The fork accepts some of these (an invalid byte in `name`, `"v\udcff"`
+  as a `version`). The size limit counts the file's bytes. In both commands' reports, `passed` is the verdict;
+  `claims_admitted` says only that the four claims are the values the managed slot admits, and can be true in a report
+  that fails (another image, no declaration).
 - **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
   `RecordStore::load` does: `ok`, `blank`, `corrupt`, `ambiguous` or `foreign`, with each ring sector's state, the record
   in force (operation, owner, marks) and each app's latest generation. **Fails closed**: an unknown version, a bad
