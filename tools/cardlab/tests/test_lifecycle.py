@@ -209,6 +209,12 @@ def declaration(image: bytes, app_id: str = "fixture-a", **changes: Any) -> dict
     return doc
 
 
+def other_digest(image: bytes) -> str:
+    """A digest that differs from ``image``'s in its last hex digit only."""
+    sha = hashlib.sha256(image).hexdigest()
+    return sha[:-1] + ("0" if sha[-1] != "0" else "1")
+
+
 def write_declaration(tmp_path: Path, doc: Any, name: str = "declaration.json") -> Path:
     path = tmp_path / name
     path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
@@ -466,6 +472,7 @@ def test_a_declaration_that_is_not_admitted_generates_nothing(
         ({"app_id": "fixture-b"}, "app_id"),
         ({"image_sha256": None}, "image_sha256"),
         ({"image_sha256": "0" * 64}, "image_sha256"),
+        ({"image_sha256": other_digest(image_bytes())}, "image_sha256"),  # the whole digest binds
         ({"image_sha256": hashlib.sha256(image_bytes()).hexdigest().upper()}, "image_sha256"),
         ({"basis": None}, "basis"),
         ({"basis": ""}, "basis"),
@@ -606,6 +613,16 @@ def test_check_catches_what_the_loader_refuses(
     other = tmp_path / "other.bin"
     other.write_bytes(image_bytes() + b"\0")
     assert check(good, "--image", str(other))[0] == 1
+    # Another build of the same size (fixture-a and fixture-b are both 582,496 bytes): only the
+    # digest tells them apart.
+    rebuilt = tmp_path / "rebuilt.bin"
+    rebuilt.write_bytes(image[:-1] + bytes([image[-1] ^ 1]))
+    code, report = check(good, "--image", str(rebuilt))
+    assert code == 1
+    assert report["problems"] == ["image SHA-256 differs from the manifest"]
+    same = tmp_path / "same.bin"
+    same.write_bytes(image)
+    assert check(good, "--image", str(same))[0] == 0
     assert run(capsys, "pkg", "check", str(tmp_path / "missing.json"))[0] == 2
 
 
@@ -633,12 +650,6 @@ def test_check_compares_the_app_id_with_the_manifests_own_directory_by_default(
         assert (got, report["dir_name"]) == (code, dir_name), (folder, extra)
         if code:
             assert report["problems"] == ["app_id differs from its package directory"]
-
-
-def other_digest(image: bytes) -> str:
-    """A digest that differs from ``image``'s in its last hex digit only."""
-    sha = hashlib.sha256(image).hexdigest()
-    return sha[:-1] + ("0" if sha[-1] != "0" else "1")
 
 
 @pytest.mark.parametrize(
