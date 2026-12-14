@@ -4,6 +4,11 @@ Read-only: ``pkg manifest`` prints a manifest (and writes it only to a new local
 ``lcrec decode`` reads a record-region dump file. Same contract as the other commands: JSON with
 ``"version": 1`` on stdout, a summary on stderr; exit 0 passed, 1 a check failed, 2 usage error or
 unreadable input.
+
+``claims_admitted`` in a pkg report says only that the manifest's four claims are the ones the
+managed slot admits (the fork's ``admitted()``). It can be true in a report that fails, for
+example when the image or the declaration does not match: only ``passed`` means every check
+passed.
 """
 
 import argparse
@@ -192,7 +197,7 @@ def _check(args: argparse.Namespace) -> dict[str, Any]:
     return _report(
         not problems,
         problems=problems,
-        admitted=admitted,
+        claims_admitted=admitted,
         declared=declaration is not None,
         declaration=declaration,
         dir_name=dir_name,
@@ -221,7 +226,7 @@ def _declared(raw: bytes | None, doc: dict[str, Any]) -> tuple[list[str], dict[s
 def _manifest(args: argparse.Namespace) -> dict[str, Any]:
     image = _read(args.image)
     raw = _read(args.declaration)
-    refused = {"admitted": False, "manifest": None, "declaration": None}
+    refused = {"claims_admitted": False, "manifest": None, "declaration": None}
     try:
         declared = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -253,7 +258,7 @@ def _manifest(args: argparse.Namespace) -> dict[str, Any]:
     return _report(
         not problems,
         problems=problems,
-        admitted=admitted,
+        claims_admitted=admitted,
         manifest=None if problems else doc,
         declaration={"sha256": hashlib.sha256(raw).hexdigest(), "basis": decl["basis"]},
     )

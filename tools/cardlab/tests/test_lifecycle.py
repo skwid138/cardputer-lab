@@ -264,7 +264,7 @@ def test_generated_manifest_passes_the_forks_parse_rules_and_matches_the_image(
     code, report, _ = run(capsys, *checked, "--declaration", str(decl))
     assert code == 0
     assert report
-    assert report["admitted"] is True
+    assert report["claims_admitted"] is True
     assert report["declared"] is True
     # never overwrites
     assert run(capsys, *args, "--output", str(out))[0] == 2
@@ -372,7 +372,7 @@ def test_the_manifest_carries_the_declaration_and_the_report_names_its_basis(
     code, report, out = generate(tmp_path, capsys, decl)
     assert code == 0
     assert report
-    assert report["admitted"] is True
+    assert report["claims_admitted"] is True
     assert report["manifest"]["admission"] == ADMITTED
     assert json.loads(out.read_text())["admission"] == ADMITTED
     raw = (tmp_path / "declaration.json").read_bytes()
@@ -406,7 +406,7 @@ def test_a_declaration_missing_any_claim_generates_nothing(
     assert code == 1
     assert report
     assert report["manifest"] is None
-    assert report["admitted"] is False
+    assert report["claims_admitted"] is False
     assert any(claim in p for p in report["problems"])
     assert not out.exists()
 
@@ -449,7 +449,7 @@ def test_a_declaration_that_is_not_admitted_generates_nothing(
     code, report, out = generate(tmp_path, capsys, declaration(image_bytes(), admission=claims))
     assert code == 1
     assert report
-    assert report["admitted"] is False
+    assert report["claims_admitted"] is False
     assert report["manifest"] is None
     assert any("not admitted" in p and named in p for p in report["problems"])
     assert not out.exists()
@@ -551,7 +551,7 @@ def test_check_refuses_a_manifest_that_repeats_a_key(
         code, report, _ = run(capsys, "pkg", "check", str(path), "--dir-name", "a1")
         assert code == 1
         assert report
-        assert report["admitted"] is False
+        assert report["claims_admitted"] is False
         assert any("duplicate" in p for p in report["problems"])
 
 
@@ -590,7 +590,7 @@ def test_check_catches_what_the_loader_refuses(
     for flag in ("nvs_state", "raw_flash", "self_update"):  # parses, but the guest is not admitted
         code, report = check({**good, "admission": {**good["admission"], flag: True}})
         assert code == 1
-        assert report["admitted"] is False
+        assert report["claims_admitted"] is False
     code, report = check({**good, "admission": {**good["admission"], "fs_only": False}})
     assert code == 1
     wrong_shape = {**good, "data": {**good["data"], "size": 0x20000}}
@@ -703,7 +703,9 @@ def test_check_passes_an_admitted_manifest_only_with_its_own_declaration(
     assert report["passed"] is False
     assert report["declared"] is False
     assert report["declaration"] is None
-    assert report["admitted"] is True  # the manifest's own claims are admitted; it still fails
+    # The manifest's claims alone are admitted, and it still fails: the field says only that.
+    assert report["claims_admitted"] is True
+    assert "admitted" not in report
     assert any(needle in p for p in report["problems"]), report["problems"]
 
 
@@ -744,7 +746,7 @@ def test_tracked_fixture_manifests_are_valid_admitted_and_fit_the_managed_slot(
     code, report, _ = run(capsys, *argv)
     assert code == 0
     assert report
-    assert report["admitted"] is True
+    assert report["claims_admitted"] is True
     assert report["declared"] is True  # its declaration names this app and image, same claims
     doc = json.loads(path.read_text())
     assert doc["image"]["size"] <= lifecycle.APP_SLOT_SIZE

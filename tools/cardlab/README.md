@@ -425,7 +425,8 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   app id must equal the package directory's name: by default the directory the manifest is in, or `--dir-name` (the
   report's `dir_name`). It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so `"nvs_state": true, "nvs_state": false` would be
   admitted there (checked with the fork's own `parseManifest`). The manifest is ambiguous to a reader, so `pkg check`
-  refuses it.
+  refuses it. In both commands' reports, `passed` is the verdict; `claims_admitted` says only that the four claims are
+  the values the managed slot admits, and can be true in a report that fails (another image, no declaration).
 - **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
   `RecordStore::load` does: `ok`, `blank`, `corrupt`, `ambiguous` or `foreign`, with each ring sector's state, the record
   in force (operation, owner, marks) and each app's latest generation. **Fails closed**: an unknown version, a bad
