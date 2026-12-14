@@ -94,8 +94,9 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "with --declaration: one that pkg manifest would accept for the manifest's app id and "
         "image SHA-256, and that declares exactly the manifest's claims (reported as declared). "
         "With --image also the image's size, SHA-256, ESP32-S3 header and fit in the managed app "
-        "slot, which ties the image, the manifest and the declaration together. With --dir-name "
-        "the app id must equal the package directory.",
+        "slot, which ties the image, the manifest and the declaration together. The app id must "
+        "equal the package directory's name, as the fork requires: by default the name of the "
+        "directory MANIFEST is in, or --dir-name.",
     )
     check.add_argument("manifest", type=Path)
     check.add_argument(
@@ -104,7 +105,11 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         help="the admission declaration made for the manifest's image (without it the check fails)",
     )
     check.add_argument("--image", type=Path)
-    check.add_argument("--dir-name", help="the package directory's name (the app id)")
+    check.add_argument(
+        "--dir-name",
+        help="the package directory's name, which must be the app id (default: the name of the "
+        "directory MANIFEST is in)",
+    )
 
     lcrec = groups.add_parser("lcrec", help="the lifecycle record region")
     lcrec_commands = lcrec.add_subparsers(dest="command", required=True)
@@ -167,7 +172,9 @@ _NO_DECLARATION = (
 def _check(args: argparse.Namespace) -> dict[str, Any]:
     text = _read(args.manifest).decode("utf-8", "replace")
     raw = _read(args.declaration) if args.declaration else None
-    problems = lifecycle.manifest_problems(text, args.dir_name)
+    # The fork reads /lc/pkg/<app id>/manifest.json and always compares the two.
+    dir_name = args.dir_name if args.dir_name is not None else args.manifest.absolute().parent.name
+    problems = lifecycle.manifest_problems(text, dir_name)
     admitted = False
     declaration = None
     if not problems:
@@ -188,6 +195,7 @@ def _check(args: argparse.Namespace) -> dict[str, Any]:
         admitted=admitted,
         declared=declaration is not None,
         declaration=declaration,
+        dir_name=dir_name,
     )
 
 

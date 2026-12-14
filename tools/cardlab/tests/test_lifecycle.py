@@ -575,7 +575,8 @@ def test_check_catches_what_the_loader_refuses(
     decl = write_declaration(tmp_path, declaration(image))
 
     def check(doc: Any, *extra: str) -> tuple[int, dict[str, Any]]:
-        path = tmp_path / "manifest.json"
+        path = tmp_path / "fixture-a" / "manifest.json"  # its package directory
+        path.parent.mkdir(exist_ok=True)
         path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
         code, report, _ = run(capsys, "pkg", "check", str(path), "--declaration", str(decl), *extra)
         assert report
@@ -606,6 +607,32 @@ def test_check_catches_what_the_loader_refuses(
     other.write_bytes(image_bytes() + b"\0")
     assert check(good, "--image", str(other))[0] == 1
     assert run(capsys, "pkg", "check", str(tmp_path / "missing.json"))[0] == 2
+
+
+def test_check_compares_the_app_id_with_the_manifests_own_directory_by_default(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The fork always compares the app id with the package directory, so pkg check does too:
+    by default with the directory MANIFEST is in."""
+    image = image_bytes()
+    doc = lifecycle.build_manifest("fixture-a", "A", "1", "fixture-a.bin", image, "f1", ADMITTED)
+    decl = write_declaration(tmp_path, declaration(image))
+    for folder, extra, code, dir_name in (
+        ("fixture-a", [], 0, "fixture-a"),
+        ("fixture-b", [], 1, "fixture-b"),
+        ("download", [], 1, "download"),
+        ("download", ["--dir-name", "fixture-a"], 0, "fixture-a"),
+        ("fixture-a", ["--dir-name", "fixture-b"], 1, "fixture-b"),
+    ):
+        path = tmp_path / folder / "manifest.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(doc))
+        argv = ["pkg", "check", str(path), "--declaration", str(decl), *extra]
+        got, report, _ = run(capsys, *argv)
+        assert report
+        assert (got, report["dir_name"]) == (code, dir_name), (folder, extra)
+        if code:
+            assert report["problems"] == ["app_id differs from its package directory"]
 
 
 def other_digest(image: bytes) -> str:

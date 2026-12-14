@@ -421,8 +421,9 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   would accept for the manifest's app id and image SHA-256, declaring exactly the manifest's claims (`declared: true`
   in the report, with the declaration's SHA-256 and `basis`). Without one it fails. Otherwise a hand-made manifest, or one
   edited after a rebuild (new digest, old claims), would pass as if generated: the fork's schema has no room to carry its
-  declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. It also refuses a
-  repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so `"nvs_state": true, "nvs_state": false` would be
+  declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. As in the fork, the
+  app id must equal the package directory's name: by default the directory the manifest is in, or `--dir-name` (the
+  report's `dir_name`). It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so `"nvs_state": true, "nvs_state": false` would be
   admitted there (checked with the fork's own `parseManifest`). The manifest is ambiguous to a reader, so `pkg check`
   refuses it.
 - **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
