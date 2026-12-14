@@ -59,11 +59,16 @@
 # Baseline bindings (#9): a development unit's factory or as-found image holds no MeshCore
 # identity, so it can't pass the MeshCore verification the standalone and Launcher layouts
 # use. rbind --baseline binds it with layout "baseline", verified by cardlab image verify
-# --baseline (integrity, partition table and boot app; no MeshCore identity anywhere, so a
-# MeshCore image is never a baseline). Only rgate accepts such a binding (a full restore);
-# fgate, egate, r2check, r2extract and pgate refuse it. Helpers from before this mode treat
-# a baseline session as invalid. When either the bound or the new binding is a baseline,
-# rbind replaces it only for the same device MAC (one backup root per device).
+# --baseline (integrity, partition table and boot app, and no data partition holding the
+# name of MeshCore's identity file, so a MeshCore image keeping its identity on SPIFFS or
+# LittleFS is never a baseline; app partitions and unpartitioned flash aren't searched).
+# Of the gates only rgate accepts such a binding: like any rgate pass, it guards whatever
+# full-flash write follows, with the bound image as the rollback point. fgate, egate,
+# r2check, r2extract and pgate's migration mode refuse it. Helpers from before this mode
+# treat a baseline session as invalid. When either the bound or the new binding is a
+# baseline, rbind replaces it only for the same device MAC (one backup root per device);
+# a first binding in a BK with no session isn't checked against other roots, but every gate
+# still refuses any device but the bound one.
 
 CARDPUTER_FLASH_SIZE=8388608
 CARDPUTER_SPIFFS_OFFSET=0x670000
@@ -313,12 +318,13 @@ _in_git_work_tree() {
 # never touches the device. The layout flags describe the rollback image, which need not
 # match the device's current layout, and the image must pass cardlab image verify with them.
 # --baseline is for an image that holds no MeshCore identity (a development unit's factory
-# or as-found read, #9): it is verified in cardlab's baseline mode, and only rgate restores it.
+# or as-found read, #9): it is verified in cardlab's baseline mode, and only rgate accepts it.
 # An existing session is replaced only with --replaces naming its phase; it is moved to
 # $BK/recovery-session-history/. Binding an older image while a newer one is authoritative
 # (a historical restore) is this same explicit step, approved on its own. When the bound or
 # the new binding is a baseline, both must name the same device: a baseline never replaces
-# another device's binding (a stale BK pointing at another root), nor the reverse.
+# another device's binding (a stale BK pointing at another root), nor the reverse. That is
+# checked only against a session being replaced, not against other backup roots.
 rbind() {
   : "${BK:?}" "${B:?}" "${IMG:?}"
   local phase="" replaces="" layout="" resident="" resident_size="" guest="" guest_size=""
@@ -551,7 +557,7 @@ rgate() {
   fi
   echo "rgate: rollback image $IMG, bound for phase $RPHASE ($_rs_layout layout)"
   if [ "$_rs_layout" = baseline ]; then
-    echo "rgate: a baseline image holds no MeshCore identity; after a restore, compare a new read with it byte for byte (cmp), not with cardlab image compare"
+    echo "rgate: baseline image: after the restore, before the device boots (esp leaves it in download mode), take a new full read, confirm it with verify-flash and cmp it with $IMG; cardlab image compare is for MeshCore images only"
   fi
   echo GATE-OK
 }

@@ -290,17 +290,31 @@ lacks() { [[ "$output" != *"$1"* ]] || {
 
 # --- rgate: the one gate that accepts a baseline binding ---
 
+BASELINE_HINT="rgate: baseline image: after the restore, before the device boots (esp leaves it in download mode), take a new full read, confirm it with verify-flash and cmp it with"
+
 @test "rgate: a baseline binding restores its image (R1), and says it is a baseline" {
   run r1
   [ "$status" -eq 0 ]
   has "bound for phase rehearsal (baseline layout)"
-  has "no MeshCore identity"
+  # Review S2: the check after a baseline restore is made before the device boots, by bytes.
+  has "$BASELINE_HINT $IMG; cardlab image compare is for MeshCore images only"
   has GATE-OK
   grep -q "write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 $IMG" "$CALLS"
   grep -qx "cardlab image verify $IMG --sha256sums $B/SHA256SUMS --baseline" "$CALLS"
   jq -e '.mode == "baseline" and .passed == true' "$P/backup-verify.json"
   cmp -s "$BK/recovery-session.json" "$P/session-now.json"
   [ -s "$P/safety-read.sha256" ]
+}
+
+@test "rgate: a MeshCore binding gets no baseline hint" {
+  write_session "$BK/recovery-session.json" rehearsal "$DX1" standalone
+  B="$DX1"
+  IMG="$DX1/flash.bin"
+  run r1
+  [ "$status" -eq 0 ]
+  has "(standalone layout)"
+  has GATE-OK
+  lacks "baseline image:"
 }
 
 @test "rgate: a baseline binding still needs this device, security off and a matching safety read" {
