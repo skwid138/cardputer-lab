@@ -427,9 +427,13 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   that code writes or erases no flash outside the data partition. `self_update: false`: it never changes an app image or
   the boot selection. A library's own writes (an NVS hint, a calibration save) count as the guest's.
 
-  The **platform runtime's own writes** are outside the claims. They are admitted only one by one, as listed here for a
-  pinned runtime, and only for a declaration whose `basis` names that runtime. There is no general exemption for NVS
-  erasure or raw flash: a runtime write not listed here, a runtime not listed here, or anything unknown is not admitted.
+  The **platform runtime's own writes** are outside the claims. The policy: they are admitted only one by one, as listed
+  here for a pinned runtime, and only for a guest built on that runtime, which its declaration's `basis` names. There is
+  no general exemption for NVS erasure or raw flash: a runtime write not listed here, a runtime not listed here, or
+  anything unknown is not admitted. **Nothing checks this policy yet.** It binds whoever writes and reviews a
+  declaration: cardlab checks only that `basis` is non-empty text, so `pkg check` passes a declaration whose basis names
+  no listed runtime, and the device reads only the four claims. A mechanical check (for example, comparing the image's
+  ESP-IDF version with the listed runtimes) is not decided yet.
   Listed so far, one runtime: Arduino-ESP32 4.0.0 on the Launcher `launcher_v4` libraries `20261201-132518` (ESP-IDF
   v6.1.1, `051e4c4eb2`), ESP32-S3. Line numbers are in the Arduino core's `cores/esp32/esp32-hal-misc.c`, the libraries'
   `esp32s3/sdkconfig` and ESP-IDF at that commit; all [V] at source level, none hardware-validated yet:

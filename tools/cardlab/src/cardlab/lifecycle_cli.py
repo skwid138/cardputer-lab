@@ -67,11 +67,13 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "claims describe application persistence only: what the guest's own code and the "
         "libraries it links keep and write. The platform runtime's own writes (for Arduino-ESP32 "
         "4.0.0: NVS initialisation and its erase of the whole nvs partition on two errors, the "
-        "rollback mark-valid in otadata, a core dump on a panic) are outside the claims, and are "
-        "admitted only one by one as the cardlab README lists them for a pinned runtime, for a "
-        "declaration whose basis names that runtime: there is no general NVS or flash exemption. "
-        "The command checks the declaration's form and its binding to the image, not whether the "
-        "claims are true: a claim covers what its basis says. Only an admitted guest gets a "
+        "rollback mark-valid in otadata, a core dump on a panic) are outside the claims. By "
+        "policy they are admitted only one by one as the cardlab README lists them for a pinned "
+        "runtime the guest is built on, with no general NVS or flash exemption; that rule is for "
+        "the declaration's author and reviewer, since the command checks only that the basis is "
+        "non-empty. The command checks the declaration's form and its binding to the image, not "
+        "whether the claims are true: a claim covers what its basis says. Only an admitted guest "
+        "gets a "
         "manifest (fs_only true; nvs_state, raw_flash and self_update false). Refuses an image "
         "that is not an ESP32-S3 image or does not fit the managed app slot, and any field "
         "Launcher would refuse. The manifest is printed in the report; --output also writes it to "
@@ -81,7 +83,7 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         '  "schema": 1, "app_id": the --app-id, "image_sha256": IMAGE\'s SHA-256 (lowercase),\n'
         '  "admission": {"fs_only", "nvs_state", "raw_flash", "self_update"}: JSON booleans,\n'
         '  "basis": what the claims rest on (source review at a revision, a desk check, ...)\n'
-        "  and the listed runtime the guest is built on.",
+        "  and the listed runtime the guest is built on (non-empty; what it says is not checked).",
     )
     gen.add_argument("image", type=Path, help="the app image (firmware.bin)")
     gen.add_argument(

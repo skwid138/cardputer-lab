@@ -197,10 +197,12 @@ def admission_refusals(admission: dict[str, Any]) -> list[str]:
 # libraries it links, keep (fs_only: all of it in the declared data partition, mounted by its
 # label; nvs_state: some in NVS; raw_flash: that code writes flash outside the data partition;
 # self_update: it changes an app image or the boot selection). The platform runtime's own writes
-# are outside them, and admitted only one by one as the README's "What the claims cover" lists
-# them for a pinned runtime (for Arduino-ESP32 4.0.0: NVS initialisation and its whole-partition
-# erase on two errors, the rollback mark-valid, a core dump on a panic), for a declaration whose
-# basis names that runtime. No other runtime write, and no unlisted runtime, is admitted.
+# are outside them. By policy they are admitted only one by one as the README's "What the claims
+# cover" lists them for a pinned runtime (for Arduino-ESP32 4.0.0: NVS initialisation and its
+# whole-partition erase on two errors, the rollback mark-valid, a core dump on a panic), for a
+# guest built on that runtime; no other runtime write, and no unlisted runtime, is admitted. That
+# policy binds a declaration's author and reviewer; it is not checked here: declaration_problems
+# requires only a non-empty basis, and the device reads only the four claims.
 
 _DECLARATION_KEYS = ["schema", "app_id", "image_sha256", "admission", "basis"]
 

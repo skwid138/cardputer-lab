@@ -824,6 +824,24 @@ def test_check_passes_an_admitted_manifest_only_with_its_own_declaration(
     assert any(needle in p for p in report["problems"]), report["problems"]
 
 
+def test_check_does_not_judge_what_a_basis_says(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Runtime writes are admitted only as listed for the runtime a basis names, but that policy
+    binds a declaration's author and reviewer: cardlab requires a non-empty basis and reads
+    nothing in it, as its README says. A check of it would change this test and that text."""
+    image = image_bytes()
+    doc = lifecycle.build_manifest("fixture-a", "A", "1", "fixture-a.bin", image, "f1", ADMITTED)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(doc))
+    decl = write_declaration(tmp_path, declaration(image, basis="unknown runtime; no review"))
+    argv = ["pkg", "check", str(path), "--dir-name", "fixture-a", "--declaration", str(decl)]
+    code, report, _ = run(capsys, *argv)
+    assert code == 0
+    assert report
+    assert (report["passed"], report["declared"], report["claims_admitted"]) == (True, True, True)
+
+
 def test_check_refuses_a_manifest_edited_for_a_rebuild_with_its_old_declaration(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

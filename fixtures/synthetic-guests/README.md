@@ -165,8 +165,8 @@ manifests, including these two.
   formats on its own (Bit Pirate's mount-failure format): real guests do, so they are tested after these.
 - **What the admission declarations don't cover.** The claims describe application persistence only: the fixture's
   own code and the libraries it links. The Arduino-ESP32 runtime, not the fixture, also writes flash outside the data
-  partition. Those writes are admitted only as listed one by one for the fixtures' runtime (Arduino-ESP32 4.0.0 on the
-  `launcher_v4` libraries `20261201-132518`, ESP-IDF v6.1.1) in cardlab's README,
+  partition. By policy, those writes are admitted only as listed one by one for the fixtures' runtime (Arduino-ESP32
+  4.0.0 on the `launcher_v4` libraries `20261201-132518`, ESP-IDF v6.1.1) in cardlab's README,
   [What the claims cover](../../tools/cardlab/README.md#fixed-slot-lifecycle-files-9): NVS initialisation at every boot
   (R1), erasing the whole `nvs` partition when initialisation finds no free page or a newer format (R2), the rollback
   mark-valid in `otadata` for a `PENDING_VERIFY` app, which Launcher's launch never sets up (R3), and a core dump on a
@@ -174,7 +174,9 @@ manifests, including these two.
   their data partition by its label. All [V] at source level; the device behaviour is [HW]. Every Arduino guest built
   with these libraries shares these writes, and so does Launcher.
 
-  The declarations' `basis` (a dated review record, unchanged) names R1-R3 as outside the claims; the list in cardlab's
-  README is the complete one. A hardware run digests `nvs`, `otadata` and `coredump` before and after a guest boot and
-  accounts for every change against R1-R4.
+  The declarations' `basis` (a dated review record, unchanged) names Arduino-ESP32 4.0.0 and R1-R3 as outside the
+  claims, not the libraries build, the ESP-IDF commit or R4; the list in cardlab's README is the complete one. That the
+  fixtures meet the policy is a reviewer's judgement from their source and build pins: cardlab checks only that a basis
+  is given. A hardware run digests `nvs`, `otadata` and `coredump` before and after a guest boot and accounts for every
+  change against R1-R4.
 - Host tests use an in-memory filesystem, not LittleFS.
