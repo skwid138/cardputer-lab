@@ -419,14 +419,46 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   [`fixtures/synthetic-guests/declarations/`](../../fixtures/synthetic-guests/declarations/).
 
   **What a declaration establishes.** cardlab checks a declaration's form and its binding to one app id and one image,
-  never whether its claims are true: a claim covers what its `basis` says it covers. What the claims must cover is
-  **not settled yet**. The fixtures' declarations cover the guest's own code and the libraries it links, and say they
-  leave out the Arduino-ESP32 runtime's own flash writes at boot: NVS initialisation, which erases the `nvs` partition
-  on some errors, and marking a pending app valid in `otadata`. See the
-  [fixtures' Limitations](../../fixtures/synthetic-guests/README.md#limitations). Under the fork's own definition
-  (`lc_store.h`: admitted guests "never write flash outside" their data partition), `raw_flash: false` is not
-  established for such a guest. Until that is decided, a hardware run digests `nvs` and `otadata` around every guest
-  boot and accounts for any change.
+  never whether its claims are true: a claim covers what its `basis` says it covers.
+
+  **What the claims cover.** The four claims describe **application persistence** only: the state the guest's own code,
+  and the libraries it links, keep and write. `fs_only: true`: all of it is in the declared data partition, and every
+  filesystem mount resolves to that partition by its label. `nvs_state: false`: none of it is in NVS. `raw_flash: false`:
+  that code writes or erases no flash outside the data partition. `self_update: false`: it never changes an app image or
+  the boot selection. A library's own writes (an NVS hint, a calibration save) count as the guest's.
+
+  The **platform runtime's own writes** are outside the claims. They are admitted only one by one, as listed here for a
+  pinned runtime, and only for a declaration whose `basis` names that runtime. There is no general exemption for NVS
+  erasure or raw flash: a runtime write not listed here, a runtime not listed here, or anything unknown is not admitted.
+  Listed so far, one runtime: Arduino-ESP32 4.0.0 on the Launcher `launcher_v4` libraries `20261201-132518` (ESP-IDF
+  v6.1.1, `051e4c4eb2`), ESP32-S3. Line numbers are in the Arduino core's `cores/esp32/esp32-hal-misc.c`, the libraries'
+  `esp32s3/sdkconfig` and ESP-IDF at that commit; all [V] at source level, none hardware-validated yet:
+
+  - **R1, NVS initialisation, every boot** (`initArduino` calls `nvs_flash_init`, `esp32-hal-misc.c:335`). Writes in
+    `nvs` only: a first page on an empty partition, and repairs after a power cut (finishing a page move, dropping a
+    duplicate item or orphaned blob data) (`nvs_pagemanager.cpp:48-49, 60-125`, `nvs_storage.cpp:236, 239`).
+  - **R2, erasing the whole `nvs` partition**, then initialising again, when initialisation returns
+    `ESP_ERR_NVS_NO_FREE_PAGES` (no free page left, `nvs_pagemanager.cpp:130-133`) or `ESP_ERR_NVS_NEW_VERSION_FOUND` (a
+    page in a newer format than `0xfe`, `nvs_page.cpp:72-73`) (`esp32-hal-misc.c:336-350`). That loses every NVS
+    namespace on the device: Launcher's app registry and managed bond ownership, and the resident's NVS-held state.
+    Launcher and other Arduino firmware run the same initialisation.
+  - **R3, otadata mark-valid** (`esp_ota_mark_app_valid_cancel_rollback`; mark invalid and reboot if `verifyOta()`
+    fails) when the running app is `PENDING_VERIFY` (`esp32-hal-misc.c:318-331`; `CONFIG_APP_ROLLBACK_ENABLE=y`). Not
+    reached for a guest Launcher launches: Launcher writes the guest's otadata entry as `ESP_OTA_IMG_UNDEFINED` (fork
+    `src/partition_table_model.cpp`, `launcherBootAppByLabel`).
+  - **R4, a core dump on a panic**, to the `coredump` partition only (`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y`;
+    `core_dump_flash.c:54-56`).
+
+  Writes the runtime makes only when the guest's code starts a subsystem are the guest's own, so they are claims, not
+  runtime writes: PHY calibration data in NVS when it starts the radio (`CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=y`,
+  `phy_init.c:948-968`), Wi-Fi settings in NVS when it starts Wi-Fi (`CONFIG_ESP_WIFI_NVS_ENABLED=y`). Bluetooth is not
+  compiled into these libraries. **Partition choice** is part of `fs_only`: `SPIFFS.begin()` with no label mounts the
+  first SPIFFS-subtype data partition (`SPIFFS.h:25`, IDF `esp_spiffs.c:157-160`), which on the managed table is the
+  resident's `mcdata`, not the guest's `spiffs`; `LittleFS.begin()` defaults to the label `spiffs` (`LittleFS.h:29`).
+  A guest whose mount doesn't resolve to its declared label doesn't satisfy `fs_only`.
+
+  A hardware run digests `nvs`, `otadata` and `coredump` around every guest boot and accounts for each change against
+  R1-R4. See also the [fixtures' Limitations](../../fixtures/synthetic-guests/README.md#limitations).
 - **`pkg check`** applies the same rules to an existing manifest (unknown keys, the 1 KiB loader buffer, admission, the
   data shape) and optionally its image. It refuses what the fork's `loadManifest` refuses, and also repeated keys, text
   that is not UTF-8, a NUL in a string, JSON beyond RFC 8259 and trailing content. Fork builds up to `957f73a` accept

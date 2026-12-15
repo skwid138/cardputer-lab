@@ -191,8 +191,16 @@ def admission_refusals(admission: dict[str, Any]) -> list[str]:
 # its data partition, uses NVS or updates itself. So ``pkg manifest`` never invents them: it
 # copies them from a declaration a person made for this exact image, and says what they rest on.
 # The checks here establish a declaration's form and its binding to one image, never that its
-# claims are true: a claim covers what its basis says it covers. (Whether a claim may leave out
-# the platform runtime's own writes, as the fixtures' declarations do, is not settled.)
+# claims are true: a claim covers what its basis says it covers.
+#
+# The claims describe application persistence only: the state the guest's own code, and the
+# libraries it links, keep (fs_only: all of it in the declared data partition, mounted by its
+# label; nvs_state: some in NVS; raw_flash: that code writes flash outside the data partition;
+# self_update: it changes an app image or the boot selection). The platform runtime's own writes
+# are outside them, and admitted only one by one as the README's "What the claims cover" lists
+# them for a pinned runtime (for Arduino-ESP32 4.0.0: NVS initialisation and its whole-partition
+# erase on two errors, the rollback mark-valid, a core dump on a panic), for a declaration whose
+# basis names that runtime. No other runtime write, and no unlisted runtime, is admitted.
 
 _DECLARATION_KEYS = ["schema", "app_id", "image_sha256", "admission", "basis"]
 

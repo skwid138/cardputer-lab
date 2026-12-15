@@ -20,8 +20,8 @@ a device, and the LittleFS behaviour (mount, occupancy, the near-full profile fi
   otherwise stores a board hint in NVS, is skipped ([V] at source level, [HW] on the device; `platformio.ini`; M5GFX 0.3.1 `M5GFX.cpp`, M5Unified 0.3.1 README
   "Fixed-board firmware"). These are **claims, declared explicitly** in [`declarations/`](declarations/) (one per app,
   bound to the image's SHA-256, with their basis). The manifests are generated from them: `fs_only: true`, the other
-  flags `false`. What the declarations don't cover is under Limitations: the Arduino runtime's own NVS and `otadata`
-  writes.
+  flags `false`. The claims cover the fixture's application persistence only; the Arduino runtime's own writes are
+  under Limitations.
 - **Files.**
 
   | Path | Role | In the integrity set |
@@ -163,17 +163,18 @@ manifests, including these two.
   device reports.
 - The fixture is an oracle for filesystem-level restores. It does not exercise NVS, raw flash, BLE bonds or a guest that
   formats on its own (Bit Pirate's mount-failure format): real guests do, so they are tested after these.
-- **What the admission declarations don't cover.** The Arduino-ESP32 runtime, not the fixture, touches flash outside the
-  data partition at every boot. The device behaviour is [HW]. Every Arduino guest built with these libraries shares it,
-  and so do the resident apps.
-  - It calls `nvs_flash_init()`, and erases the whole NVS partition when that returns `NO_FREE_PAGES` or
-    `NEW_VERSION_FOUND` [V] (`cores/esp32/esp32-hal-misc.c`, `initArduino`, framework 4.0.0).
-  - The pinned libraries enable app rollback (`CONFIG_APP_ROLLBACK_ENABLE=y` in their `sdkconfig`). So when the running
-    app is `PENDING_VERIFY`, it marks the app valid in `otadata` (`esp_ota_mark_app_valid_cancel_rollback`) [V]. Whether
-    that state ever arises under Launcher's boot selection is [I]/[HW].
+- **What the admission declarations don't cover.** The claims describe application persistence only: the fixture's
+  own code and the libraries it links. The Arduino-ESP32 runtime, not the fixture, also writes flash outside the data
+  partition. Those writes are admitted only as listed one by one for the fixtures' runtime (Arduino-ESP32 4.0.0 on the
+  `launcher_v4` libraries `20261201-132518`, ESP-IDF v6.1.1) in cardlab's README,
+  [What the claims cover](../../tools/cardlab/README.md#fixed-slot-lifecycle-files-9): NVS initialisation at every boot
+  (R1), erasing the whole `nvs` partition when initialisation finds no free page or a newer format (R2), the rollback
+  mark-valid in `otadata` for a `PENDING_VERIFY` app, which Launcher's launch never sets up (R3), and a core dump on a
+  panic (R4). The fixtures trigger none of the subsystem writes listed there (no radio, Wi-Fi or Bluetooth), and mount
+  their data partition by its label. All [V] at source level; the device behaviour is [HW]. Every Arduino guest built
+  with these libraries shares these writes, and so does Launcher.
 
-  A hardware run should digest `nvs` and `otadata` before and after a guest boot, and account for any change. The
-  declarations' `false` for `nvs_state` and `raw_flash` holds for the fixture's own code and libraries only. Whether
-  admission may leave the runtime's writes out, as these declarations do, or such a guest must declare `raw_flash: true`
-  (and then no Arduino guest built with these libraries is admitted [I]) is an open decision.
+  The declarations' `basis` (a dated review record, unchanged) names R1-R3 as outside the claims; the list in cardlab's
+  README is the complete one. A hardware run digests `nvs`, `otadata` and `coredump` before and after a guest boot and
+  accounts for every change against R1-R4.
 - Host tests use an in-memory filesystem, not LittleFS.
