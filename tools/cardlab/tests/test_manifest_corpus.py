@@ -3,8 +3,9 @@
 The directory is a byte-identical copy of the Launcher fork's
 ``test/host/lifecycle/manifest-corpus``, where the device's own loader (``Library::loadManifest``
 and ``parseManifest``, strict from the fork's ``feat/managed-fixed-slots-strict-manifest`` on) must
-give the same verdicts. Both tests pin the digest of ``SHA256SUMS``, so a copy that drifts fails
-here or there. The corpus's README says what the verdicts mean and how to re-sync the copies.
+give the same verdicts. Each test pins the digest of its own copy's ``SHA256SUMS``, so a copy
+changed without its pin fails; the two copies agree when the pins are equal, which no test
+compares. The corpus's README says what the verdicts mean and how to re-sync the copies.
 Synthetic data only.
 """
 
@@ -21,8 +22,9 @@ from cardlab.lifecycle_cli import _NO_DECLARATION
 
 CORPUS = Path(__file__).parent / "vectors/manifest-corpus"
 # The digest of SHA256SUMS. The fork's test/host/lifecycle/test_lifecycle_manifest.inc pins the
-# same value (kManifestCorpusSums): change both together, never one.
-CORPUS_SUMS = "51ddd23826da731dee990baf072f108f6e52bd30a7fc87a84ad0f4c8ff5da80e"
+# same value (kManifestCorpusSums): change both together, never one. Synced from the fork's copy
+# at skwid138/Launcher 0d6440e7ffbac00329f0fa937a2757838e0e00c9.
+CORPUS_SUMS = "c8703e1f1646e408b399c244ff54b1cde5ae84cd7b82d8e4ad866a8a202868a8"
 OWN_FILES = {"README.md", "cases.tsv", ".gitattributes", "SHA256SUMS"}
 
 
