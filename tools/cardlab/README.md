@@ -464,7 +464,7 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   that is not UTF-8, a NUL in a string, JSON beyond RFC 8259 and trailing content. Fork builds up to `957f73a` accept
   those; the fork's strict manifest reader (branch `feat/managed-fixed-slots-strict-manifest`) refuses them too. The
   shared corpus [`tests/vectors/manifest-corpus/`](tests/vectors/manifest-corpus/), a byte-identical copy of the fork's
-  `test/host/lifecycle/manifest-corpus/`, pins the same verdict from both readers on 121 cases; its README says how to
+  `test/host/lifecycle/manifest-corpus/`, pins the same verdict from both readers on 128 cases; its README says how to
   re-sync the copies. Keep cardlab this strict: never loosen it to match a fork build. A manifest passes only with
   `--declaration`: a
   declaration that `pkg manifest` would accept for the manifest's app id and image SHA-256, declaring exactly the

@@ -22,7 +22,7 @@ from cardlab.lifecycle_cli import _NO_DECLARATION
 CORPUS = Path(__file__).parent / "vectors/manifest-corpus"
 # The digest of SHA256SUMS. The fork's test/host/lifecycle/test_lifecycle_manifest.inc pins the
 # same value (kManifestCorpusSums): change both together, never one.
-CORPUS_SUMS = "7c3c83ee4b9bc8c387679a06c19550d50c1da29a4652a309f8a1f752d7afb9eb"
+CORPUS_SUMS = "51ddd23826da731dee990baf072f108f6e52bd30a7fc87a84ad0f4c8ff5da80e"
 OWN_FILES = {"README.md", "cases.tsv", ".gitattributes", "SHA256SUMS"}
 
 
@@ -71,9 +71,9 @@ def test_every_case_file_is_in_the_table_once() -> None:
     assert set(files) == {p.name for p in CORPUS.iterdir()} - OWN_FILES
     verdicts = [verdict for _, _, verdict, _ in CASES]
     assert set(verdicts) == {"admit", "load", "refuse"}
-    assert len(CASES) >= 120
-    assert verdicts.count("refuse") >= 95
-    assert verdicts.count("admit") >= 14
+    assert len(CASES) >= 128
+    assert verdicts.count("refuse") >= 100
+    assert verdicts.count("admit") >= 16
 
 
 @pytest.mark.parametrize(("file", "app_dir", "verdict", "name"), CASES, ids=[c[0] for c in CASES])
