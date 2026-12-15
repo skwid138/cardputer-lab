@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import struct
+from collections import Counter
 from typing import Any
 
 # --- package manifests (lc_store.cpp) ---------------------------------------------------------
@@ -73,8 +74,8 @@ class DuplicateKey(ValueError):
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [key for key, _ in pairs]
-    if dupes := sorted({key for key in keys if keys.count(key) > 1}):
+    counts = Counter(key for key, _ in pairs)
+    if dupes := sorted(key for key, count in counts.items() if count > 1):
         raise DuplicateKey(f"duplicate keys {dupes}")
     return dict(pairs)
 
@@ -99,20 +100,20 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
     refuses them too, and ``tests/vectors/manifest-corpus`` pins the same verdict from both. Each
     would make what a reader sees differ from what the device reads, so keep the strictness:
     never loosen this to match a fork build."""
-    problems: list[str] = []
     encoded = _utf8(text)
     if encoded is None:
         return ["manifest: not UTF-8"]
-    if len(encoded) > MANIFEST_MAX_BYTES:
-        problems.append(f"manifest exceeds {MANIFEST_MAX_BYTES} bytes (the loader's buffer)")
+    if len(encoded) > MANIFEST_MAX_BYTES:  # the loader reads no further either
+        return [f"manifest exceeds {MANIFEST_MAX_BYTES} bytes (the loader's buffer)"]
     try:
         doc = strict_json(text)
     except DuplicateKey as error:
-        return [*problems, f"ambiguous: {error} (the fork would take the last of each)"]
+        return [f"ambiguous: {error} (the fork would take the last of each)"]
     except ValueError:
-        return [*problems, "not JSON"]
+        return ["not JSON"]
     if not isinstance(doc, dict):
-        return [*problems, "not a JSON object"]
+        return ["not a JSON object"]
+    problems: list[str] = []
     for name, keys, obj in (
         ("manifest", _MANIFEST_KEYS, doc),
         ("image", _IMAGE_KEYS, doc.get("image")),

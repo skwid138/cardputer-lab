@@ -939,3 +939,14 @@ def test_manifest_problems_reports_text_with_a_lone_surrogate() -> None:
     good = lifecycle.build_manifest("a1", "n", "1", "a1.bin", image_bytes(), "f1", ADMITTED)
     text = json.dumps(good, ensure_ascii=False).replace('"n"', '"n\udcff"')
     assert lifecycle.manifest_problems(text, "a1") == ["manifest: not UTF-8"]
+
+
+def test_manifest_problems_refuses_an_oversized_text_for_its_size_alone() -> None:
+    """Like the loader, which reads no more than its buffer holds: text over 1023 bytes is refused
+    for its size, unparsed, so nesting or keys beyond that bound cost nothing (Python's JSON
+    decoder would hit its recursion limit on the first, and the repeated-key check work on all)."""
+    size_only = ["manifest exceeds 1023 bytes (the loader's buffer)"]
+    assert lifecycle.manifest_problems("[" * 200_000 + "]" * 200_000) == size_only
+    many_keys = "{" + ",".join(f'"k{i}":0' for i in range(20_000)) + "}"
+    assert lifecycle.manifest_problems(many_keys) == size_only
+    assert lifecycle.manifest_problems('{"a":1,"a":2}' + " " * 1024) == size_only
