@@ -96,8 +96,9 @@ def register(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "check",
         "check a package manifest against its declaration, and optionally its image",
         "Refuses a MANIFEST the fork's loader refuses (unknown keys, field rules, the 1 KiB "
-        "buffer), and also some it accepts: repeated keys, text that is not UTF-8, a NUL in name "
-        "or version, JSON beyond RFC 8259 and trailing content. Checks that the guest is admitted "
+        "buffer), and also repeated keys, text that is not UTF-8, a NUL in a string, JSON beyond "
+        "RFC 8259 and trailing content, which fork builds before its strict manifest reader "
+        "(957f73a among them) accept. Checks that the guest is admitted "
         "and that its data requirements match the managed data slot. A manifest's claims rest on "
         "its declaration, so it passes only with --declaration: one that pkg manifest would accept "
         "for the manifest's app id and image SHA-256, and that declares exactly the manifest's "

@@ -3,10 +3,12 @@
 Mirrors the Launcher fork's formats at ``skwid138/Launcher`` 09a0674
 (``src/lifecycle/lc_store.cpp`` ``parseManifest`` and ``src/lifecycle/lc_record.cpp``
 ``RecordStore``; ``parseManifest``, its helpers and ``loadManifest`` are unchanged up to the
-core branch at 791c63e). Nothing here reads a device: the inputs are files. Anything this
-module does not recognise is refused rather than guessed at (fail closed). Admission flags are
-never assumed: a manifest is generated only from an explicit declaration
-(``declaration_problems``).
+core branch at 791c63e). The fork's ``feat/managed-fixed-slots-strict-manifest`` makes its
+``parseManifest`` refuse the ambiguous text this module refuses; the shared corpus in
+``tests/vectors/manifest-corpus`` pins the same verdict from both. Nothing here reads a device:
+the inputs are files. Anything this module does not recognise is refused rather than guessed at
+(fail closed). Admission flags are never assumed: a manifest is generated only from an explicit
+declaration (``declaration_problems``).
 """
 
 import hashlib
@@ -44,8 +46,8 @@ def _u32(value: object) -> bool:
 def _utf8(value: object) -> bytes | None:
     """``value``'s UTF-8 bytes; None unless it is a string of Unicode characters. A lone
     surrogate (from a ``\\udcff`` JSON escape, or an undecodable command-line byte) has no UTF-8
-    form, so no reader can tell what it says, although the fork accepts some (``"v\\udcff"`` as
-    a version)."""
+    form, so no reader can tell what it says, although fork builds before its strict manifest
+    reader (957f73a among them) accept some (``"v\\udcff"`` as a version)."""
     if not isinstance(value, str):
         return None
     try:
@@ -78,9 +80,10 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def strict_json(text: str) -> Any:
-    """``json.loads`` that refuses a repeated key in any object. The fork's ArduinoJson 7.4.3
-    (like Python) silently takes the last copy, so ``"nvs_state": true, "nvs_state": false``
-    reads as admitted: ambiguous to a reader, so refused here."""
+    """``json.loads`` that refuses a repeated key in any object. ArduinoJson 7.4.3 (like Python)
+    silently takes the last copy, so the fork before its strict manifest reader reads
+    ``"nvs_state": true, "nvs_state": false`` as admitted: ambiguous to a reader, so refused here
+    (and by the strict reader)."""
     return json.loads(text, object_pairs_hook=_unique_keys)
 
 
@@ -88,13 +91,14 @@ def manifest_problems(text: str, app_dir: str | None = None) -> list[str]:
     """Why ``text`` is not an acceptable manifest (empty: it is). ``app_dir`` is the package
     directory name.
 
-    It is meant to refuse everything the fork's ``loadManifest`` refuses (its ``parseManifest``
-    and the 1 KiB buffer it reads into; differential runs against the fork's own code found no
-    exception), and it refuses more, which the fork accepts: repeated keys (it takes the last),
-    text that is not UTF-8, a NUL in ``name`` or ``version`` (it reads up to the NUL), JSON
-    beyond RFC 8259 (single quotes, unquoted keys, ``+1``, ``01``, raw control characters) and
-    trailing content after the object. Each makes what a reader sees differ from what the fork
-    reads, so keep the strictness: never loosen this to match the fork."""
+    It refuses everything the fork's ``loadManifest`` refuses (its ``parseManifest`` and the
+    1 KiB buffer it reads into), and also repeated keys (ArduinoJson takes the last), text that
+    is not UTF-8, a NUL in a string (the fork reads up to it), JSON beyond RFC 8259 (single
+    quotes, unquoted keys, ``+1``, ``01``, raw control characters) and trailing content. Fork
+    builds before its strict manifest reader (957f73a among them) accept those; the strict reader
+    refuses them too, and ``tests/vectors/manifest-corpus`` pins the same verdict from both. Each
+    would make what a reader sees differ from what the device reads, so keep the strictness:
+    never loosen this to match a fork build."""
     problems: list[str] = []
     encoded = _utf8(text)
     if encoded is None:

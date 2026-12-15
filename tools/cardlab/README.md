@@ -428,21 +428,25 @@ uv run cardlab lcrec decode /path/to/lcrec-region.bin
   established for such a guest. Until that is decided, a hardware run digests `nvs` and `otadata` around every guest
   boot and accounts for any change.
 - **`pkg check`** applies the same rules to an existing manifest (unknown keys, the 1 KiB loader buffer, admission, the
-  data shape) and optionally its image. It is meant to be stricter than the fork, never looser: it refuses what the
-  fork's `loadManifest` refuses (no exception found in differential runs against the fork's own code), and also
-  repeated keys, text that is not UTF-8, a NUL in `name` or `version`, JSON beyond RFC 8259 and trailing content, which
-  the fork accepts. Keep it so: don't loosen it to match the fork. A manifest passes only with `--declaration`: a
+  data shape) and optionally its image. It refuses what the fork's `loadManifest` refuses, and also repeated keys, text
+  that is not UTF-8, a NUL in a string, JSON beyond RFC 8259 and trailing content. Fork builds up to `957f73a` accept
+  those; the fork's strict manifest reader (branch `feat/managed-fixed-slots-strict-manifest`) refuses them too. The
+  shared corpus [`tests/vectors/manifest-corpus/`](tests/vectors/manifest-corpus/), a byte-identical copy of the fork's
+  `test/host/lifecycle/manifest-corpus/`, pins the same verdict from both readers on 121 cases; its README says how to
+  re-sync the copies. Keep cardlab this strict: never loosen it to match a fork build. A manifest passes only with
+  `--declaration`: a
   declaration that `pkg manifest` would accept for the manifest's app id and image SHA-256, declaring exactly the
   manifest's claims (`declared: true` in the report, with the declaration's SHA-256 and `basis`). Without one it fails.
   Otherwise a hand-made manifest, or one edited after a rebuild (new digest, old claims), would pass as if generated: the
   fork's schema has no room to carry its declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. As in the fork, the
   app id must equal the package directory's name: by default the directory the manifest is in, or `--dir-name` (the
-  report's `dir_name`). It also refuses a repeated key. The fork's ArduinoJson 7.4.3 takes the last copy, so
-  `"nvs_state": true, "nvs_state": false` would be admitted there (checked with the fork's own `parseManifest`). The
-  manifest is ambiguous to a reader, so `pkg check` refuses it. So is a manifest that is not UTF-8 text: an invalid byte,
-  or an escaped lone surrogate such as `"\udcff"`. The fork accepts some of these (an invalid byte in `name`, `"v\udcff"`
-  as a `version`). A NUL in `name` or `version` is refused too: the fork reads those strings only up to it, so it would
-  show less than cardlab read. The size limit counts the file's bytes. In both commands' reports, `passed` is the verdict;
+  report's `dir_name`). It also refuses a repeated key. ArduinoJson 7.4.3 takes the last copy, so
+  `"nvs_state": true, "nvs_state": false` is admitted by fork builds before the strict reader (checked with the fork's
+  own `parseManifest`). The manifest is ambiguous to a reader, so `pkg check` refuses it. So is a manifest that is not
+  UTF-8 text: an invalid byte, or an escaped lone surrogate such as `"\udcff"`. Fork builds before the strict reader
+  accept some of these (an invalid byte in `name`, `"v\udcff"` as a `version`). A NUL in any string is refused too: the
+  fork reads strings only up to it, so it would show less than cardlab read. The size limit counts the file's bytes.
+  In both commands' reports, `passed` is the verdict;
   `claims_admitted` says only that the four claims are the values the managed slot admits, and can be true in a report
   that fails (another image, no declaration).
 - **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
