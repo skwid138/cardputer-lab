@@ -65,7 +65,7 @@ All [S] from source reads of SPIFFS `0dbb3f7` and ESP-IDF v4.4.7 `esp_spiffs.c`,
 
 - **Rename is not atomic.** It writes the new name's header, then deletes the old one. A cut in between leaves `<path>` and `<path>.tmp` as two names of one object, and removing or truncating either deletes the data both name.
 - **ENOENT is not proof of loss.** Garbage collection moves a live page and deletes the original before it rewrites the file's index. A cut in between reads as `SPIFFS_ERR_DELETED` (ENOENT through the VFS), with the data whole on flash; a later collection can relink it. GC runs inside saves once the partition reaches its steady state.
-- **A cut temp file is never a whole save of the log.** SPIFFS updates a file's size at the end of each write, and the stdio buffer is 4096 B, so a cut temp file lists 0 or a multiple of 4096 B. That is never a whole number of 188 B records below 192 KiB. So "whole and non-empty" separates a completed temp file from a cut one.
+- **A cut temp file is never a whole save of the log.** SPIFFS updates a file's size at the end of each write, and the stdio buffer is 4096 B, so a cut temp file lists 0 or a multiple of 4096 B. That is never a whole number of 188 B records below 192,512 B (188 KiB, the least common multiple), and the log is at most 18,048 B. So "whole and non-empty" separates a completed temp file from a cut one.
 - **A SPIFFS data page holds 251 B** (256 less a 5-byte header), so reads go 251 B at a time and one bad page drops one page [V `651d296` `src/store.cpp:53`].
 - **SPIFFS's own check is no way out.** `SPIFFS_check` on a two-names state removed both names.
 
@@ -199,9 +199,9 @@ New strings and symbols from each PR were found in the image [S]. **This is not 
    - Consider a `static_assert` tying #7's `OUT_LAST` (`944ae44` `src/msg_record.cpp:5`) to #5's `OUT_APP`, so a new direction value can't silently load as failed.
 4. **A fresh build with `--repo`** (`deployment_candidate: true` only when inputs and integration verify). Then: reproducibility from two build paths, the CI build and masked digest, the slot plan with the larger erase range, sizes, and a provenance record.
 5. **Independent review.** Firmware and persistence lenses, on one snapshot, as the project's review rules require for firmware and persistence changes.
-6. **Hardware, in order, each with its own approval.** #82 validated alone on its frozen candidate first; then the combined candidate on the development unit.
+6. **Hardware, in order, each with its own approval.** #82 validated alone on its frozen candidate first; then the combined candidate on a separate test device in a disposable test configuration, never the daily-use device.
    - Use the steps, failure indicators and recovery in PRs #8–#11 ("Not done here").
-   - Power-cut tests only on a disposable unit: MeshCore saves `/contacts3` in place, so a cut there risks the real contacts.
+   - Power-cut tests only in a disposable test configuration: MeshCore saves `/contacts3` in place, so a cut there risks the real contacts.
    - Separate approvals for deployment, the test session, RF transmission and accepted history eviction.
 7. **Rollback caveat [S; HW to confirm].** Before installing any build without #9 (for example the deployed one), check the 10 s health line after at least one completed save: it must end `unsaved 0` with none of ` only-in-tmp`, ` partial`, ` gone`, ` held`, and no `!` may show. Otherwise the older build reads the kept state the old way: it can replace the history and remove a temp file that is `/msgs`'s other name.
 
@@ -239,7 +239,7 @@ New strings and symbols from each PR were found in the image [S]. **This is not 
 
 - **Date:** 2026-12-15 (US Central).
 - **Public revisions read [V]:** fork `main`/v0.5.0 `a06ed3a`; PR heads #5 `948bf01`, #7 `944ae44`, #8 `a43f94e`, #9 `651d296`, #10 `2987761`, #11 `4141342` (heads, bases and draft state by `gh pr view`; ancestry by `git log`; code by `git show`); lab `origin/main` `2dfe4bd` (`research/meshcore-builds/README.md`, `mc-test-build.sh`, `docs/research/flash-endurance.md`).
-- **Upstream sources behind the [S] items** (read in prior sessions, not re-read here): MeshCore `81dbae5` (1.10.0); SPIFFS `0dbb3f7`; ESP-IDF v4.4.7 `esp_spiffs.c`; framework-arduinoespressif32 `3.20017.241212`.
+- **Upstream sources behind the [S] items** (read in prior sessions, not re-read here): MeshCore `81dbae5` (companion v1.18.0; its `library.json` says 1.10.0); SPIFFS `0dbb3f7`; ESP-IDF v4.4.7 `esp_spiffs.c`; framework-arduinoespressif32 `3.20017.241212`.
 - **Session evidence [S]:** private session records, 2026-12-13 to 2026-12-15. These cover implementation records, two independent reviews (logic; persistence and embedded), a coordinator's reproductions, and the semantic-composition record with its re-runs. Commit hashes cited there are public unless described as local here.
 - **Tooling of the recorded runs:** Apple clang 21.0.0, `-Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-sanitize-recover=all`; PlatformIO Core 6.2.0.post1 for the measurement builds; every run bounded.
 
