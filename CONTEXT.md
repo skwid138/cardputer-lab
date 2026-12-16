@@ -150,6 +150,12 @@ Placing one device's identity on another device. This is never done.
 **Identity check**:
 The proof that an identity survived a change: the node's public key is unchanged, direct messages are acknowledged in both directions with the peer node, and the private channel still works.
 
+### Process
+
+**Independent review**:
+A review by someone other than the author, working in a separate context (another agent session or a person), with one assigned lens, given the same snapshot as its peers and none of their findings, which covers only that snapshot: not later commits, an integration of several branches, or the device. The reviewer's model family is recorded, not prescribed: a reviewer of the author's own family still counts.
+_Avoid_: "reviewed" or "independently verified" without naming the snapshot and lens; calling a self-review, or a coordinator's re-run of the tests, an independent review
+
 ## Relationships
 
 - A **Flash image** belongs to exactly one **Cardputer**, proven by its **Device MAC**.
@@ -170,6 +176,8 @@ The proof that an identity survived a change: the node's public key is unchanged
 
 ## Flagged ambiguities
 
+- **"independent review"** was sometimes read as covering more than its snapshot: a branch's review as if it covered an integration candidate built from it, or a re-run of tests as if it were a review. Resolved: name the snapshot and lens (**Independent review**). An integration candidate needs its own check of the composition.
+- **"reviewed"** (clarified 2026-12-13) was used for any review, including the author's own. A 2026-12-11 status summary said every lane of that work had reached a reviewed state; catalog PR #88 had only a self-review, which its coordinator record states. Resolved: say "self-reviewed" or name the **Independent review**; earlier records stay as written.
 - **"Bruce's MeshCore"** referred to zbruceli MeshCore, which is unrelated to the **Bruce** firmware. Resolved: say **zbruceli MeshCore**.
 - **"backup"** was used for a **Flash image**, a **Config export**, and Launcher's `/bkp` partition copies. Resolved: always name which one.
 - **"companion"** meant two things: the MeshCore phone app/companion firmware (BLE link), and the charter's "infrastructure companion" (an offline homelab reference app). Resolved: say **MeshCore companion app**, or **infrastructure reference** for the lab app idea.
