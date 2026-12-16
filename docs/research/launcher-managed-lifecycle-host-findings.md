@@ -13,8 +13,9 @@ before any device test.
   **nothing is hardware-validated**. No candidate firmware for the managed layout exists. A passing host test is
   evidence about the code against its fakes, not about the device, the card or the flash.
 - **Builds on, does not repeat:** [Stage 0](lifecycle-stage0.md) (stock flows, the safeguard contract, architectures),
-  ADR-0004 "Managed fixed slots as the first lifecycle increment" (open lab PR #92, head `744ac9e`; after it merges,
-  [`../adr/0004-managed-fixed-slots-first-lifecycle-increment.md`](../adr/0004-managed-fixed-slots-first-lifecycle-increment.md)),
+  ADR-0004 "Managed fixed slots as the first lifecycle increment"
+  ([`../adr/0004-managed-fixed-slots-first-lifecycle-increment.md`](../adr/0004-managed-fixed-slots-first-lifecycle-increment.md);
+  merged with lab PR #92 as `785e68f` on 2026-12-16),
   [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md) and the
   [guest-environment findings](guest-environments.md). Issues [#9](https://github.com/skwid138/cardputer-lab/issues/9),
   [#77](https://github.com/skwid138/cardputer-lab/issues/77).
@@ -55,7 +56,7 @@ before any device test.
 | #15 | `3bb5573` | #14 | host runner self-deadline (`LC_DEADLINE_S`, default 600 s, exit 124) and first-failure status | draft [V `run.sh`] |
 | #16 | `cf4201f` | #14 | lifecycle safety fixes (§4, §5); eight commits, code final at `3324a82` | draft |
 | #17 | `0d6440e` | #15 | strict manifest scan, shared corpus (§6) | draft; contains `3bb5573` [V ancestry] |
-| (none) | tree `337c34ff4c6a…` | — | #16 merged with #17 | **local, unpublished integration snapshot; publication proposed** |
+| (none) | `df5ca93` (tree `337c34ff4c6a…`) | #16 + #17 | #16 merged with #17 | published 2026-12-15 as branch `integration/host-tested-lifecycle-2026-12-15`; host-tested composition, **not a hardware candidate** [V `ls-remote`] |
 
 `git merge-tree --write-tree cf4201f 0d6440e` gives tree `337c34ff4c6af124b51520136d6cd793b24d45a5` with no
 conflict [V]. #16 does not contain #15 [V]; #17 does. Lab side: draft #96 head `8f6defb` (cardlab corpus copy,
@@ -177,8 +178,8 @@ not reached for a guest Launcher launches; and a core dump on a panic.
   - D-M2: how to refuse an unlisted runtime mechanically. The options are review only (today), an image `idf_ver`
     comparison (necessary, not sufficient) or a declaration `runtime` key (a format change).
   - D-M3: when to re-issue the fixture declarations.
-- ADR-0004 at `744ac9e` still says "Admission scope is open". A wording amendment was proposed; whether it goes in
-  before or after #92 merges is the owner's choice.
+- ADR-0004 as merged (#92, `785e68f`) says "Runtime admission is unresolved": admission is review policy, and the
+  mechanical checks don't show that a claim is true. D-M1 to D-M3 above stay open under #96.
 
 ## 8. What was host-tested
 
@@ -191,7 +192,7 @@ run `test/host` [S].
 | `3bb5573` (#15) | 143/143 + 5/5 at the earlier head `87ebca7` | runner self-tests 38/38 under bash 5.3 and 3.2 (12/38 fail on the previous head `87ebca7`) |
 | `3324a82`/`cf4201f` (#16) | 166/166 + 5/5, each commit green on its own | red: 16 of 163 fail on the `957f73a` engine plus a declaration-only shim, 4 pass by design; mutants 19/20 killed (M07 equivalent: for `Keep`, "as chosen" is set by `writing()` and unchanged in `Enabling`), then 7/7 on the review fixes |
 | `0d6440e` (#17) | 148/148 + 5/5 | mutants 44: 33 killed by tests, 6 by ASan/UBSan, 5 equivalent, 0 survivors. Independent reviewer: 31/35 killed, 4 equivalent. Differential fuzzing against cardlab's `pkg check`: 720,000 cases (implementer) and 2,001,280 (reviewer) at final heads, 0 disagreements; the same harness finds 3,730 disagreements in 50,000 cases against the base parser |
-| tree `337c34ff` (#16 + #17, local) | 171/171 + 5/5 | composition only; no build |
+| `df5ca93` (#16 + #17; tree `337c34ff`) | 171/171 + 5/5 | composition only; no build |
 | lab `8f6defb` (#96) | cardlab 1301 passed, 5 skipped; CI 11/11 | corpus tests 258 |
 
 The `safety` test group covers [V `test/host/lifecycle/README.md`]: Free during stuck `Keep`, `Fresh` and `Restore`
@@ -284,18 +285,21 @@ safely without fault injection and stays host-only.
 
 ## Provenance
 
-- **Date:** 2026-12-15. Written from private session records of 2026-12-13 to 2026-12-15 (lifecycle safety follow-up,
-  host hardening and manifest lane, independent parser review, build provenance, decision packet). Those records stay
-  private and are not cited by path.
-- **Public revisions described:** `skwid138/Launcher` drafts #14 `957f73af0e35`, #15 `3bb557329c77`, #16 `cf4201fc5e6a`,
-  #17 `0d6440e7ffba` (ancestors #12 `791c63e9b22b`, #13 `41e8fae04cd2`, integration base `44431d79ae80`); lab draft #96
-  `8f6defb9d879`, ADR PR #92 `744ac9e61557`, lab `main` `2dfe4bd69c6e`. Commits cited in §4–§11 (`cddeb5a`, `db2eda4`,
-  `38f2596`, `dcbecd8`, `36d4d7e`, `3324a82`, `21f73dc`, `ebf708b`) are on those public branches.
+- **Date:** 2026-12-15 (publication status updated 2026-12-16). Written from private session records of 2026-12-13 to
+  2026-12-15 (lifecycle safety follow-up, host hardening and manifest lane, independent parser review, build
+  provenance, decision packet). Those records stay private and are not cited by path.
+- **Public revisions described:** `skwid138/Launcher` drafts #14 `957f73af0e35`, #15 `3bb557329c77`, #16
+  `cf4201fc5e6a`, #17 `0d6440e7ffba` (ancestors #12 `791c63e9b22b`, #13 `41e8fae04cd2`, integration base
+  `44431d79ae80`); lab draft #96 `8f6defb9d879`, ADR PR #92 `744ac9e61557` (merged 2026-12-16 as `785e68f` after a
+  wording amendment `947191c`), lab `main` `2dfe4bd69c6e`; the integration branch
+  `integration/host-tested-lifecycle-2026-12-15` `df5ca9372b70` (published 2026-12-15). Commits cited in §4–§11
+  (`cddeb5a`, `db2eda4`, `38f2596`, `dcbecd8`, `36d4d7e`, `3324a82`, `21f73dc`, `ebf708b`) are on those public
+  branches.
 - **Verified here (read-only):** the #16 diff (`957f73a..cf4201f`); the layout policy, sidecar keys, barrier and
   exclusive-create code at `cf4201f`; `lc_store.h`/`.cpp`, the corpus counts and the pin at `0d6440e`; the runner
   deadline at `3bb5573`; ancestry; the conflict-free merge tree; and the managed env's partition source at `957f73a`.
 - **Not re-run:** every test, mutant, fuzz and size figure (§8, §9) is [S]. The ESP-IDF and Arduino citations behind the
   admission list were not re-read.
-- **Limitations:** nothing is hardware-validated. Host fakes and models say nothing about real NOR cells, cards or reset
-  behaviour. The combined tree is a local snapshot; its test result is [S] and its size is an inference. No firmware
-  for the managed layout has been built from #16 or #17.
+- **Limitations:** nothing is hardware-validated. Host fakes and models say nothing about real NOR cells, cards or
+  reset behaviour. The combined tree is published as a host-tested branch, not a candidate; its test result is [S] and
+  its size is an inference. No firmware for the managed layout has been built from #16 or #17.
