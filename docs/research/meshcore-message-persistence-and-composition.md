@@ -147,7 +147,7 @@ Recorded order, on top of the deployed inputs #1 and #2: **#5 → #10 → #7 →
 
 ### 5.2 Semantic checks on the composed tree
 
-All [S]: a host integration harness that compiles the real `store.cpp`, `msg_record`, `file_swap`, `lazy_save`, `sent_msgs` and `reboot_save` over a fake SPIFFS/VFS, with `main.cpp`, `chat_client.cpp`, `ui.cpp` and the engine transcribed (lines cited), not executed. The harness is in a local, unpublished snapshot; publication proposed.
+All [S]: a host integration harness that compiles the real `store.cpp`, `msg_record`, `file_swap`, `lazy_save`, `sent_msgs` and `reboot_save` over a fake SPIFFS/VFS, with `main.cpp`, `chat_client.cpp`, `ui.cpp` and the engine transcribed (lines cited), not executed. The harness is published in `test/integration/` on the fork's test branch `integration/host-tested-messaging-2026-12-15` (head `7a478d9`, §5.5).
 
 - **Storage protections.** The deployed storage-protection sources and `platformio.ini` are blob-identical to the deployed tree `e34760b`. Every new write goes through `store.cpp`'s one SPIFFS mount. There is no new format, erase or unmount.
 - **Logging.** One accepted app attempt is logged exactly once through the nested links. A refused send logs nothing. A reboot frame saves once and logs nothing. The factory reset saves nothing through either link.
@@ -175,11 +175,11 @@ Lab tooling `mc-test-build.sh` @ `2dfe4bd`, unchanged:
   - Each conflicted file is pre-resolved by taking the accumulated side whole. That drops all of #9's `store.cpp` change, so the tracked resolution must restore it, plus the #7 × #9 `msgsLoad()`, the app-link nesting, #5's `run.sh` and #2's `README.md`/`main.cpp`.
   - A resolution limited to the conflict hunks would not reproduce the tree. The tool's final tree check catches that: the failure is loud, not silent.
   - The resolution patch is specific to that patch order.
-- A draft recipe and resolution patch for this shape exist in private records and are not in this repository; publication proposed. The tool's `--describe` expects the patch as `resolutions/<tree>.patch`.
+- A draft recipe and resolution patch for this shape exist in private records and are not in this repository. The published composition branch (§5.5) carries the resolved tree, not the recipe or the patch. The tool's `--describe` expects the patch as `resolutions/<tree>.patch`.
 
 ### 5.5 Measurement build of the final composition
 
-**Tree `9ab4dff9c68081868e40aafedd7e5b95b6207e22`.** A local, unpublished measurement snapshot of the six PR heads above plus #1, #2 and the recorded resolutions; publication proposed. Built in recipe mode without `--repo`, so `"deployment_candidate": false` [V tool lines 861-877; S build]. It uses `combined-opt-82`'s flags (`DATA_PARTITION="mcdata"`, `DATA_PARTITION_STRICT=1`, prefix maps, `-fno-exceptions`), epoch and pins.
+**Tree `9ab4dff9c68081868e40aafedd7e5b95b6207e22`.** A measurement snapshot of the six PR heads above plus #1, #2 and the recorded resolutions. Published 2026-12-15 as fork branch `integration/host-tested-messaging-2026-12-15`: the composition commit `d63a2c7` has this tree, and the head `7a478d9` adds the host integration harness on top [V `ls-remote`, GitHub API]. It is a measurement and integration-test branch. Built in recipe mode without `--repo`, so `"deployment_candidate": false` [V tool lines 861-877; S build]. It uses `combined-opt-82`'s flags (`DATA_PARTITION="mcdata"`, `DATA_PARTITION_STRICT=1`, prefix maps, `-fno-exceptions`), epoch and pins.
 
 Deployed and #82 rows from the public builds README [V]; composed row [S].
 
@@ -189,7 +189,7 @@ Deployed and #82 rows from the public builds README [V]; composed row [S].
 | `combined-opt-82` (frozen #82 candidate) | 1,419,360 B | 115,988 B | 87,968 B | 0x170000–0x2cafff |
 | Composed `9ab4dff9` (measurement only) | 1,424,736 B (+5,376 vs #82) | 116,172 B (+184) | 82,592 B | **0x170000–0x2cbfff** (81,920 B unerased) |
 
-New strings and symbols from each PR were found in the image [S]. **This is not a deployment candidate.** It was built from local merges, it was not reviewed as a candidate, and its exact digests are specific to one PlatformIO core path.
+New strings and symbols from each PR were found in the image [S]. **This is not a deployment candidate.** It was built from merges made for measurement (now public only as that test branch), it was not reviewed as a candidate, and its exact digests are specific to one PlatformIO core path.
 
 ## 6. What a real candidate would need
 
@@ -237,8 +237,9 @@ New strings and symbols from each PR were found in the image [S]. **This is not 
 
 ## Provenance
 
-- **Date:** 2026-12-15 (US Central).
+- **Date:** 2026-12-15 (US Central); publication status updated 2026-12-16.
 - **Public revisions read [V]:** fork `main`/v0.5.0 `a06ed3a`; PR heads #5 `948bf01`, #7 `944ae44`, #8 `a43f94e`, #9 `651d296`, #10 `2987761`, #11 `4141342` (heads, bases and draft state by `gh pr view`; ancestry by `git log`; code by `git show`); lab `origin/main` `2dfe4bd` (`research/meshcore-builds/README.md`, `mc-test-build.sh`, `docs/research/flash-endurance.md`).
+- **Published after this record was written [V `ls-remote`, GitHub API, 2026-12-15]:** fork branch `integration/host-tested-messaging-2026-12-15` at `7a478d9aa5a3`; its composition commit `d63a2c7ca378` has tree `9ab4dff9`.
 - **Upstream sources behind the [S] items** (read in prior sessions, not re-read here): MeshCore `81dbae5` (companion v1.18.0; its `library.json` says 1.10.0); SPIFFS `0dbb3f7`; ESP-IDF v4.4.7 `esp_spiffs.c`; framework-arduinoespressif32 `3.20017.241212`.
 - **Session evidence [S]:** private session records, 2026-12-13 to 2026-12-15. These cover implementation records, two independent reviews (logic; persistence and embedded), a coordinator's reproductions, and the semantic-composition record with its re-runs. Commit hashes cited there are public unless described as local here.
 - **Tooling of the recorded runs:** Apple clang 21.0.0, `-Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-sanitize-recover=all`; PlatformIO Core 6.2.0.post1 for the measurement builds; every run bounded.
@@ -247,6 +248,6 @@ New strings and symbols from each PR were found in the image [S]. **This is not 
 
 - Host only. The composed harness transcribes Arduino glue and the engine; the SPIFFS probe emulates NOR flash with an unvalidated model and synthetic GC layouts. The model sweeps allow at most one fault per save or boot (two sessions exhaustive, longer runs seeded).
 - The ACK numbers come from an adversarial generator; rates are not field rates.
-- The composed tree, its integration harness, the draft recipe and the resolution patch are local and unpublished; this record cites only the tree id.
+- The composed tree and its integration harness are published as a test branch (§5.5), not as a candidate; the draft recipe and the resolution patch stay in private records.
 - No independent review of the composition record itself.
 - Nothing here is hardware-validated, and nothing here claims durability against every power cut, complete ACK attribution, or upstream readiness.
