@@ -16,7 +16,7 @@ the lab's Launcher layouts and the managed fixed-slot design, at the versions th
   [guest environments](guest-environments.md#boot-facts-the-analysis-stands-on-v); guest hazards H1–H10 in the
   [firmware catalog](../ecosystem/firmware-compatibility.md#what-makes-a-guest-dangerous); the co-install layout in
   [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md); the managed design in ADR-0004
-  ([draft PR #92](https://github.com/skwid138/cardputer-lab/pull/92)); build pinning in
+  ([open PR #92](https://github.com/skwid138/cardputer-lab/pull/92)); build pinning in
   [reproducible builds and supply chain](reproducible-builds-and-supply-chain.md).
 - **Labels:** [V] verified on 2026-12-15 in the cited source at the tag or commit in [Provenance](#provenance);
   [S] a prior lab record or community source, not re-verified here; [I] inference; [HW] needs physical validation;
@@ -31,12 +31,15 @@ the lab's Launcher layouts and the managed fixed-slot design, at the versions th
    4.0.0]. ESP-IDF resolves the NULL SPIFFS label to the first SPIFFS-subtype data partition [V v6.1.1]. On both the
    co-install table and the managed table that is the resident's `mcdata`, not the guest's `spiffs` [S ADR-0003,
    ADR-0004].
-3. **An unlabelled mount cannot be admitted** under the managed design's `fs_only` claim, because where it lands is a
+3. **An unlabelled mount cannot be admitted** under the managed design's `fs_only` claim as worded in draft lab PR #96
+   and the fork's draft #17, because where it lands is a
    property of the table, it can reach another firmware's data (and format it on a failed mount), and nothing in an
    image's header or size shows it. Whether a guest names its label is established only by source review (§2.3).
 4. **Every Arduino-ESP32 firmware erases the whole first NVS partition** when `nvs_flash_init()` returns
    `ESP_ERR_NVS_NO_FREE_PAGES` or `ESP_ERR_NVS_NEW_VERSION_FOUND` [V 3.3.13, 4.0.0]. On a shared `nvs` that removes every
-   namespace, Launcher's included. It is a **shared-state risk with no decided policy**, not an accepted exception (§3).
+   namespace, Launcher's included. For the firmware catalog's compatibility classes, an owner rule (2026-12-03) says
+   this platform recovery path doesn't count against a guest. For managed-slot admission it is a **shared-state risk
+   with no decided policy**, not an accepted exception (§3).
 5. **A merged build image carries a partition table.** Written at 0x0 it replaces the bootloader and table and erases
    `nvs` and `otadata`; an image built for the managed environment still carries the stock four-entry table. Only the
    app-only `firmware.bin` applies to an existing layout (§4).
@@ -82,7 +85,8 @@ the lab's Launcher layouts and the managed fixed-slot design, at the versions th
   [V `20f41f0`]; the managed fork keeps it, `:1002` at `957f73a` [V]). The bootloader therefore never moves it to
   `PENDING_VERIFY`, and Arduino's start-up rollback check (below) is not reached for a guest Launcher launches [I from V].
 - Arduino's `initArduino()` marks a `PENDING_VERIFY` app valid (or invalid and reboots, if the weak `verifyOta()` hook
-  returns false) when built with `CONFIG_APP_ROLLBACK_ENABLE` (`cores/esp32/esp32-hal-misc.c:318-331` [V 4.0.0]).
+  returns false) when built with `CONFIG_APP_ROLLBACK_ENABLE` and unless the weak `verifyRollbackLater()` hook returns
+  true (`cores/esp32/esp32-hal-misc.c:318-331` [V 4.0.0]).
 - Erasing `otadata` is not a fail-closed gate: with no factory app the bootloader boots `ota_0` and initialises
   `otadata` itself [V `:404-421, 487-497`; S Stage 0 §1 item 2].
 
@@ -154,7 +158,10 @@ criterion, not a mechanical check.
   ([flash endurance](flash-endurance.md#nvs-fill-concentrates-wear)) [S].
 - The managed design never captures or restores NVS; NVS-held state is lost per switch by design (ADR-0004) [S].
 
-**Policy state.** A listing of this erase as an expected *runtime* write (outside a guest's claims, for one pinned
+**Policy state.** For the firmware catalog, the owner rule of 2026-12-03 applies: the framework's erase of a full or
+unreadable NVS is a platform recovery path that doesn't count against a guest, a platform risk the backups cover; a
+guest's own code that erases the shared NVS does count ([catalog](../ecosystem/firmware-compatibility.md)). For
+managed-slot admission, a listing of this erase as an expected *runtime* write (outside a guest's claims, for one pinned
 runtime) exists in the draft cardlab README. Whether admitted guests may cause it at all, and how an unlisted runtime
 would be refused mechanically (for example by comparing an image's `esp_app_desc_t.idf_ver` with listed runtimes), are
 **open owner decisions**. Today cardlab requires only a non-empty `basis` and the device reads only the claims [S].
@@ -227,7 +234,7 @@ accounting for every change, has not been run [HW].
 | Launcher | upstream 3.1.0 `20f41f0d315fefc6903cc4016ef72d571f5f475b`; lab fork `957f73af0e35e60d0d3b587c5787d4a78b205a99` (draft #14) |
 | esp32-lab | `d533db9f87df39cf012578d7142791ca0c1c495c`: `docs/update-partition-label-results.md` and `experiments/update-partition-label/patch/update-honour-partition-label.diff` (index line `b85c96613..4440f7bb7`) |
 | Upstream refs | fetched read-only on 2026-12-15 ~20:05 CST; PR and issue state read through the GitHub API the same evening |
-| Lab records | private session records of 2026-12-13/14 (admission contract, merged-image correction, managed table plan); public draft PRs #92 (`744ac9e`) and #96 (`8f6defb`) |
+| Lab records | private session records of 2026-12-13/14 (admission contract, merged-image correction, managed table plan); public open PR #92 (`744ac9e`) and draft PR #96 (`8f6defb`) |
 
 **Limitations.**
 - Source reading, not execution. The lab builds Arduino-ESP32 4.0.0 against third-party prebuilt ESP-IDF libraries

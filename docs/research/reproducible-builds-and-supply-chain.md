@@ -48,7 +48,7 @@ the work. MeshCore recipe builds have their own record: [`research/meshcore-buil
 | Arduino libraries (PlatformIO registry) | Adafruit BusIO 1.17.4, GFX 2.0.0, SH110X 2.1.15, TCA8418 1.0.2 | registry checksum; archives not downloadable outside PlatformIO | content equals the GitHub tag tarballs |
 | Web UI header `include/webFiles.h` | generated 2026-12-01 | **none** | sources equal the git blobs; output went through a web minifier (below) |
 | PlatformIO Core | 6.2.0 (PyPI, outer environment) | PyPI sha256; no PEP 740 attestation; tag `v6.2.0` unsigned [V] | installed files equal the wheel (289/289); the wheel's package equals the tag's source |
-| Outer environment | 22 PyPI distributions | PyPI sha256; PEP 740 for 11 of the 23 (PlatformIO included) | every member identical; every installed file owned by a matching RECORD |
+| Outer environment | 22 PyPI distributions | PyPI sha256; PEP 740 for 11 of 23 (the 22 plus PlatformIO, which has none) | every member identical; every installed file owned by a matching RECORD |
 | Python | CPython 3.13.18 (python-build-standalone 20261124) | `SHA256SUMS`, GitHub digest, Sigstore attestation, immutable release | 1678/1680 files identical; the other 2 are explained by uv's install-time patching (dylib ID, sysconfig prefix) |
 | uv | 0.13.10 (Homebrew bottle) | formula sha256 and Sigstore attestation | match; created both environments |
 | pioarduino platform | espressif32 61.04.00 | GitHub digest; mutable release; no attestation | 662/662 files identical |
