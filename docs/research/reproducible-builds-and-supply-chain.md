@@ -202,8 +202,8 @@ own deadline covers the second case only for suites that have one.
   covered by the core's content pin only.
 - **Sandbox scope:** reads are unrestricted, and writes outside the home directory (for example under `/private/tmp`)
   are allowed.
-- **One host:** macOS on Apple silicon. Full suites took about 13 minutes under a load of about 30 on 16 cores; a timing
-  flake could only produce a spurious mutant kill, and each kill's failing assertion was matched to its mutant [S].
+- **One host:** macOS on Apple silicon. The full suites ran on a heavily loaded host; a timing flake could only produce
+  a spurious mutant kill, and each kill's failing assertion was matched to its mutant [S].
 - **Unresolved:** the cause of one bash job-control warning (`setpgid … Operation not permitted`) in one superseded
   build's stderr [?]; the build now records whether its child owns its process group.
 
