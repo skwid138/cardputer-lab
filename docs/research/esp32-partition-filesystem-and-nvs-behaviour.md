@@ -15,8 +15,9 @@ the lab's Launcher layouts and the managed fixed-slot design, at the versions th
 - **Related:** stock flows and boot facts in [Stage 0](lifecycle-stage0.md) §2 and
   [guest environments](guest-environments.md#boot-facts-the-analysis-stands-on-v); guest hazards H1–H10 in the
   [firmware catalog](../ecosystem/firmware-compatibility.md#what-makes-a-guest-dangerous); the co-install layout in
-  [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md); the managed design in ADR-0004
-  ([open PR #92](https://github.com/skwid138/cardputer-lab/pull/92)); build pinning in
+  [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md); the managed design in
+  [ADR-0004](../adr/0004-managed-fixed-slots-first-lifecycle-increment.md) (merged with PR #92 on 2026-12-16); build
+  pinning in
   [reproducible builds and supply chain](reproducible-builds-and-supply-chain.md).
 - **Labels:** [V] verified on 2026-12-15 in the cited source at the tag or commit in [Provenance](#provenance);
   [S] a prior lab record or community source, not re-verified here; [I] inference; [HW] needs physical validation;
@@ -234,7 +235,7 @@ accounting for every change, has not been run [HW].
 | Launcher | upstream 3.1.0 `20f41f0d315fefc6903cc4016ef72d571f5f475b`; lab fork `957f73af0e35e60d0d3b587c5787d4a78b205a99` (draft #14) |
 | esp32-lab | `d533db9f87df39cf012578d7142791ca0c1c495c`: `docs/update-partition-label-results.md` and `experiments/update-partition-label/patch/update-honour-partition-label.diff` (index line `b85c96613..4440f7bb7`) |
 | Upstream refs | fetched read-only on 2026-12-15 ~20:05 CST; PR and issue state read through the GitHub API the same evening |
-| Lab records | private session records of 2026-12-13/14 (admission contract, merged-image correction, managed table plan); public open PR #92 (`744ac9e`) and draft PR #96 (`8f6defb`) |
+| Lab records | private session records of 2026-12-13/14 (admission contract, merged-image correction, managed table plan); public PR #92 (read at `744ac9e` while open; merged 2026-12-16 as `785e68f` with a wording amendment) and draft PR #96 (`8f6defb`) |
 
 **Limitations.**
 - Source reading, not execution. The lab builds Arduino-ESP32 4.0.0 against third-party prebuilt ESP-IDF libraries
