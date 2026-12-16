@@ -18,7 +18,8 @@ before any device test.
   [ADR-0003](../adr/0003-launcher-resident-meshcore-co-install.md) and the
   [guest-environment findings](guest-environments.md). Issues [#9](https://github.com/skwid138/cardputer-lab/issues/9),
   [#77](https://github.com/skwid138/cardputer-lab/issues/77).
-- **Labels:** [V] verified here against public source at the cited commit (read-only `git show`); [S] from the lab's
+- **Labels:** [V] verified here against public source at the cited commit (`git show`, `git log` and `gh` reads;
+  the #16 + #17 merge tree with `git merge-tree`, reproducible from the two public heads); [S] from the lab's
   private session records of 2026-12-13/15, not re-run here; [I] inference; [HW] needs the device; [?] unresolved.
 - **Finding IDs** (C1-…, C2-…, M-…, D-M…) are the labels used in private review records; they are kept so later public
   notes can refer to the same items. Their full records are private.
@@ -37,9 +38,9 @@ before any device test.
 4. **The manifest loader is now as strict as the host checker** [V `0d6440e`; results S]. A raw-text scan runs before
    ArduinoJson. A 128-case corpus is shared byte-for-byte with cardlab. Two million differential cases at the final
    heads showed no verdict or field disagreement.
-5. **The r3c managed build is not a hardware candidate** [V source; S artefact]. Its merged image carries the stock
-   four-entry table, and a full-flash write erases `nvs` and `otadata`. Only an app-only `firmware.bin` at 0x10000 would
-   apply to a managed unit, and it predates items 1–4.
+5. **The r3c managed build (the lab's third provenance build round, 2026-12-13) is not a hardware candidate**
+   [V source; S artefact]. Its merged image carries the stock four-entry table, and a full-flash write erases `nvs`
+   and `otadata`. Only an app-only `firmware.bin` at 0x10000 would apply to a managed unit, and it predates items 1–4.
 6. **Admission stays partly unresolved.** "Only listed runtime writes are admitted" is review policy, not a check. The
    runtime's whole-`nvs` erase on `NO_FREE_PAGES`/`NEW_VERSION_FOUND` is an open shared-state risk, not an accepted
    exception.
@@ -157,17 +158,18 @@ compares the two copies' pins; the corpus README says to compare them by hand [V
 
 The four manifest claims (`fs_only`, `nvs_state`, `raw_flash`, `self_update`) describe *application persistence*: the
 state the guest's own code and its linked libraries keep [V `lc_store.h` comment]. The platform runtime's own writes
-are outside the claims. For Arduino-ESP32 4.0.0 on ESP-IDF v6.1.1 (`051e4c4e`) the private proposal lists four,
-with source citations [S]: NVS initialisation at every boot; a **whole-`nvs` erase** when initialisation finds no free
-page or a newer format; the rollback mark-valid in `otadata`, not reached for a guest Launcher launches; and a core
-dump on a panic.
+are outside the claims. For Arduino-ESP32 4.0.0 on ESP-IDF v6.1.1 (`051e4c4e`), draft lab PR #96's cardlab README
+lists four, with source citations [V `8f6defb` `tools/cardlab/README.md`]: NVS initialisation at every boot; a
+**whole-`nvs` erase** when initialisation finds no free page or a newer format; the rollback mark-valid in `otadata`,
+not reached for a guest Launcher launches; and a core dump on a panic.
 
 - **Policy, not a check** [V `lc_store.h`; S cardlab]: "admitted only as listed, for a pinned runtime, nothing unknown"
   is enforced by reviewing each declaration. cardlab checks only that a declaration states a non-empty basis. A lab
   test pins that it does not judge the basis. The device reads only the four claims.
 - **Mount labels (C2-F3)** [S]: `SPIFFS.begin()` with no label takes the first SPIFFS partition, which on the managed
   table is the resident's `mcdata`. `LittleFS.begin()` defaults to `spiffs`. `fs_only: true` therefore requires every
-  mount to name the declared label. This is written into the claim's definition; nothing in Launcher checks it.
+  mount to resolve to the declared partition by its label: naming it, or using a default that equals it. This is
+  written into the claim's definition (draft wording); nothing in Launcher checks it.
 - **Open owner decisions:**
   - D-M1: whether the whole-`nvs` erase is acceptable for admitted guests. It erases every namespace, including
     Launcher's registry and bond ownership and the resident's NVS-held state. Recorded here as an **unresolved
@@ -217,7 +219,7 @@ mutant of the store's name match survives (it only adds false "present" answers,
 
 | Residual | Effect | State |
 |---|---|---|
-| False-positive `TargetMayHaveRun` | A target that never ran, whose data changed by other means after a cut in its own disable, stops instead of being rewritten. A later Free keeps those bytes as the target's, and the next switch captures them as its newest copy (older copies remain) | liveness and labelling, not loss [I]; accepted |
+| False-positive `TargetMayHaveRun` | A target that never ran, whose data changed by other means after a cut in its own disable, stops instead of being rewritten. A later Free keeps those bytes as the target's, and the next switch captures them as its newest copy (older copies remain) | liveness and labelling, not loss [I]; a residual recorded by the review, not an owner decision (§12) |
 | C1-N1 | the latest mark is set before the barrier | not addressed [S] |
 | C1-N2 | a transient classify failure disables a good image in abort or writing | liveness; not addressed [S] |
 | C1-N5 | a stock NVS restore brings back another app's bonds | not addressed [S] |
@@ -226,7 +228,7 @@ mutant of the store's name match survives (it only adds false "present" answers,
 | Free refused, slot not the owner's | no device-side exit; bytes kept for recovery on a computer (`957f73a` freed them instead) | owner decision if a lossy exit is wanted [S] |
 | Base-era pending records | a pending switch written by `957f73a` code may already have stepped back to `Writing` after its target ran; the new code can't tell | matters only if one survives a firmware update; the proof of concept was never deployed [I] |
 | Outside writes during a pending switch | another app's bootable image written into the slot during `Enabling` (the #77 class) is disabled, but its data is attributed to the target | can't be told apart afterwards [I] |
-| Whole-`nvs` runtime erase | every Arduino guest, Launcher included, can erase the whole shared `nvs` | unresolved (D-M1) |
+| Whole-`nvs` runtime erase | every Arduino guest, Launcher included, can erase the whole shared `nvs` | for the firmware catalog, the owner rule of 2026-12-03 is that this platform recovery path doesn't count against a guest ([catalog](../ecosystem/firmware-compatibility.md)); for managed-slot admission it is unresolved (D-M1) |
 | Runtime admission | an unlisted runtime passes the mechanical checks | review policy only (D-M2) |
 | M-N4 | a manifest over 1023 bytes reports `PackageMissing` (right verdict, misleading status) | pre-existing; deferred, needs a `Status` choice |
 | M-N7 | cardlab: an oversized declaration ends in `RecursionError`, failing closed | pre-existing; deferred |
@@ -254,8 +256,9 @@ env [V `957f73a` `boards/m5stack-cardputer/platformio.ini`]. That table has four
 `coredump`. Written at 0x0 it erases `nvs` and `otadata`, and leaves no `lcrec`, so Launcher would run as `Unmanaged`.
 Its lifecycle code also predates #16 and #17. A device test needs, in order, each step separately owner-approved:
 
-1. Owner decisions: the semantics in §4 and §11 (rows 1, 2, 4 and the prune row); a full-card hint; a record identity
-   for prune; D-M1 to D-M3.
+1. Owner decisions: the semantics in §4 and §11 (rows 1, 2 and 4, and the false-positive stop in §10); for prune, whose
+   interim disabling is owner-accepted, whether the menu item stays shown and whether records and sidecars get an
+   identity so it can return; a full-card hint; D-M1 to D-M3.
 2. Owner merges: #14, then #16 and #15 → #17. Record the merge commit and tree, and compare it with `337c34ff…`.
 3. A fresh provenance build of the integrated tree from the verified, pinned toolchain. It must compile `lc_menu.cpp`,
    pass the host suites and measure headroom again.
@@ -263,8 +266,8 @@ Its lifecycle code also predates #16 and #17. A device test needs, in order, eac
    image.
 5. A **separately built and reviewed nine-entry table artefact**, checked against the `lc_layout.cpp` policy (§3).
    Generating, reviewing and writing it are three separate approved stages. None exists yet.
-6. **The development-unit recovery plan, in place before any write.** Every write runs its preflight gate. The daily
-   unit is not a target.
+6. **A recovery plan for the test device, in place before any write**, in a disposable test configuration. Every
+   write runs its preflight gate. The daily-use device is not a target.
 7. Carry every §10 residual into the candidate statement.
 
 **Hardware questions still open** [HW]:
