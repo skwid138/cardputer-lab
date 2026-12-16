@@ -44,10 +44,16 @@ plus one managed guest**:
    needs evidence first.
 6. **Refuse, don't adapt, the stock flows** that would bypass the record on a managed device (installs, delete, table
    edits, stock backup/restore of protected ranges). Devices without `lcrec` keep stock behaviour.
-7. **Admission:** guests whose persistent state is in their data partition, that fit the slot, and that don't write raw
-   flash, self-update or keep state in NVS. Those properties come from an explicit admission declaration for each image;
-   an image's size and header can't establish them. NVS is never captured or restored; Launcher's NimBLE bond stash,
-   keyed by slot label, is dropped for the slot unless it belongs to the incoming app.
+7. **Admission:** guests that fit the slot and whose **application persistence** (state the guest's own code, and the
+   libraries it links, keep) is only in their data partition, with no state in NVS, no raw flash writes outside that
+   partition and no self-update. Those claims come from an explicit admission declaration for each image; an image's
+   size and header can't establish them. Admitting a guest is **review policy**: the owner's review of each declaration
+   decides whether its claims hold. The **mechanical checks** are narrower and are not admission: the manifest parser,
+   the digest match and the slot fit show that a declaration exists, is well formed and belongs to that image; cardlab's
+   declaration check requires a non-empty basis but doesn't judge what it says; and the device reads only the claims.
+   None of them shows that a claim is true. The platform runtime's own writes are outside the claims; see "Runtime
+   admission is unresolved" below. NVS is never captured or restored; Launcher's NimBLE bond stash, keyed by slot label,
+   is dropped for the slot unless it belongs to the incoming app.
 8. **Fork-only build env** `m5stack-cardputer-managed` (the stock Cardputer env plus `LAUNCHER_LIFECYCLE`); the stock
    env compiles none of it. On a table without `lcrec` the managed build behaves as stock.
 
@@ -63,9 +69,11 @@ plus one managed guest**:
   reason as a power-on (0x01, `ESP_RST_POWERON`; ESP-IDF v6.1.1 `components/soc/esp32s3/include/soc/reset_reasons.h`),
   and no reset reason shows that USB was unplugged or that the card lost power. That part rests on the owner following
   the prompt.
-- **Admission scope is open.** The Arduino runtime itself initialises NVS at every boot (erasing it on some errors) and
-  marks a pending app valid in otadata. Whether admission covers those runtime writes, and how a declaration says so,
-  is an owner decision tracked in cardputer-lab #96.
+- **Runtime admission is unresolved.** The Arduino runtime itself initialises NVS at every boot (erasing the whole
+  partition on some errors, which every app on the device shares) and marks a pending app valid in otadata. Whether a
+  guest can be admitted with those runtime writes, how a declaration names its runtime, and whether an unlisted runtime
+  is refused by review alone or by a mechanical check are owner decisions tracked in cardputer-lab #96. This ADR
+  doesn't decide them, and the whole-NVS erase is not treated as a harmless exception in the meantime.
 - **Guest capacity and shape** are fixed: an app up to 0x3E0000 and a 0x70000 `spiffs` data partition. Anything else needs
   an owner-approved layout change.
 - **Lost per switch:** NVS-held state (phone pairings), volatile state, and anything a guest hadn't flushed.
@@ -78,7 +86,10 @@ plus one managed guest**:
   tooling's defects were investigated; no firmware result was found to change). They are restated if an accepted rebuild
   differs. They replace +34,176 B measured at `a9b08a9`, before #14's last fixes, and the 2026-12-11 figure (+28,672 B),
   measured before the generation and barrier changes. Little headroom is left: further managed features need size work
-  or a layout change.
+  or a layout change. These figures are **historical**: they describe the #14 tree only. They are not evidence about
+  the managed candidate that replaces it (#14 plus the fork's lifecycle-safety, runner-deadline and strict-manifest
+  drafts, `skwid138/Launcher#16`, `#15` and `#17`), which has no accepted provenance build yet; its size and digests
+  come from that build.
 - **Alternatives kept as future research:** dynamic slots (a brick window per replace), R-data (MeshCore's app rotates,
   more guest capacity, a risky first migration), D (everything on SD, identity offload), protocol P (automatic resume),
   and an automatic durability barrier.
