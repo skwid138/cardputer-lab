@@ -378,3 +378,118 @@ ls -l tests/fixtures/*.spiffs.bin
 ```
 
 The script refuses to run unless the downloaded file's SHA-256 matches the pinned value.
+
+## Fixed-slot lifecycle files ([#9](https://github.com/skwid138/cardputer-lab/issues/9))
+
+Read-only helpers for the Launcher fork's managed fixed-slot lifecycle (`skwid138/Launcher` `09a0674`; `parseManifest`,
+its helpers and `loadManifest` are unchanged up to the core branch at `791c63e`). Mirrors of the fork's formats, not the
+fork's code; synthetic or sanitised files only.
+
+```sh
+uv run cardlab pkg manifest /path/to/firmware.bin --app-id fixture-a --version 0.1.0 --format fixture-lfs-1 --declaration /path/to/declaration.json --output /path/to/new/manifest.json
+uv run cardlab pkg check /path/to/manifest.json --declaration /path/to/declaration.json --image /path/to/firmware.bin --dir-name fixture-a
+uv run cardlab lcrec decode /path/to/lcrec-region.bin
+```
+
+- **`pkg manifest`** builds the package manifest for a guest in the managed data partition's shape (`spiffs`, LittleFS,
+  `0x70000`): size and SHA-256 from the image, admission flags from a **required admission declaration**. A binary's
+  size and header can't show where it keeps state, or whether it writes flash outside its data partition, uses NVS or
+  updates itself, so the tool never assumes those claims: without `--declaration` it is a usage error (exit 2), and a
+  declaration that is incomplete, ambiguous or made for another app or image generates nothing (exit 1). Only an
+  admitted guest gets a manifest (`fs_only` true; `nvs_state`, `raw_flash`, `self_update` false). It also refuses an image
+  that is not an ESP32-S3 image or does not fit the `0x3E0000` app slot, any field `parseManifest` would refuse, and a
+  `--name` or `--version` that is not UTF-8 text.
+  The same inputs always give the same bytes; the report carries the declaration's SHA-256 and `basis`. `--output`
+  writes a new file and never overwrites.
+
+  The declaration is a JSON object with exactly these keys, none repeated, unknown keys refused:
+
+  ```json
+  {
+    "schema": 1,
+    "app_id": "fixture-a",
+    "image_sha256": "<the image's SHA-256, 64 lowercase hex digits>",
+    "admission": {"fs_only": true, "nvs_state": false, "raw_flash": false, "self_update": false},
+    "basis": "what the claims rest on: a source review at a revision, a desk check of a release, ..."
+  }
+  ```
+
+  Each claim must be a JSON boolean. Bind a declaration to one image: a rebuild with another digest needs a new
+  declaration, made by someone who checked that the claims still hold. The fixtures' own declarations are in
+  [`fixtures/synthetic-guests/declarations/`](../../fixtures/synthetic-guests/declarations/).
+
+  **What a declaration establishes.** cardlab checks a declaration's form and its binding to one app id and one image,
+  never whether its claims are true: a claim covers what its `basis` says it covers.
+
+  **What the claims cover.** The four claims describe **application persistence** only: the state the guest's own code,
+  and the libraries it links, keep and write. `fs_only: true`: all of it is in the declared data partition, and every
+  filesystem mount resolves to that partition by its label. `nvs_state: false`: none of it is in NVS. `raw_flash: false`:
+  that code writes or erases no flash outside the data partition. `self_update: false`: it never changes an app image or
+  the boot selection. A library's own writes (an NVS hint, a calibration save) count as the guest's.
+
+  The **platform runtime's own writes** are outside the claims. The policy: they are admitted only one by one, as listed
+  here for a pinned runtime, and only for a guest built on that runtime, which its declaration's `basis` names. There is
+  no general exemption for NVS erasure or raw flash: a runtime write not listed here, a runtime not listed here, or
+  anything unknown is not admitted. **Nothing checks this policy yet.** It binds whoever writes and reviews a
+  declaration: cardlab checks only that `basis` is non-empty text, so `pkg check` passes a declaration whose basis names
+  no listed runtime, and the device reads only the four claims. A mechanical check (for example, comparing the image's
+  ESP-IDF version with the listed runtimes) is not decided yet.
+  Listed so far, one runtime: Arduino-ESP32 4.0.0 on the Launcher `launcher_v4` libraries `20261201-132518` (ESP-IDF
+  v6.1.1, `051e4c4eb2`), ESP32-S3. Line numbers are in the Arduino core's `cores/esp32/esp32-hal-misc.c`, the libraries'
+  `esp32s3/sdkconfig` and ESP-IDF at that commit; all [V] at source level, none hardware-validated yet:
+
+  - **R1, NVS initialisation, every boot** (`initArduino` calls `nvs_flash_init`, `esp32-hal-misc.c:335`). Writes in
+    `nvs` only: a first page on an empty partition, and repairs after a power cut (finishing a page move, dropping a
+    duplicate item or orphaned blob data) (`nvs_pagemanager.cpp:48-49, 60-125`, `nvs_storage.cpp:236, 239`).
+  - **R2, erasing the whole `nvs` partition**, then initialising again, when initialisation returns
+    `ESP_ERR_NVS_NO_FREE_PAGES` (no free page left, `nvs_pagemanager.cpp:130-133`) or `ESP_ERR_NVS_NEW_VERSION_FOUND` (a
+    page in a newer format than `0xfe`, `nvs_page.cpp:72-73`) (`esp32-hal-misc.c:336-350`). That loses every NVS
+    namespace on the device: Launcher's app registry and managed bond ownership, and the resident's NVS-held state.
+    Launcher and other Arduino firmware run the same initialisation.
+  - **R3, otadata mark-valid** (`esp_ota_mark_app_valid_cancel_rollback`; mark invalid and reboot if `verifyOta()`
+    fails) when the running app is `PENDING_VERIFY` (`esp32-hal-misc.c:318-331`; `CONFIG_APP_ROLLBACK_ENABLE=y`). Not
+    reached for a guest Launcher launches: Launcher writes the guest's otadata entry as `ESP_OTA_IMG_UNDEFINED` (fork
+    `src/partition_table_model.cpp`, `launcherBootAppByLabel`).
+  - **R4, a core dump on a panic**, to the `coredump` partition only (`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y`;
+    `core_dump_flash.c:54-56`).
+
+  Writes the runtime makes only when the guest's code starts a subsystem are the guest's own, so they are claims, not
+  runtime writes: PHY calibration data in NVS when it starts the radio (`CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=y`,
+  `phy_init.c:948-968`), Wi-Fi settings in NVS when it starts Wi-Fi (`CONFIG_ESP_WIFI_NVS_ENABLED=y`). Bluetooth is not
+  compiled into these libraries. **Partition choice** is part of `fs_only`: `SPIFFS.begin()` with no label mounts the
+  first SPIFFS-subtype data partition (`SPIFFS.h:25`, IDF `esp_spiffs.c:157-160`), which on the managed table is the
+  resident's `mcdata`, not the guest's `spiffs`; `LittleFS.begin()` defaults to the label `spiffs` (`LittleFS.h:29`).
+  A guest whose mount doesn't resolve to its declared label doesn't satisfy `fs_only`.
+
+  A hardware run digests `nvs`, `otadata` and `coredump` around every guest boot and accounts for each change against
+  R1-R4. See also the [fixtures' Limitations](../../fixtures/synthetic-guests/README.md#limitations).
+- **`pkg check`** applies the same rules to an existing manifest (unknown keys, the 1 KiB loader buffer, admission, the
+  data shape) and optionally its image. It refuses what the fork's `loadManifest` refuses, and also repeated keys, text
+  that is not UTF-8, a NUL in a string, JSON beyond RFC 8259 and trailing content. Fork builds up to `957f73a` accept
+  those; the fork's strict manifest reader (branch `feat/managed-fixed-slots-strict-manifest`) refuses them too. The
+  shared corpus [`tests/vectors/manifest-corpus/`](tests/vectors/manifest-corpus/), a byte-identical copy of the fork's
+  `test/host/lifecycle/manifest-corpus/`, pins the same verdict from both readers on 128 cases; its README says how to
+  re-sync the copies. Keep cardlab this strict: never loosen it to match a fork build. A manifest passes only with
+  `--declaration`: a
+  declaration that `pkg manifest` would accept for the manifest's app id and image SHA-256, declaring exactly the
+  manifest's claims (`declared: true` in the report, with the declaration's SHA-256 and `basis`). Without one it fails.
+  Otherwise a hand-made manifest, or one edited after a rebuild (new digest, old claims), would pass as if generated: the
+  fork's schema has no room to carry its declaration. With `--image`, the image, the manifest and the declaration are tied by one digest. As in the fork, the
+  app id must equal the package directory's name: by default the directory the manifest is in, or `--dir-name` (the
+  report's `dir_name`). It also refuses a repeated key. ArduinoJson 7.4.3 takes the last copy, so
+  `"nvs_state": true, "nvs_state": false` is admitted by fork builds before the strict reader (checked with the fork's
+  own `parseManifest`). The manifest is ambiguous to a reader, so `pkg check` refuses it. So is a manifest that is not
+  UTF-8 text: an invalid byte, or an escaped lone surrogate such as `"\udcff"`. Fork builds before the strict reader
+  accept some of these (an invalid byte in `name`, `"v\udcff"` as a `version`). A NUL in any string is refused too: the
+  fork reads strings only up to it, so it would show less than cardlab read. The size limit counts the file's bytes.
+  In both commands' reports, `passed` is the verdict;
+  `claims_admitted` says only that the four claims are the values the managed slot admits, and can be true in a report
+  that fails (another image, no declaration).
+- **`lcrec decode`** reads a dump of the record region (at least eight 4 KiB sectors) and classifies it as
+  `RecordStore::load` does: `ok`, `blank`, `corrupt`, `ambiguous` or `foreign`, with each ring sector's state, the record
+  in force (operation, owner, marks) and each app's latest generation. **Fails closed**: an unknown version, a bad
+  length or hash, a bad field or trailing bytes make a copy invalid; only `ok` and `blank` exit 0. Note the fork's own
+  reading that a single bad sector 0 is a cut first write and reads `blank`. Vectors in `tests/vectors/lcrec/` come from
+  the fork's own encoder (`gen_vectors.cpp`, fork `09a0674`, `RecordStore` on its `FakeFlash`) and carry the fork's
+  `load()` verdict, which the decoder must reproduce. The layout fingerprint equals the one pinned in the fork's
+  `test_lifecycle.cpp`. `--require ok` makes a procedure strict: exit 1 unless the region is `ok` with no operation pending and no slot or data in flux (`pending_operation` in the report), so a blank or wiped region fails. Never point it at a real device read.

@@ -17,7 +17,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cardlab import image, library_cli, reclaim, slot, spiffsgen, transplant, unallocated
+from cardlab import (
+    image,
+    library_cli,
+    lifecycle_cli,
+    reclaim,
+    slot,
+    spiffsgen,
+    transplant,
+    unallocated,
+)
 from cardlab.partitions import PartitionTableError
 
 EXIT_OK, EXIT_CHECK_FAILED, EXIT_USAGE = 0, 1, 2
@@ -356,6 +365,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     show.add_argument("file", type=Path)
     library_cli.register(groups)
+    lifecycle_cli.register(groups)
 
     # Single app-slot writes (#48): fgate's host-side checks. Read-only; files only.
     slot_group = groups.add_parser("slot", help="check one application-slot write")
@@ -663,6 +673,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.group in library_cli.GROUPS:
         return library_cli.run(args)
+    if args.group in lifecycle_cli.GROUPS:
+        return lifecycle_cli.run(args)
     try:
         report = _dispatch(args)
     except _UsageError as error:

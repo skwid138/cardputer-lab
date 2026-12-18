@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "app_id": "fixture-b",
+  "image_sha256": "9f1e3763c6693371430fad3f83f68585d19b5e54a1fc909fce5c8ba3aa26047d",
+  "admission": {
+    "fs_only": true,
+    "nvs_state": false,
+    "raw_flash": false,
+    "self_update": false
+  },
+  "basis": "Source review, 2026-12-13, of fixtures/synthetic-guests at c7362e6 and the libraries it pins (M5Cardputer 1.1.1, M5Unified 0.3.1, M5GFX 0.3.1, IRremote 5.0.0): persistent state is only the LittleFS volume on the spiffs partition (src/main.cpp); the fixture calls no NVS, partition, flash-write, OTA, Wi-Fi or BLE API. Of the libraries' NVS writers, M5GFX's board-detection hint is skipped by the fixed board (BOARD_ID=24) and M5Unified's IMU offset save is never called. This image is the reproducible build of that tree (README). Outside the guest's own code and not covered by these claims: the Arduino-ESP32 4.0.0 runtime initialises NVS at every boot (erasing the NVS partition on NO_FREE_PAGES or NEW_VERSION_FOUND) and, with app rollback enabled in the pinned libraries, marks a pending app valid in otadata. Not hardware-validated."
+}
