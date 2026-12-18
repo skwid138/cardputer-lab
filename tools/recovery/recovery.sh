@@ -55,6 +55,20 @@
 # the erase of the flash the migration's layout reclaims (cardlab region plan, on the bound
 # standalone image and the verified pre-erase read) and records the one range the owner's
 # chained erase-region may use; echeck verifies the post-erase read before anything boots.
+#
+# Baseline bindings (#9): a development unit's factory or as-found image holds no MeshCore
+# identity, so it can't pass the MeshCore verification the standalone and Launcher layouts
+# use. rbind --baseline binds it with layout "baseline", verified by cardlab image verify
+# --baseline (integrity, partition table and boot app, and no data partition holding the
+# name of MeshCore's identity file, so a MeshCore image keeping its identity on SPIFFS or
+# LittleFS is never a baseline; app partitions and unpartitioned flash aren't searched).
+# Of the gates only rgate accepts such a binding: like any rgate pass, it guards whatever
+# full-flash write follows, with the bound image as the rollback point. fgate, egate,
+# r2check, r2extract and pgate's migration mode refuse it. Helpers from before this mode
+# treat a baseline session as invalid. When either the bound or the new binding is a
+# baseline, rbind replaces it only for the same device MAC (one backup root per device);
+# a first binding in a BK with no session isn't checked against other roots, but every gate
+# still refuses any device but the bound one.
 
 CARDPUTER_FLASH_SIZE=8388608
 CARDPUTER_SPIFFS_OFFSET=0x670000
@@ -143,7 +157,8 @@ security_ok() {
 _SESSION_KIND="cardputer-lab recovery session"
 
 # _session_valid FILE: succeed only if FILE holds exactly one well-formed session: known keys
-# only, and a layout context that is either standalone or the complete Launcher context.
+# only, and a layout context that is either standalone, the complete Launcher context, or
+# baseline (no context: the image holds no MeshCore identity, #9).
 # The single validator for what rbind writes and what the gates accept.
 _session_valid() {
   jq -e -s --arg kind "$_SESSION_KIND" '
@@ -171,6 +186,7 @@ _session_valid() {
           and (.resident_size | size) and (.guest_size | size)
           and (.guest_filesystem | . == "erased" or . == "littlefs" or . == "spiffs"
             or . == "unformatted")
+        elif .layout == "baseline" then keys == ($base | sort)
         else false end))' "$1" >/dev/null 2>&1
 }
 
@@ -179,6 +195,8 @@ _session_valid() {
 # report goes to REPORT. A plain verify also passes some Launcher layouts (a guest's clean
 # LittleFS is reported, not failed), so a standalone context must also be one: exactly one
 # SPIFFS partition, named spiffs. A Launcher context gets cardlab's resident and guest checks.
+# A baseline session is verified in cardlab's baseline mode only, and its report must say so
+# and be for the bound digest: no other verification ever stands in for it (#9).
 _session_verify() {
   case "$_rs_layout" in
     standalone)
@@ -194,6 +212,14 @@ _session_verify() {
         --resident "$_rs_resident" --resident-size "$_rs_resident_size" \
         --guest "$_rs_guest" --guest-size "$_rs_guest_size" \
         --guest-filesystem "$_rs_guest_fs" >"$1"
+      ;;
+    baseline)
+      cardlab image verify "$IMG" --sha256sums "$B/SHA256SUMS" --baseline >"$1" || return 1
+      if ! jq -e --arg sha "$_rs_sha256" '.mode == "baseline" and .passed == true
+          and .image.sha256 == $sha' "$1" >/dev/null 2>&1; then
+        echo "the report is not a passed baseline verification of the bound image" >&2
+        return 1
+      fi
       ;;
     *) return 1 ;;
   esac
@@ -286,14 +312,19 @@ _in_git_work_tree() {
 }
 
 # rbind --phase PHASE [--replaces PHASE] (--standalone | --resident LABEL --resident-size SIZE
-#   --guest LABEL --guest-size SIZE --guest-filesystem KIND)
+#   --guest LABEL --guest-size SIZE --guest-filesystem KIND | --baseline)
 # Bind the rollback image $IMG in backup dir $B (whose mac.txt names the device) as the only
 # source rgate accepts for PHASE, by writing $BK/recovery-session.json (0600). Offline; it
 # never touches the device. The layout flags describe the rollback image, which need not
 # match the device's current layout, and the image must pass cardlab image verify with them.
+# --baseline is for an image that holds no MeshCore identity (a development unit's factory
+# or as-found read, #9): it is verified in cardlab's baseline mode, and only rgate accepts it.
 # An existing session is replaced only with --replaces naming its phase; it is moved to
 # $BK/recovery-session-history/. Binding an older image while a newer one is authoritative
-# (a historical restore) is this same explicit step, approved on its own.
+# (a historical restore) is this same explicit step, approved on its own. When the bound or
+# the new binding is a baseline, both must name the same device: a baseline never replaces
+# another device's binding (a stale BK pointing at another root), nor the reverse. That is
+# checked only against a session being replaced, not against other backup roots.
 rbind() {
   : "${BK:?}" "${B:?}" "${IMG:?}"
   local phase="" replaces="" layout="" resident="" resident_size="" guest="" guest_size=""
@@ -304,10 +335,19 @@ rbind() {
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --standalone ]; then
       [ -z "$layout" ] || {
-        echo "rbind: --standalone given twice" >&2
+        echo "rbind: --standalone given twice, or with --baseline" >&2
         return 1
       }
       layout=standalone
+      shift
+      continue
+    fi
+    if [ "$1" = --baseline ]; then
+      [ -z "$layout" ] || {
+        echo "rbind: --baseline given twice, or with --standalone" >&2
+        return 1
+      }
+      layout=baseline
       shift
       continue
     fi
@@ -333,13 +373,13 @@ rbind() {
   if [ -n "$resident$resident_size$guest$guest_size$guest_fs" ]; then
     if [ -n "$layout" ] || [ -z "$resident" ] || [ -z "$resident_size" ] || [ -z "$guest" ] ||
       [ -z "$guest_size" ] || [ -z "$guest_fs" ]; then
-      echo "rbind: a Launcher layout needs all of --resident, --resident-size, --guest, --guest-size and --guest-filesystem, and not --standalone" >&2
+      echo "rbind: a Launcher layout needs all of --resident, --resident-size, --guest, --guest-size and --guest-filesystem, and neither --standalone nor --baseline" >&2
       return 1
     fi
     layout=launcher
   fi
   if [ -z "$phase" ] || [ -z "$layout" ]; then
-    echo "rbind: state the phase (--phase) and the rollback image's layout (--standalone, or the Launcher context)" >&2
+    echo "rbind: state the phase (--phase) and the rollback image's layout (--standalone, the Launcher context, or --baseline)" >&2
     return 1
   fi
   if [ ! -d "$BK" ] || _in_git_work_tree "$BK"; then
@@ -364,6 +404,11 @@ rbind() {
     if [ -z "$replaces" ] || [ -L "$session" ] || ! _session_valid "$session" ||
       [ "$current" != "$replaces" ]; then
       echo "rbind: a recovery session is already bound (phase '$current', $(jq -r .image "$session" 2>/dev/null)); replacing it needs --replaces with that phase (an unreadable one must be moved aside by hand)" >&2
+      return 1
+    fi
+    if { [ "$layout" = baseline ] || [ "$(jq -r .layout "$session")" = baseline ]; } &&
+      [ "$(jq -r .device_mac "$session")" != "$(cat "$B/mac.txt")" ]; then
+      echo "rbind: the bound session is for another device than $B/mac.txt; a baseline binding never replaces another device's, nor is replaced by one (each device has its own BK)" >&2
       return 1
     fi
   elif [ -n "$replaces" ]; then
@@ -511,6 +556,9 @@ rgate() {
     return 1
   fi
   echo "rgate: rollback image $IMG, bound for phase $RPHASE ($_rs_layout layout)"
+  if [ "$_rs_layout" = baseline ]; then
+    echo "rgate: baseline image: after the restore, before the device boots (esp leaves it in download mode), take a new full read, confirm it with verify-flash and cmp it with $IMG; cardlab image compare is for MeshCore images only"
+  fi
   echo GATE-OK
 }
 
@@ -545,6 +593,11 @@ fgate() {
     return 1
   fi
   _rollback_offline fgate || return 1
+  # A baseline binding (#9) is only ever restored whole, through rgate.
+  if [ "$_rs_layout" = baseline ]; then
+    echo "fgate: the recovery session binds a baseline image; fgate does not accept a baseline binding (only rgate restores one)" >&2
+    return 1
+  fi
   if ! (umask 077 && cp "$FW" "$P/slot-artifact.bin" && chmod 400 "$P/slot-artifact.bin"); then
     echo "fgate: cannot copy FW to $P/slot-artifact.bin" >&2
     return 1
@@ -684,6 +737,12 @@ egate() {
     return 1
   fi
   _rollback_offline egate || return 1
+  # The standalone source is required by cardlab region plan below; a baseline binding (#9)
+  # could have that shape too (one SPIFFS partition), so it is refused here by its layout.
+  if [ "$_rs_layout" = baseline ]; then
+    echo "egate: the recovery session binds a baseline image, not the migration's standalone MeshCore image" >&2
+    return 1
+  fi
   # The path GUESTFW names may change while the device is checked; the plan and the checks
   # use only this read-only copy.
   if ! (umask 077 && cp "$GUESTFW" "$P/erase-artifact.bin" && chmod 400 "$P/erase-artifact.bin"); then
@@ -845,6 +904,11 @@ r2extract() {
   if ! _session_load "$P/session-now.json"; then
     rm -f "$P/backup-spiffs.bin.tmp"
     echo "r2extract: no valid recorded session in $P; run rgate first" >&2
+    return 1
+  fi
+  if [ "$_rs_layout" = baseline ]; then
+    rm -f "$P/backup-spiffs.bin.tmp"
+    echo "r2extract: the recorded session binds a baseline image, which holds no MeshCore node data to restore" >&2
     return 1
   fi
   if ! _session_recheck r2extract || ! _safety_read_check r2extract ||

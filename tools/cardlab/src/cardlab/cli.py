@@ -116,13 +116,25 @@ def _parser() -> argparse.ArgumentParser:
             "Check image size and checksum, bootloader, partition table, boot app, SPIFFS "
             "data partitions and, if present, the MeshCore identity (key-pair consistency "
             "and a short public-key prefix). With several SPIFFS partitions, which one holds "
-            "the identity is ambiguous, and fails, unless --resident names it."
+            "the identity is ambiguous, and fails, unless --resident names it. --baseline "
+            "selects another mode, for an image that holds no MeshCore identity."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     verify.add_argument("image", type=Path, help="full flash image (e.g. an 8 MiB read)")
     verify.add_argument("--sha256sums", type=Path, help="checksum file listing the image")
+    verify.add_argument(
+        "--baseline",
+        action="store_true",
+        help=(
+            "baseline mode, for a development unit's factory or as-found image that holds no "
+            "MeshCore identity: the image, bootloader, partition table and boot app checks "
+            "only, and it fails if a data partition holds the name of MeshCore's identity "
+            "file (_main.id; app partitions and unpartitioned flash are not searched). Needs "
+            "--sha256sums and no MeshCore option; the report says mode baseline"
+        ),
+    )
     verify.add_argument(
         "--expect-pubkey-prefix",
         type=_hex_prefix,
@@ -512,8 +524,37 @@ def _table_report(blob: bytes) -> dict[str, Any]:
     }
 
 
+def _verify_baseline(args: argparse.Namespace) -> dict[str, Any]:
+    """``image verify --baseline``: its own mode, so no MeshCore option can be combined with
+    it (each would ask for a check the mode does not make)."""
+    for flag, value in (
+        ("--expect-pubkey-prefix", args.expect_pubkey_prefix),
+        ("--resident", args.resident),
+        ("--resident-size", args.resident_size),
+        ("--guest", args.guest),
+        ("--guest-size", args.guest_size),
+        ("--guest-filesystem", args.guest_filesystem),
+        ("--guest-sha256", args.guest_sha256),
+        ("--deleting", args.deleting),
+        ("--deleted", args.deleted),
+        ("--identity-source", args.identity_source),
+        ("--identity-source-partition", args.identity_source_partition),
+    ):
+        if value is not None:
+            raise _UsageError(f"--baseline excludes {flag}, a MeshCore check")
+    if hasattr(args, "deleting_spiffs_link"):  # set only when given (its value may be none)
+        raise _UsageError("--baseline excludes --deleting-spiffs-link, a MeshCore check")
+    if args.sha256sums is None:
+        raise _UsageError("--baseline needs --sha256sums (the image's recorded digest)")
+    return image.verify_baseline(
+        _read(args.image), image_name=args.image.name, sums_text=_read_text(args.sha256sums)
+    )
+
+
 def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
     match (args.group, args.command):
+        case ("image", "verify") if args.baseline:
+            return _verify_baseline(args)
         case ("image", "verify"):
             if args.resident is None:
                 for flag, value in (

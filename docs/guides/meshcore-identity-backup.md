@@ -99,6 +99,11 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
   - `macrec FILE` records the device's MAC. It fails, leaving no file, unless esptool succeeds and prints exactly one valid address. esptool prints the MAC twice (connect banner and `read-mac`); duplicates are collapsed.
   - `security_ok FILE` succeeds only if secure boot and flash encryption are both disabled.
   - `rbind` writes the **recovery session**, `$BK/recovery-session.json` (0600, never in the repository). It binds the one rollback image that `rgate` will accept: this device (the backup's `mac.txt`), the backup folder and image with its SHA-256, the phase (`--phase`, e.g. `restore` or `migration`), and the image's layout (`--standalone`, or a Launcher layout's `--resident … --guest … --guest-filesystem …`). It runs offline and binds nothing unless the image passes `cardlab image verify` with that layout. An existing session is replaced only with `--replaces` naming its phase; the old one moves to `$BK/recovery-session-history/`.
+    - **Not for this device's images:** `rbind --baseline` binds a development unit's factory or as-found image, which holds no MeshCore identity, in its own backup root ([#9](https://github.com/skwid138/cardputer-lab/issues/9)). It is verified with `cardlab image verify --baseline`, which fails when any data-type partition holds the name of MeshCore's identity file (`_main.id`, as SPIFFS or LittleFS store it). Every image of this device keeps its identity on SPIFFS in such a partition, so none of them can be bound that way. App partitions and unpartitioned flash aren't searched, so a baseline image is still kept private ([details](../../tools/cardlab/README.md)).
+      - Of the gates, only `rgate` accepts such a binding. Like any `rgate` pass, it guards whatever full-flash write follows, with that image as the rollback point. Its restore is [R1 for a baseline image](#r1-for-a-baseline-image-dev-unit).
+      - `fgate`, `egate`, R2 and `pgate`'s migration mode refuse it. (`pgate`'s rehearsal mode never reads the session.)
+      - A baseline binding never replaces another device's session, or the reverse. That is checked against the session being replaced only; every gate still refuses any device but the bound one, by its MAC.
+      - Helpers from before this mode treat it as invalid.
   - `rgate` is the **restore gate**. Every restore write below runs `rgate` first in its `&&` chain, so nothing is written unless all of these hold:
     - the backup has a MAC record;
     - the safety read is a complete 8 MiB image;
@@ -106,7 +111,7 @@ cardlab image verify --help > /dev/null && echo CARDLAB-OK
     - the connected device's MAC, read again just before the write, equals the backup's and the session's;
     - secure boot and flash encryption are disabled;
     - the safety read still matches the device's flash (`verify-flash` compares an on-chip MD5 digest with the file's), and is the same file after the device checks as before them. `rgate` then records its SHA-256 in `$P/safety-read.sha256`, which R2 requires;
-    - the backup still passes `cardlab image verify` with the session's layout. A standalone image must also have exactly one SPIFFS partition, named `spiffs`.
+    - the backup still passes `cardlab image verify` with the session's layout. A standalone image must also have exactly one SPIFFS partition, named `spiffs`. A baseline binding is verified with `--baseline` only, and its report must say so.
   - The session guards against operator mistakes, such as selecting an older backup while a newer one is authoritative, a binding left from an earlier phase, or the wrong layout. **It is not an authorization mechanism or a security boundary:** anyone who can run these helpers can rebind.
   - **`RPHASE` is set literally on the first line of every block that runs `rgate`, `fgate` or `egate`, or `pgate` with a backup as its source** (for example `RPHASE=restore && rgate && …`). Never leave it from an earlier block or read it from the session: the phase check would then check nothing.
   - `fgate` (one app slot) makes every `rgate` check. `pgate` (the migration's partition write) makes the same session check when its source is a backup's `flash.bin`, so the migration writes only the identity in the bound image ([migration guide](m5launcher-migration.md), 8f).
@@ -291,7 +296,7 @@ jq '{phase, backup_dir, image, layout}' "$BK/recovery-session.json"
 
 The checksum line must say `OK`, and the summary must end with `passed`.
 
-This preamble, the `rbind` below and R1–R2 are for a **standalone** backup, in the stock layout (one SPIFFS partition, named `spiffs`). A Launcher-layout image needs its layout context: without the roles, `verify` and `compare` can't establish which partition holds the identity ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). Such an image is restored only through the migration guide's [emergency rollback](m5launcher-migration.md#emergency-rollback-write), with the context its binding records.
+This preamble, the `rbind` below and R1–R2 are for a **standalone** backup, in the stock layout (one SPIFFS partition, named `spiffs`). A development unit's baseline image has its own variant: [R1 for a baseline image](#r1-for-a-baseline-image-dev-unit). A Launcher-layout image needs its layout context: without the roles, `verify` and `compare` can't establish which partition holds the identity ([#44](https://github.com/skwid138/cardputer-lab/issues/44)). Such an image is restored only through the migration guide's [emergency rollback](m5launcher-migration.md#emergency-rollback-write), with the context its binding records.
 
 The last line shows the current recovery session. Its `phase`, `backup_dir` and `image` must be the restore you mean. If there is none (`jq` can't open the file), bind this backup (offline; ends with `RBIND-OK`):
 
@@ -361,9 +366,26 @@ umask 077 && RPHASE=restore && rgate && r2check && r2extract && esp write-flash 
 **After any restore:**
 - esptool v5 verifies every write automatically [V] [9].
 - `esp` leaves the chip in download mode. For a standalone image, power-cycle to boot, then run the verification checklist below.
+- **For a baseline image, don't power-cycle yet:** its read-back comes first ([below](#r1-for-a-baseline-image-dev-unit)).
 - **For a Launcher-layout image, don't power-cycle yet.** First the migration guide's 7c Launcher variant, the exact restoration before boot; only after it prints `RESTORE-OK`, 7d's Launcher variant (the boot checks, with the checklist), then 7e's (a final read that accounts for every change after boot).
 - Never use `--encrypt`, `--force` or `erase-flash` as part of a restore.
 - An interrupted write is recoverable: the ROM is unaffected. Don't boot. Re-enter download mode and start again from the preamble, in a new folder: its new safety read becomes evidence of the partly written state, and the first folder keeps the pre-restore read. Another attempt is a new write with its own approval.
+
+### R1 for a baseline image (dev unit)
+
+A development unit's factory or as-found image, bound with `rbind --baseline` in that unit's own `BK` ([#9](https://github.com/skwid138/cardputer-lab/issues/9)). It holds no MeshCore identity, so its restore is proven by bytes alone. Implemented and stub-tested (`tools/recovery/tests/baseline.bats`); not run on hardware.
+- **Preamble:** as above, with `--baseline` at the end of its `cardlab image verify` line. With no session bound, bind with `rbind --phase restore --baseline`.
+- **Safety read and `rgate`:** the block above, unchanged. Its unchained `compare` line fails on any image without a MeshCore identity and writes nothing; ignore it. `rgate` prints a `baseline image:` line before `GATE-OK`.
+- **The write:** R1's block, unchanged. R2 and R3 don't apply (`r2check` refuses a baseline binding).
+- **Before the device boots** (`esp` left it in download mode): take a new full read, confirm it with `verify-flash`, and compare it byte for byte with the image. Once its firmware runs, it may write NVS and its data partition, and the comparison would no longer show that the restore was exact.
+
+```sh
+umask 077 && RV="$P/post-restore-$(date +%Y%m%d-%H%M%S)" && mkdir -m 700 "$RV" && echo "$RV" && macrec "$RV/mac.txt" && cmp -s "$B/mac.txt" "$RV/mac.txt" && esp read-flash 0 ALL "$RV/flash-restored.bin" && esp verify-flash 0x0 "$RV/flash-restored.bin" && cmp "$IMG" "$RV/flash-restored.bin" && echo BASELINE-RESTORE-OK | tee "$RV/restore-ok.txt"
+```
+
+- *Expect:* the folder path, `Verification successful (digest matched)`, then `BASELINE-RESTORE-OK` (also in `$RV/restore-ok.txt`, written only when every step before it passed).
+- **No `BASELINE-RESTORE-OK`: don't boot.** Keep the device in download mode and report. `cmp` names the first differing byte. A new attempt starts again from the preamble, in a new folder, and its write needs its own approval.
+- Then power-cycle. The unit should start its factory or as-found firmware [HW]. The verification checklist below is for MeshCore images; it doesn't apply.
 
 ## Verification checklist (after any restore or migration)
 

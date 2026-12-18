@@ -133,6 +133,10 @@ _Avoid_: the final read (a migration's final read is evidence, not a recovery po
 The private record binding the rollback image to its device, phase and layout context, so the restore gate refuses any other source; it prevents operator mistakes and authorizes nothing.
 _Avoid_: lock, authorization
 
+**Baseline image**:
+A flash image of a development unit's factory or as-found state that holds no MeshCore identity, verified in its own mode (none of its data-type partitions names MeshCore's identity file) and never accepted where a MeshCore-verified image is required.
+_Avoid_: factory image (also used for a vendor's release binary), clean image
+
 **Mixed layout**:
 A Launcher layout with the resident's data partition and a guest's own data partition, today `mcdata` (SPIFFS) and `spiffs` (LittleFS).
 _Avoid_: Launcher image (unqualified)
@@ -165,6 +169,7 @@ _Avoid_: "reviewed" or "independently verified" without naming the snapshot and 
 - A **Build recipe** has exactly one **Recipe digest**, which fixes its **Lab version**.
 - A **Restore** or **Transplant** is complete only after an **Identity check** with the **Peer node** passes.
 - A **Recovery session** binds one **Rollback image** of one **Cardputer** for one phase; restoring any other **Flash image** needs a new, separately approved binding.
+- A **Baseline image** holds no **Identity**, so its **Restore** is proven by a read taken before boot being byte-identical to it; of the gates, only the restore gate accepts a **Recovery session** binding one.
 - Writing an **Identity** to any device other than its own is a **Clone**, which is forbidden.
 
 ## Example dialogue
